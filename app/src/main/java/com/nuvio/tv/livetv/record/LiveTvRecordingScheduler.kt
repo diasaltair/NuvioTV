@@ -1,5 +1,9 @@
 package com.nuvio.tv.livetv.record
 
+import com.nuvio.tv.R
+
+import com.nuvio.tv.livetv.sports.SportsText
+
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -684,7 +688,7 @@ class LiveTvRecordingScheduler @Inject constructor(
                 recorder.start(channel, channel.url, s.title, s.episode, s.description, s.startMs, s.stopMs, s.stopMs + s.post,
                     onFinished = { rec -> s.seriesId?.let { keepOnlyNewest(it) } }, seriesId = s.seriesId)
                 remove(s)
-                LiveTvNotice.show("Recording \"${s.title}\" on ${channel.name}")
+                LiveTvNotice.show(SportsText.get(R.string.livetv_m_recording_on, s.title, channel.name))
                 if (_repeats.value.any { it.id == s.seriesId }) expandRepeats()
                 return@launch
             }

@@ -1,5 +1,9 @@
 package com.nuvio.tv.livetv.player
 
+import com.nuvio.tv.R
+
+import com.nuvio.tv.livetv.sports.SportsText
+
 import android.content.Context
 import androidx.annotation.OptIn
 import androidx.media3.common.C
@@ -586,7 +590,7 @@ class LiveTvPlaybackController @Inject constructor(
             }
             if (!(f.exists() && f.length() > 0)) {
                 com.nuvio.tv.livetv.model.LiveTvLoadReport.add("Pause buffer: nothing recorded after ${waited / 1000}s; back to live")
-                com.nuvio.tv.livetv.record.LiveTvNotice.show("This channel couldn't be recorded to pause it, so it's back to live")
+                com.nuvio.tv.livetv.record.LiveTvNotice.show(SportsText.get(R.string.livetv_m_pause_failed))
                 goLive()
                 return@launch
             }
@@ -1267,7 +1271,7 @@ class LiveTvPlaybackController @Inject constructor(
                 com.nuvio.tv.livetv.model.LiveTvLoadReport.add("Catch-up on ${ch.name} kept freezing; stopped after 3 tries")
                 catchupRestarts = 0
                 p.stop()
-                _state.value = _state.value.copy(error = "The provider stopped sending this show. Try again, or skip to another point", isBuffering = false)
+                _state.value = _state.value.copy(error = SportsText.get(R.string.livetv_m_provider_stopped), isBuffering = false)
                 return
             }
             catchupRestarts++
@@ -2064,7 +2068,7 @@ class LiveTvPlaybackController @Inject constructor(
             // A recording from Recordings: there's nothing else to try, so say so.
             if (savedRecordingId != null) {
                 com.nuvio.tv.livetv.model.LiveTvLoadReport.add("Recording: couldn't be played (${error.errorCodeName})")
-                _state.value = _state.value.copy(error = "This recording couldn't be played", isBuffering = false)
+                _state.value = _state.value.copy(error = SportsText.get(R.string.livetv_m_recording_unplayable), isBuffering = false)
                 return
             }
             // The saved catch-up couldn't be played: play the replay straight from the provider.
@@ -2326,7 +2330,7 @@ class LiveTvPlaybackController @Inject constructor(
         val next = runCatching { f(ch.key, gameTried.toSet()) }.getOrNull() ?: return false
         if (next.key == ch.key) return false
         com.nuvio.tv.livetv.model.LiveTvLoadReport.add("Channel ${ch.name} $why: switched to ${next.name} (${next.group}), same game")
-        com.nuvio.tv.livetv.record.LiveTvNotice.show("${ch.name} isn't working right now. Switched to ${next.name}, showing the same game.")
+        com.nuvio.tv.livetv.record.LiveTvNotice.show(SportsText.get(R.string.livetv_m_switched_same_game, ch.name, next.name))
         switchingForGame = true
         try { play(next) } finally { switchingForGame = false }
         return true

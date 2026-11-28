@@ -1,5 +1,9 @@
 package com.nuvio.tv.livetv.record
 
+import com.nuvio.tv.R
+
+import com.nuvio.tv.livetv.sports.SportsText
+
 import com.hierynomus.msdtyp.AccessMask
 import com.hierynomus.mserref.NtStatus
 import com.hierynomus.msfscc.FileAttributes
@@ -415,7 +419,7 @@ class SmbFolder(val config: NetworkFolderConfig) : Closeable {
             val msg = e.message.orEmpty()
             if (msg.contains("negotiat", ignoreCase = true) || msg.contains("dialect", ignoreCase = true))
                 return "$host only offers old file sharing (SMB 1). Turn on SMB 2 or 3 on it"
-            return "The network folder didn't work (${msg.ifBlank { e.javaClass.simpleName }})"
+            return SportsText.get(R.string.livetv_m_net_failed, msg.ifBlank { e.javaClass.simpleName })
         }
     }
 }

@@ -1,5 +1,9 @@
 package com.nuvio.tv.livetv.record
 
+import com.nuvio.tv.R
+
+import com.nuvio.tv.livetv.sports.SportsText
+
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -359,7 +363,7 @@ internal class RecordingFiles(
         val stuck = System.currentTimeMillis() - maxOf(lastOk, startedAtMs) > 60_000L
         if (!stuck && waiting <= limit * 2) return null
         val why = problem ?: "copying to it couldn't keep up"
-        return "Stopped early: the network folder couldn't take it ($why). What was recorded is kept"
+        return SportsText.get(R.string.livetv_m_net_stopped, why)
     }
 
     /** Bytes of a network recording still on this device waiting to go across. */

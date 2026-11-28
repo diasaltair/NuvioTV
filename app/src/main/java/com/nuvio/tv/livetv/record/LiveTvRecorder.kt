@@ -1,5 +1,9 @@
 package com.nuvio.tv.livetv.record
 
+import com.nuvio.tv.R
+
+import com.nuvio.tv.livetv.sports.SportsText
+
 import android.content.Context
 import android.util.Log
 import com.nuvio.tv.livetv.data.LiveTvRepository
@@ -201,9 +205,9 @@ class LiveTvRecorder @Inject constructor(
         )
         // Not enough room to start: make room (if allowed) or say so.
         if (!ensureSpace(dir, protect = id)) {
-            val failed = rec.copy(status = RecordingStatus.FAILED, endedAtMs = now, problem = "Not enough storage space to record")
+            val failed = rec.copy(status = RecordingStatus.FAILED, endedAtMs = now, problem = SportsText.get(R.string.livetv_m_no_space))
             save(failed); update(failed)
-            LiveTvNotice.show("Not enough storage space to record \"$title\"")
+            LiveTvNotice.show(SportsText.get(R.string.livetv_m_no_space_title, title))
             runCatching { onFinished(failed) }
             return failed
         }
@@ -238,17 +242,17 @@ class LiveTvRecorder @Inject constructor(
         runCatching { folder.space() }
             .onSuccess { space ->
                 NetworkFolderStore.rememberSpace(context, space)
-                if (space != null && space.first < NETWORK_LOW) LiveTvNotice.show("The network folder is nearly full (${RecordingStorage.sizeLabel(space.first)} free), so \"$title\" may stop early")
+                if (space != null && space.first < NETWORK_LOW) LiveTvNotice.show(SportsText.get(R.string.livetv_m_net_nearly_full, RecordingStorage.sizeLabel(space.first), title))
             }
             .onFailure { e ->
-                LiveTvNotice.show("Can't reach the network folder right now (${SmbFolder.describe(e, folder.config)}). \"$title\" records on this device and is copied across once it's back")
+                LiveTvNotice.show(SportsText.get(R.string.livetv_m_net_unreachable, SmbFolder.describe(e, folder.config), title))
             }
     }
 
     /** Stops a recording now (what's recorded is kept). */
     fun stop(id: String) {
         if (_recordings.value.firstOrNull { it.id == id }?.fromOtherTv == true) {
-            LiveTvNotice.show("That's being recorded on another TV: stop it there")
+            LiveTvNotice.show(SportsText.get(R.string.livetv_m_rec_other_tv_stop))
             return
         }
         stopRequested += id
@@ -289,7 +293,7 @@ class LiveTvRecorder @Inject constructor(
     fun delete(id: String) {
         val target = _recordings.value.firstOrNull { it.id == id }
         if (target?.fromOtherTv == true && target.isRecording) {
-            LiveTvNotice.show("That's still being recorded on another TV: delete it once it's finished")
+            LiveTvNotice.show(SportsText.get(R.string.livetv_m_rec_other_tv_delete))
             return
         }
         if (target?.fromOtherTv != true) stop(id)
@@ -332,15 +336,15 @@ class LiveTvRecorder @Inject constructor(
      * A recording still being recorded is left where it is.
      */
     fun moveTo(ids: List<String>, target: RecordingStorage.Choice) {
-        if (_move.value != null) { LiveTvNotice.show("Already moving recordings: wait for it to finish"); return }
+        if (_move.value != null) { LiveTvNotice.show(SportsText.get(R.string.livetv_m_already_moving)); return }
         val list = ids.mapNotNull { id -> _recordings.value.firstOrNull { it.id == id } }
             .filter { !it.isRecording && !it.dir.startsWith(target.dir.absolutePath + File.separator) }
-        if (list.isEmpty()) { LiveTvNotice.show("Nothing to move: already on ${target.label}"); return }
+        if (list.isEmpty()) { LiveTvNotice.show(SportsText.get(R.string.livetv_m_nothing_to_move, target.label)); return }
         val total = list.sumOf { dirSize(File(it.dir)) }
         val toNetwork = target.id == NetworkFolderStore.STORAGE_ID
         // The network folder's room is asked for below (it can't be read on this screen).
         if (!toNetwork && total + MOVE_MARGIN > target.freeBytes) {
-            LiveTvNotice.show("Not enough room on ${target.label}: needs ${RecordingStorage.sizeLabel(total)}, has ${RecordingStorage.sizeLabel(target.freeBytes)} free")
+            LiveTvNotice.show(SportsText.get(R.string.livetv_m_not_enough_room, target.label, RecordingStorage.sizeLabel(total), RecordingStorage.sizeLabel(target.freeBytes)))
             return
         }
         _move.value = MoveProgress(list.first().title, 0, total, 1, list.size)
@@ -588,7 +592,7 @@ class LiveTvRecorder @Inject constructor(
                             }
                             if (!back) {
                                 // The drive it was recording to was taken out.
-                                problem = "The drive it was recording to was removed"
+                                problem = SportsText.get(R.string.livetv_m_drive_removed)
                                 break
                             }
                         }
@@ -694,7 +698,7 @@ class LiveTvRecorder @Inject constructor(
         val hls = com.nuvio.tv.livetv.player.HlsPieces
         val (firstText, firstUrl) = com.nuvio.tv.livetv.player.LiveHttp.fetch(url, headers, policy)
         val choice = if (hls.isMaster(firstText)) {
-            hls.pick(firstUrl, firstText, null) ?: return "This channel's stream couldn't be read"
+            hls.pick(firstUrl, firstText, null) ?: return SportsText.get(R.string.livetv_m_stream_unreadable)
         } else null
         val videoUrl = choice?.videoUrl ?: firstUrl
         val audioUrl = choice?.audioUrl
@@ -712,7 +716,7 @@ class LiveTvRecorder @Inject constructor(
         val audioFile = File(dir, "audio.m3u8")
         var vm = if (choice == null) hls.parseMedia(firstText) else video.fetch()
         var am = audio?.fetch()
-        if (vm.encrypted || am?.encrypted == true) return "This channel is encrypted and can't be recorded"
+        if (vm.encrypted || am?.encrypted == true) return SportsText.get(R.string.livetv_m_encrypted)
         var masterWritten = false
         fun writePlaylists(ended: Boolean) {
             if (audio == null) { video.write(playlist, ended); return }
@@ -854,7 +858,7 @@ class LiveTvRecorder @Inject constructor(
             .sortedBy { it.startedAtMs }
         for (r in oldest) {
             if (free() >= MIN_FREE) break
-            LiveTvNotice.show("Storage is low: deleted the oldest recording, \"${r.title}\"")
+            LiveTvNotice.show(SportsText.get(R.string.livetv_m_low_deleted, r.title))
             RecordingResume.clear(context, r.id)
             _recordings.value = _recordings.value.filterNot { it.id == r.id }
             runCatching { File(r.dir).deleteRecursively() }
@@ -881,8 +885,8 @@ class LiveTvRecorder @Inject constructor(
                 val fixed = if (playlist.exists()) {
                     ensureEnded(playlist)
                     rec.copy(status = RecordingStatus.DONE, endedAtMs = d.lastModified(), sizeBytes = dirSize(d),
-                        problem = "The app closed before it finished, so it stops early")
-                } else rec.copy(status = RecordingStatus.FAILED, problem = "The app closed before anything was recorded")
+                        problem = SportsText.get(R.string.livetv_m_app_closed_early))
+                } else rec.copy(status = RecordingStatus.FAILED, problem = SportsText.get(R.string.livetv_m_app_closed_nothing))
                 save(fixed)
                 out += fixed
             } else out += rec
