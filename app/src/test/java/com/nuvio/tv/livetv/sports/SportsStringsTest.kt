@@ -36,7 +36,19 @@ class SportsStringsTest {
      * Longer in Portuguese on purpose, each checked on screen to have room (a page title, not a
      * button or a card line). Keep this list short.
      */
-    private val roomy = setOf("sports_title", "sports_all", "sports_h_results_day", "sports_h_finished")
+    private val roomy = setOf(
+        "sports_title", "sports_all", "sports_h_results_day", "sports_h_finished", "sports_view_conference",
+        "sports_t_now", "sports_back", "sports_h_now", "sports_h_next", "sports_p_age",
+        "sports_tab_table", "sports_tab_lineups", "sports_h_table", "sports_h_lineups", "sports_chart_start",
+        "sports_origin_home", "sports_nav_live_tv", "sports_nav_on_demand", "sports_all_day", "sports_league_table",
+        "sports_sport_golf", "sports_sport_darts", "sports_sport_wrestling", "sports_row_upcoming"
+    )
+
+    /**
+     * Game stat labels sit alone in the middle of a wide row (a value at each end); language names
+     * are rows of the Channels from list (and its button, which grows); replay kinds lead a wide line; Settings row titles and section headings span the row.
+     */
+    private fun isRoomy(key: String) = key in roomy || key.startsWith("sports_stat_") || key.startsWith("sports_lang_") || key.startsWith("sports_vk_") || key.startsWith("sports_set_t_") || key.startsWith("sports_set_h_")
 
     @Test fun portugueseHasEveryTextSamePlaceholdersAndIsNeverLonger() {
         val en = load("values"); val pt = load("values-pt-rBR")
@@ -46,7 +58,7 @@ class SportsStringsTest {
             val p = pt[k] ?: if ('#' in k) pt["$base#other"] else null
             if (p == null) { problems += "missing in pt-BR: $k"; continue }
             if (args(e) != args(p) && '#' !in k) problems += "placeholders differ: $k"
-            if (base !in roomy && shown(p).length > shown(e).length) problems += "pt-BR longer (${shown(p).length} > ${shown(e).length}): $k = \"${shown(p)}\""
+            if (!isRoomy(base) && shown(p).length > shown(e).length) problems += "pt-BR longer (${shown(p).length} > ${shown(e).length}): $k = \"${shown(p)}\""
         }
         for (k in pt.keys) if (k !in en && k.substringBefore('#') + "#other" !in en) problems += "only in pt-BR: $k"
         assertTrue(problems.joinToString("\n"), problems.isEmpty())

@@ -66,15 +66,15 @@ internal fun PreGameTeamStats(t: PreGameTeam, wide: Boolean) {
     if (t.isEmpty) return
     if (wide) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(end = 10.dp)) {
-            t.place?.let { Column { PreLabel("TABLE"); LiveText(Standings.ordinal(it), color = Color.White, size = 17.sp, weight = FontWeight.Black) } }
+            t.place?.let { Column { PreLabel(SportsText.get(R.string.sports_pre_place)); LiveText(Standings.ordinal(it), color = Color.White, size = 17.sp, weight = FontWeight.Black) } }
             t.form?.takeIf { it.isNotEmpty() }?.let { f ->
-                Column { PreLabel("FORM"); Spacer(Modifier.height(3.dp)); Row { f.forEach { FormSquare(it, 13.dp) } } }
+                Column { PreLabel(SportsText.get(R.string.sports_pre_form)); Spacer(Modifier.height(3.dp)); Row { f.forEach { FormSquare(it, 13.dp) } } }
             }
-            t.win?.let { Column(horizontalAlignment = Alignment.End) { PreLabel("WIN"); LiveText("${Math.round(it)}%", color = Color.White, size = 17.sp, weight = FontWeight.Black) } }
+            t.win?.let { Column(horizontalAlignment = Alignment.End) { PreLabel(SportsText.get(R.string.sports_pre_win)); LiveText("${Math.round(it)}%", color = Color.White, size = 17.sp, weight = FontWeight.Black) } }
         }
     } else {
         Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(end = 6.dp)) {
-            val top = listOfNotNull(t.place?.let { Standings.ordinal(it) }, t.win?.let { "${Math.round(it)}% win" }).joinToString("  ·  ")
+            val top = listOfNotNull(t.place?.let { Standings.ordinal(it) }, t.win?.let { SportsText.get(R.string.sports_pct_win, Math.round(it)) }).joinToString("  ·  ")
             if (top.isNotEmpty()) LiveText(top, color = Color.White, size = 11.sp, weight = FontWeight.ExtraBold, maxLines = 1)
             t.form?.takeIf { it.isNotEmpty() }?.let { f ->
                 Spacer(Modifier.height(3.dp))
@@ -91,10 +91,10 @@ private val monthFmt = SimpleDateFormat("MMM", Locale.getDefault())
 internal fun countdownLabel(startMs: Long, now: Long): String {
     val m = ((startMs - now) / 60_000L).toInt()
     return when {
-        m <= 0 -> "Starting"
-        m < 60 -> "in $m min"
-        m < 24 * 60 -> "in ${m / 60} h ${m % 60}"
-        else -> { val d = m / (24 * 60); val h = (m % (24 * 60)) / 60; "in $d day${if (d == 1) "" else "s"}" + (if (h > 0) " $h h" else "") }
+        m <= 0 -> SportsText.get(R.string.sports_starting)
+        m < 60 -> SportsText.get(R.string.sports_in_min, m)
+        m < 24 * 60 -> SportsText.get(R.string.sports_in_h_m, m / 60, m % 60)
+        else -> { val d = m / (24 * 60); val h = (m % (24 * 60)) / 60; SportsText.plural(R.plurals.sports_in_days, d, d) + (if (h > 0) " $h h" else "") }
     }
 }
 
@@ -129,7 +129,7 @@ internal fun PreGameTimeColumn(ev: SportsEvent, sides: List<Side>, x: GameExtras
             sides.forEach { s -> if (s.team.abbr.isNotBlank()) text = text.replace(s.team.name, s.team.abbr) }
             val month = m.dateMs?.let { synchronized(monthFmt) { monthFmt.format(Date(it)) } }
             Spacer(Modifier.height(4.dp))
-            LiveText("Last met " + text + (month?.let { " · $it" } ?: ""), color = SportsLook.Dim, size = 9.sp, maxLines = 1, align = TextAlign.Center)
+            LiveText(SportsText.get(R.string.sports_last_met) + text + (month?.let { " · $it" } ?: ""), color = SportsLook.Dim, size = 9.sp, maxLines = 1, align = TextAlign.Center)
         }
     }
 }

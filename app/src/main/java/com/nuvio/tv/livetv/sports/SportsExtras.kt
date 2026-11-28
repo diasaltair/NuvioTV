@@ -72,6 +72,39 @@ internal object SportsExtras {
         return Regex("""^-?\d+(?:\.\d+)?""").find(t)?.value?.toDoubleOrNull()
     }
 
+    /** The usual stats in the app's language (English or Brazilian Portuguese); others keep ESPN's label. */
+    private fun statLabel(key: String): Int? = when (key) {
+        "totalYards" -> R.string.sports_stat_totalYards
+        "netPassingYards" -> R.string.sports_stat_netPassingYards
+        "rushingYards" -> R.string.sports_stat_rushingYards
+        "turnovers" -> R.string.sports_stat_turnovers
+        "possessionTime" -> R.string.sports_stat_possessionTime
+        "thirdDownEff" -> R.string.sports_stat_thirdDownEff
+        "possessionPct" -> R.string.sports_stat_possessionPct
+        "totalShots" -> R.string.sports_stat_totalShots
+        "shotsOnTarget" -> R.string.sports_stat_shotsOnTarget
+        "wonCorners" -> R.string.sports_stat_wonCorners
+        "foulsCommitted" -> R.string.sports_stat_foulsCommitted
+        "saves" -> R.string.sports_stat_saves
+        "fieldGoalPct" -> R.string.sports_stat_fieldGoalPct
+        "threePointFieldGoalPct" -> R.string.sports_stat_threePointFieldGoalPct
+        "totalRebounds" -> R.string.sports_stat_totalRebounds
+        "assists" -> R.string.sports_stat_assists
+        "steals" -> R.string.sports_stat_steals
+        "shotsTotal" -> R.string.sports_stat_shotsTotal
+        "powerPlayGoals" -> R.string.sports_stat_powerPlayGoals
+        "hits" -> R.string.sports_stat_hits
+        "blockedShots" -> R.string.sports_stat_blockedShots
+        "takeaways" -> R.string.sports_stat_takeaways
+        "faceoffPercent" -> R.string.sports_stat_faceoffPercent
+        "runs" -> R.string.sports_stat_runs
+        "errors" -> R.string.sports_stat_errors
+        "homeRuns" -> R.string.sports_stat_homeRuns
+        "strikeouts" -> R.string.sports_stat_strikeouts
+        "walks" -> R.string.sports_stat_walks
+        else -> null
+    }
+
     /** The stats worth a line, per sport, in order (ESPN's own names). Others fill in up to six. */
     private fun preferred(sport: Sport): List<String> = when (sport) {
         Sport.AMERICAN_FOOTBALL -> listOf("totalYards", "netPassingYards", "rushingYards", "turnovers", "possessionTime", "thirdDownEff")
@@ -124,7 +157,7 @@ internal object SportsExtras {
         val keys = preferred(sport).filter { it in h && it in a }.toMutableList()
         if (keys.size < 4) h.keys.filter { it in a && it !in keys }.take(6 - keys.size).forEach { keys += it }
         return keys.take(6).map { k ->
-            val label = (h[k]?.first ?: k).uppercase(Locale.ROOT)
+            val label = (statLabel(k)?.let { SportsText.get(it) } ?: h[k]?.first ?: k).uppercase()
             val av = a[k]!!.second
             val hv = h[k]!!.second
             StatLine(label, av, hv, num(av), num(hv))
@@ -215,7 +248,8 @@ internal object SportsExtras {
         }
         val sample = mineGroups.flatMap { entries(it) }
         val soccerLike = sample.any { stat(it, "points") != null && stat(it, "gamesPlayed") != null }
-        val head = if (soccerLike) listOf("P", "GD", "Pts") else listOf("W", "L", "PCT")
+        val head = if (soccerLike) listOf(R.string.sports_mt_played, R.string.sports_mt_gd, R.string.sports_mt_pts).map { SportsText.get(it) }
+            else listOf(R.string.sports_mt_w, R.string.sports_mt_l, R.string.sports_mt_pct).map { SportsText.get(it) }
         fun rowsOf(g: JSONObject) = entries(g).mapIndexed { i, en ->
             val name = en.s("team") ?: en.optJSONObject("team")?.s("displayName") ?: "?"
             val pos = stat(en, "rank", "position") ?: (i + 1).toString()

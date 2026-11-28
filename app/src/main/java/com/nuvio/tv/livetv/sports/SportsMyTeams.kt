@@ -75,9 +75,9 @@ internal fun dayWord(ms: Long, now: Long): String {
     }.timeInMillis
     val diff = Math.round((day(ms) - day(now)) / 86_400_000.0).toInt()
     return when (diff) {
-        0 -> "Today"
-        1 -> "Tomorrow"
-        -1 -> "Yesterday"
+        0 -> SportsText.get(R.string.sports_today)
+        1 -> SportsText.get(R.string.sports_tomorrow)
+        -1 -> SportsText.get(R.string.sports_yesterday)
         else -> SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(Date(ms))
     }
 }
@@ -85,8 +85,8 @@ internal fun dayWord(ms: Long, now: Long): String {
 /** When a game is, for a card's footer: the clock when it's on, "Today 8:00 PM", "FT · Sat 17 Oct". */
 internal fun whenLabel(ev: SportsEvent, now: Long, use24h: Boolean, hideScores: Boolean): String = when (ev.state) {
     GameState.LIVE -> cornerStatus(ev, use24h, hideScores)
-    GameState.POST -> (ev.status?.takeIf { it.length <= 6 } ?: "Final") + " · " + dayWord(ev.startMs, now)
-    GameState.OFF -> (ev.status ?: "Postponed") + " · " + dayWord(ev.startMs, now)
+    GameState.POST -> (ev.status?.takeIf { it.length <= 6 } ?: SportsText.get(R.string.sports_final)) + " · " + dayWord(ev.startMs, now)
+    GameState.OFF -> (ev.status ?: SportsText.get(R.string.sports_postponed)) + " · " + dayWord(ev.startMs, now)
     GameState.PRE -> dayWord(ev.startMs, now) + if (ev.hasTime) " " + formatClock(ev.startMs, use24h) else ""
 }
 
@@ -229,14 +229,14 @@ internal fun MyTeamsRows(
                 ) {
                     LiveText(
                         when {
-                            follows.isEmpty -> "Follow teams and leagues to see their games here."
-                            sport != null -> "Nothing coming up in ${sport.label} yet."
-                            else -> "Nothing coming up yet."
+                            follows.isEmpty -> SportsText.get(R.string.sports_mine_empty)
+                            sport != null -> SportsText.get(R.string.sports_mine_empty_sport, sport.label)
+                            else -> SportsText.get(R.string.sports_mine_empty_all)
                         },
                         size = 18.sp, weight = FontWeight.Bold
                     )
                     Spacer(Modifier.height(10.dp))
-                    SportsAction("✎  Follow Teams & Leagues", modifier = Modifier.focusRequester(heroReq), onClick = onPick)
+                    SportsAction(SportsText.get(R.string.sports_follow_teams_icon), modifier = Modifier.focusRequester(heroReq), onClick = onPick)
                 }
             }
             if (videoOn) {
@@ -256,7 +256,7 @@ internal fun MyTeamsRows(
                         RowHeader(row, follows, row.team?.let { places[it.key] })
                         if (row.events.isEmpty()) {
                             LiveText(
-                                "No games found for ${row.title} yet. They show here as soon as the schedule has them.",
+                                SportsText.get(R.string.sports_row_no_games, row.title),
                                 color = SportsLook.Dim, size = 12.sp, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
                             )
                         } else {
@@ -329,9 +329,9 @@ private fun RowHeader(row: SportsRow, follows: SportsFollows, place: String? = n
         val ahead = row.events.count { it.state != GameState.POST }
         LiveText(
             when (row.kind) {
-                SportsRow.Kind.UPCOMING -> "Everything you follow, soonest first"
-                SportsRow.Kind.LEAGUE -> if (ahead == 1) "1 game ahead" else "$ahead games ahead"
-                else -> if (ahead == 1) "1 game ahead" else "$ahead games ahead"
+                SportsRow.Kind.UPCOMING -> SportsText.get(R.string.sports_row_upcoming_sub)
+                SportsRow.Kind.LEAGUE -> SportsText.plural(R.plurals.sports_games_ahead, ahead)
+                else -> SportsText.plural(R.plurals.sports_games_ahead, ahead)
             },
             color = SportsLook.Dim, size = 11.sp, weight = FontWeight.Bold
         )
@@ -435,12 +435,12 @@ private fun CornerBadge(ev: SportsEvent, now: Long, playing: Boolean) {
     val colors = NuvioTheme.colors
     val rec = isRecording(ev)
     when {
-        playing -> SportsBadge("▶ PLAYING", colors.Secondary, colors.OnSecondary)
+        playing -> SportsBadge(SportsText.get(R.string.sports_badge_playing), colors.Secondary, colors.OnSecondary)
         rec -> RecBadge()
-        ev.state == GameState.LIVE -> SportsBadge("● LIVE", SportsLook.Live, Color.White)
+        ev.state == GameState.LIVE -> SportsBadge(SportsText.get(R.string.sports_badge_live_dot), SportsLook.Live, Color.White)
         ev.state == GameState.PRE -> when (dayWord(ev.startMs, now)) {
-            "Today" -> OutlineBadge("TODAY", colors.Secondary)
-            "Tomorrow" -> OutlineBadge("TOMORROW", colors.Secondary)
+            SportsText.get(R.string.sports_today) -> OutlineBadge(SportsText.get(R.string.sports_badge_today), colors.Secondary)
+            SportsText.get(R.string.sports_tomorrow) -> OutlineBadge(SportsText.get(R.string.sports_badge_tomorrow), colors.Secondary)
             else -> Unit
         }
         else -> Unit
@@ -488,9 +488,9 @@ private fun HeroCard(
     val mine = sides.firstOrNull { follows.followsTeam(ev.leagueId, it.team.id) }
     val look = if (sides.size != 2) eventLook(ev, league) else null
     val label = when {
-        ev.state == GameState.LIVE -> "● LIVE NOW"
-        mine != null -> "NEXT FOR ${mine.team.name.uppercase()} · ${dayWord(ev.startMs, now).uppercase()}"
-        else -> "COMING UP · ${dayWord(ev.startMs, now).uppercase()}"
+        ev.state == GameState.LIVE -> SportsText.get(R.string.sports_live_now_dot)
+        mine != null -> SportsText.get(R.string.sports_next_for, mine.team.name.uppercase(), dayWord(ev.startMs, now).uppercase())
+        else -> SportsText.get(R.string.sports_coming_up_when, dayWord(ev.startMs, now).uppercase())
     }
     val (round, place) = remember(ev.subtitle) { splitSubtitle(ev) }
     Box(
@@ -555,7 +555,7 @@ private fun HeroCard(
                         contentAlignment = Alignment.Center
                     ) {
                         if (showScore) ScoreLabel("${sides[0].score} – ${sides[1].score}", false, 24.sp)
-                        else LiveText(if (sport.homeFirst) "VS" else "AT", color = Color.White, size = 14.sp, weight = FontWeight.Black)
+                        else LiveText(if (sport.homeFirst) SportsText.get(R.string.sports_vs) else SportsText.get(R.string.sports_at), color = Color.White, size = 14.sp, weight = FontWeight.Black)
                     }
                     Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
                         LiveText(sides[1].team.name, color = Color.White, size = 19.sp, weight = FontWeight.Black, maxLines = 1)

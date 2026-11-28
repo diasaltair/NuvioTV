@@ -153,9 +153,9 @@ private fun tileLine(p: Pair<EpgProgram?, EpgProgram?>?, now: Long, use24h: Bool
             val dayKey = SimpleDateFormat("yyyyMMdd", Locale.US)
             val today = dayKey.format(Date(now)) == dayKey.format(Date(next.startMs))
             val day = if (today) "" else SimpleDateFormat("EEE", Locale.getDefault()).format(Date(next.startMs)) + " "
-            "Next: $day${clock(next.startMs, use24h)}" to false
+            SportsText.get(R.string.sports_ln_next, day, clock(next.startMs, use24h)) to false
         }
-        else -> "No guide info" to false
+        else -> SportsText.get(R.string.sports_no_guide) to false
     }
 }
 
@@ -199,7 +199,7 @@ internal fun LeagueNetworksPage(
     chooseFrom?.let { list ->
         val first = remember { FocusRequester() }
         SportsDialog(onDismiss = { chooseFrom = null }, width = 460.dp) {
-            LiveText("Choose a channel for…", size = 18.sp, weight = FontWeight.Bold)
+            LiveText(SportsText.get(R.string.sports_ln_choose_for), size = 18.sp, weight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             list.forEachIndexed { i, net ->
                 SportsMenuRow(net.name, if (i == 0) Modifier.focusRequester(first) else Modifier) { chooseFrom = null; pickFor = net }
@@ -209,12 +209,12 @@ internal fun LeagueNetworksPage(
     }
     pickFor?.let { net ->
         ChannelPickerDialog(
-            title = "Pick the channel for ${net.name}",
+            title = SportsText.get(R.string.sports_pick_channel_for, net.name),
             initial = net.name,
             viewModel = viewModel,
             onPick = { ch ->
                 viewModel.repo.pickLeagueNetwork(net.id, ch.key)
-                LiveTvNotice.show("Saved: ${net.name} uses ${ch.name}")
+                LiveTvNotice.show(SportsText.get(R.string.sports_ln_saved, net.name, ch.name))
                 pickFor = null
             },
             onDismiss = { pickFor = null }
@@ -236,7 +236,7 @@ internal fun LeagueNetworksPage(
     // The Sports top bar, the same on every Sports page.
     val topBar: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            LiveText("Sports", size = 26.sp, weight = FontWeight.Black)
+            LiveText(SportsText.get(R.string.sports_title), size = 26.sp, weight = FontWeight.Black)
             Spacer(Modifier.width(14.dp))
             filters(Modifier.weight(1f))
         }
@@ -257,7 +257,7 @@ internal fun LeagueNetworksPage(
                         NetworkCard(
                             name = sorted.joinToString(" · ") { it.network.name },
                             mark = sorted.first().network.mark, color = sorted.first().network.color,
-                            logo = null, others = 0, line = "Not found. OK to choose a channel", live = false,
+                            logo = null, others = 0, line = SportsText.get(R.string.sports_ln_not_found), live = false,
                             found = false, playing = false, modifier = Modifier.fillMaxWidth(),
                             onClick = { chooseFrom = sorted.map { it.network } }, onLongClick = { chooseFrom = sorted.map { it.network } }
                         )
@@ -270,7 +270,7 @@ internal fun LeagueNetworksPage(
                                     val lead = t.lead
                                     val info: Pair<String, Boolean> =
                                         if (lead != null) tileLine(guide[lead.key], now, use24h)
-                                        else Pair("Not found. OK to choose a channel", false)
+                                        else Pair(SportsText.get(R.string.sports_ln_not_found), false)
                                     NetworkCard(
                                         name = t.network.name, mark = t.network.mark, color = t.network.color,
                                         logo = lead?.logo, others = t.others.size, line = info.first, live = info.second,
@@ -300,7 +300,7 @@ internal fun LeagueNetworksPage(
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     Column(Modifier.width(470.dp).fillMaxHeight()) {
                         LiveText(
-                            "Each league's own channel, found in your playlists by name.",
+                            SportsText.get(R.string.sports_ln_intro),
                             color = SportsLook.Dim, size = 12.sp, maxLines = 2, modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
                         )
                         list(Modifier.weight(1f))
@@ -323,14 +323,14 @@ internal fun LeagueNetworksPage(
                 topBar()
                 Spacer(Modifier.height(SportsSpace.RowGap))
                 LiveText(
-                    "Each league's own channel, found in your playlists by name.",
+                    SportsText.get(R.string.sports_ln_intro),
                     color = SportsLook.Dim, size = 12.sp, maxLines = 2, modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
                 )
                 list(Modifier.weight(1f))
             }
         }
         LiveText(
-            if (videoOn) "OK: play here, OK again: full screen  ·  Hold OK: other copies, pick a channel" else "OK: watch  ·  Hold OK: other copies, pick a channel",
+            if (videoOn) SportsText.get(R.string.sports_ln_hint_window) else SportsText.get(R.string.sports_ln_hint),
             color = NuvioTheme.colors.TextTertiary, size = 10.sp,
             modifier = Modifier.align(Alignment.BottomStart).padding(start = 60.dp, bottom = 8.dp)
         )
@@ -382,7 +382,7 @@ private fun NetworkCard(
                     LiveText(name, color = Color.White, size = 14.sp, weight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
                     if (others > 0) {
                         Spacer(Modifier.width(8.dp))
-                        LiveText("+$others more", color = SportsLook.Dim, size = 11.sp, maxLines = 1)
+                        LiveText(SportsText.get(R.string.sports_plus_more, others), color = SportsLook.Dim, size = 11.sp, maxLines = 1)
                     }
                 }
                 Spacer(Modifier.height(3.dp))
@@ -413,19 +413,19 @@ private fun NetworkMenu(
     when (mode) {
         "copies" -> {
             SportsDialog(onDismiss = { mode = "menu" }, width = 560.dp) {
-                LiveText("Other copies of ${net.name}", size = 18.sp, weight = FontWeight.Bold, maxLines = 2)
-                LiveText("OK uses that copy.", color = SportsLook.Dim, size = 12.sp)
+                LiveText(SportsText.get(R.string.sports_ln_copies_of, net.name), size = 18.sp, weight = FontWeight.Bold, maxLines = 2)
+                LiveText(SportsText.get(R.string.sports_ln_use_copy), color = SportsLook.Dim, size = 12.sp)
                 Spacer(Modifier.height(8.dp))
                 val list = listOf(lead) + tile.others
                 LazyColumn(Modifier.heightIn(max = 330.dp).keepFocusWhileHeld(horizontal = false), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     itemsIndexed(list, key = { _, ch -> ch.key }) { i, ch ->
                         ChannelLine(
                             channel = ch,
-                            detail = (if (i == 0) "In use" else listOf(ch.sourceName, ch.group).filter { it.isNotBlank() }.joinToString(" · ")),
+                            detail = (if (i == 0) SportsText.get(R.string.sports_in_use) else listOf(ch.sourceName, ch.group).filter { it.isNotBlank() }.joinToString(" · ")),
                             modifier = if (i == 0) Modifier.focusRequester(first) else Modifier,
                             onClick = {
                                 viewModel.repo.pickLeagueNetwork(net.id, ch.key)
-                                LiveTvNotice.show("Saved: ${net.name} uses ${ch.name}")
+                                LiveTvNotice.show(SportsText.get(R.string.sports_ln_saved, net.name, ch.name))
                                 onDismiss()
                             }
                         )
@@ -435,12 +435,12 @@ private fun NetworkMenu(
             LaunchedEffect(Unit) { delay(80); runCatching { first.requestFocus() } }
         }
         "pick" -> ChannelPickerDialog(
-            title = "Pick the channel for ${net.name}",
+            title = SportsText.get(R.string.sports_pick_channel_for, net.name),
             initial = net.name,
             viewModel = viewModel,
             onPick = { ch ->
                 viewModel.repo.pickLeagueNetwork(net.id, ch.key)
-                LiveTvNotice.show("Saved: ${net.name} uses ${ch.name}")
+                LiveTvNotice.show(SportsText.get(R.string.sports_ln_saved, net.name, ch.name))
                 onDismiss()
             },
             onDismiss = { mode = "menu" }
@@ -450,12 +450,12 @@ private fun NetworkMenu(
                 LiveText(net.name, size = 18.sp, weight = FontWeight.Bold, maxLines = 1)
                 LiveText(listOf(lead.name, lead.group).filter { it.isNotBlank() }.joinToString(" · "), color = SportsLook.Dim, size = 12.sp, maxLines = 1)
                 Spacer(Modifier.height(8.dp))
-                SportsMenuRow("Watch full screen", Modifier.focusRequester(first)) { onDismiss(); onWatchFull(lead) }
-                if (tile.others.isNotEmpty()) SportsMenuRow("Other copies…", detail = "${tile.others.size}") { mode = "copies" }
-                SportsMenuRow("Pick a different channel…") { mode = "pick" }
-                if (tile.picked) SportsMenuRow("Reset to automatic") {
+                SportsMenuRow(SportsText.get(R.string.sports_watch_full), Modifier.focusRequester(first)) { onDismiss(); onWatchFull(lead) }
+                if (tile.others.isNotEmpty()) SportsMenuRow(SportsText.get(R.string.sports_ln_other_copies), detail = "${tile.others.size}") { mode = "copies" }
+                SportsMenuRow(SportsText.get(R.string.sports_ln_pick_other)) { mode = "pick" }
+                if (tile.picked) SportsMenuRow(SportsText.get(R.string.sports_ln_reset)) {
                     viewModel.repo.resetLeagueNetwork(net.id)
-                    LiveTvNotice.show("${net.name} is automatic again")
+                    LiveTvNotice.show(SportsText.get(R.string.sports_ln_auto_again, net.name))
                     onDismiss()
                 }
             }

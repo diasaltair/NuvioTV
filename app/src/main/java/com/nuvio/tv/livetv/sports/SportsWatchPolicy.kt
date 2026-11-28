@@ -80,9 +80,9 @@ internal object SportsWatchPolicy {
         val sports = games.mapNotNull { SportsCatalog.league(it.event.leagueId)?.sport }.distinct()
             .sortedBy { order.indexOf(it).let { i -> if (i < 0) 99 else i } }
         return buildList {
-            if (!follows.isEmpty) add(SportsWatchFilter(FILTER_MINE, "★", "My Sports"))
-            add(SportsWatchFilter(FILTER_ALL, "▦", "All Events"))
-            add(SportsWatchFilter(FILTER_LIVE, "●", "Live Now"))
+            if (!follows.isEmpty) add(SportsWatchFilter(FILTER_MINE, "★", SportsText.get(R.string.sports_chip_mine)))
+            add(SportsWatchFilter(FILTER_ALL, "▦", SportsText.get(R.string.sports_chip_all)))
+            add(SportsWatchFilter(FILTER_LIVE, "●", SportsText.get(R.string.sports_live_now)))
             sports.forEach { add(SportsWatchFilter(FILTER_SPORT + it.name, it.icon, it.label)) }
         }
     }
@@ -164,9 +164,9 @@ internal object SportsWatchPolicy {
         // This is the All Events page's visible section order. Untimed tournaments belong after
         // Live Now and Coming Up; sorting their week-start date ahead of today's games is wrong.
         return listOfNotNull(
-            row("live", "Live Now", page.sections.live),
-            row("upcoming", if (page.query.day > 0) "Schedule" else "Coming Up", page.sections.upcoming),
-            row("week", "This Week", page.sections.weekLong),
+            row("live", SportsText.get(R.string.sports_live_now), page.sections.live),
+            row("upcoming", if (page.query.day > 0) SportsText.get(R.string.sports_row_schedule) else SportsText.get(R.string.sports_row_coming_up), page.sections.upcoming),
+            row("week", SportsText.get(R.string.sports_row_this_week), page.sections.weekLong),
         )
     }
 

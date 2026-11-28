@@ -111,10 +111,10 @@ class SportsViewModel @Inject constructor(
             return
         }
         videoJob = viewModelScope.launch {
-            com.nuvio.tv.livetv.record.LiveTvNotice.show("Opening the video…")
+            com.nuvio.tv.livetv.record.LiveTvNotice.show(SportsText.get(R.string.sports_opening_video))
             val ch = runCatching { repo.playableVideo(m.channel) }.getOrNull()
             if (ch == null) {
-                com.nuvio.tv.livetv.record.LiveTvNotice.show("That video can't be played right now. Try another one.")
+                com.nuvio.tv.livetv.record.LiveTvNotice.show(SportsText.get(R.string.sports_video_failed))
                 return@launch
             }
             playback.play(ch)

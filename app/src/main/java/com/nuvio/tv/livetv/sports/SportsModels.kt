@@ -6,27 +6,30 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** The sports the Sports page sorts everything into (the chips and the Pick Your Teams list). */
-enum class Sport(val label: String, val icon: String) {
-    AMERICAN_FOOTBALL("American Football", "🏈"),
-    BASKETBALL("Basketball", "🏀"),
-    HOCKEY("Hockey", "🏒"),
-    BASEBALL("Baseball", "⚾"),
-    FOOTBALL("Football", "⚽"),
-    RUGBY("Rugby", "🏉"),
-    FIGHTING("Fighting", "🥊"),
-    RACING("Racing", "🏁"),
-    GOLF("Golf", "⛳"),
-    TENNIS("Tennis", "🎾"),
-    CRICKET("Cricket", "🏏"),
-    DARTS("Darts", "🎯"),
-    SNOOKER("Snooker", "🎱"),
-    WRESTLING("Wrestling", "💪"),
-    AUSSIE_RULES("Aussie Rules", "🏉"),
-    VOLLEYBALL("Volleyball", "🏐"),
-    LACROSSE("Lacrosse", "🥍"),
-    GAELIC("Gaelic Games", "☘️"),
-    NETBALL("Netball", "🤾"),
-    OTHER("More Sports", "🏅");
+enum class Sport(@androidx.annotation.StringRes private val labelRes: Int, val icon: String) {
+    AMERICAN_FOOTBALL(R.string.sports_sport_american_football, "🏈"),
+    BASKETBALL(R.string.sports_sport_basketball, "🏀"),
+    HOCKEY(R.string.sports_sport_hockey, "🏒"),
+    BASEBALL(R.string.sports_sport_baseball, "⚾"),
+    FOOTBALL(R.string.sports_sport_football, "⚽"),
+    RUGBY(R.string.sports_sport_rugby, "🏉"),
+    FIGHTING(R.string.sports_sport_fighting, "🥊"),
+    RACING(R.string.sports_sport_racing, "🏁"),
+    GOLF(R.string.sports_sport_golf, "⛳"),
+    TENNIS(R.string.sports_sport_tennis, "🎾"),
+    CRICKET(R.string.sports_sport_cricket, "🏏"),
+    DARTS(R.string.sports_sport_darts, "🎯"),
+    SNOOKER(R.string.sports_sport_snooker, "🎱"),
+    WRESTLING(R.string.sports_sport_wrestling, "💪"),
+    AUSSIE_RULES(R.string.sports_sport_aussie_rules, "🏉"),
+    VOLLEYBALL(R.string.sports_sport_volleyball, "🏐"),
+    LACROSSE(R.string.sports_sport_lacrosse, "🥍"),
+    GAELIC(R.string.sports_sport_gaelic, "☘️"),
+    NETBALL(R.string.sports_sport_netball, "🤾"),
+    OTHER(R.string.sports_sport_other, "🏅");
+
+    /** In the app's language (English or Brazilian Portuguese). */
+    val label: String get() = SportsText.get(labelRes)
 
     /** Home team first with "v" (UK style) instead of away team first with "at" (US style). */
     val homeFirst: Boolean get() = this == FOOTBALL || this == RUGBY || this == CRICKET || this == AUSSIE_RULES
@@ -422,7 +425,10 @@ data class ChannelLink(
     /** null: that channel isn't in your playlists any more. */
     val channelName: String?
 ) {
-    enum class Kind(val heading: String) { NETWORK("Networks"), TEAM("Teams"), LEAGUE("Leagues and events"), GAME("Single games") }
+    enum class Kind(@androidx.annotation.StringRes private val headingRes: Int) {
+        NETWORK(R.string.sports_links_networks), TEAM(R.string.sports_links_teams), LEAGUE(R.string.sports_links_leagues), GAME(R.string.sports_links_games);
+        val heading: String get() = SportsText.get(headingRes)
+    }
 
     companion object {
         private val WORDS = setOf("plus", "one", "two", "news", "golf", "the", "and", "of", "sport", "sports", "main", "max", "box", "arena", "now", "play", "live")

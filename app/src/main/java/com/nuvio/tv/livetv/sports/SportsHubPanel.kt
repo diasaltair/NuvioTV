@@ -112,8 +112,8 @@ internal fun HubIdlePanel(
     Column(modifier) {
         if (ev == null) {
             Column(Modifier.fillMaxWidth().sportsFrame(false, accent = NuvioTheme.colors.Secondary).padding(16.dp)) {
-                LiveText("Pick a game to see it here", color = Color.White, size = 14.sp, weight = FontWeight.Bold)
-                LiveText("Hold OK on a game to watch it here while you browse.", color = SportsLook.Dim, size = 11.sp)
+                LiveText(SportsText.get(R.string.sports_hub_pick), color = Color.White, size = 14.sp, weight = FontWeight.Bold)
+                LiveText(SportsText.get(R.string.sports_hub_hold), color = SportsLook.Dim, size = 11.sp)
             }
             return@Column
         }
@@ -127,11 +127,11 @@ internal fun HubIdlePanel(
         Spacer(Modifier.height(6.dp))
         LiveText(
             when {
-                !hasChannels -> "Add a playlist in Live TV settings to watch games here"
-                ms.isEmpty() && ev.state == GameState.POST -> "Finished  ·  OK: results, highlights and replays"
-                ms.isEmpty() -> "Not found on your channels yet  ·  OK: game page"
-                ms.size == 1 -> "On ${ms[0].channel.name}  ·  Hold OK to watch it here"
-                else -> "On ${ms.size} of your channels  ·  Hold OK to watch it here"
+                !hasChannels -> SportsText.get(R.string.sports_hub_add_playlist)
+                ms.isEmpty() && ev.state == GameState.POST -> SportsText.get(R.string.sports_hub_finished)
+                ms.isEmpty() -> SportsText.get(R.string.sports_hub_not_found)
+                ms.size == 1 -> SportsText.get(R.string.sports_hub_on_one, ms[0].channel.name)
+                else -> SportsText.get(R.string.sports_hub_on_many, ms.size)
             },
             color = SportsLook.Dim, size = 11.sp, weight = FontWeight.Bold, maxLines = 1,
             modifier = Modifier.padding(start = 4.dp)
@@ -165,7 +165,7 @@ private fun GameTablePanel(
         when {
             settings.hideScores -> Unit
             canHave && table != null -> MiniTable(table, ev.sides.map { it.team.id }.toSet(), league, Modifier.fillMaxWidth().weight(1f))
-            canHave && !failed -> LiveText("Getting the ${league?.name ?: ""} table…", color = SportsLook.Dim, size = 11.sp, modifier = Modifier.padding(start = 4.dp))
+            canHave && !failed -> LiveText(SportsText.get(R.string.sports_getting_league_table, league?.name ?: ""), color = SportsLook.Dim, size = 11.sp, modifier = Modifier.padding(start = 4.dp))
             else -> ChannelsList(ms)
         }
     }
@@ -175,7 +175,7 @@ private fun GameTablePanel(
 @Composable
 private fun ChannelsList(ms: List<ChannelMatch>) {
     if (ms.isEmpty()) return
-    LiveText("ON YOUR CHANNELS", color = SportsLook.Dim, size = 10.sp, weight = FontWeight.Black, modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))
+    LiveText(SportsText.get(R.string.sports_h_on_your_channels), color = SportsLook.Dim, size = 10.sp, weight = FontWeight.Black, modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))
     ms.take(5).forEach { m ->
         Row(
             Modifier.fillMaxWidth().padding(bottom = 4.dp).sportsFrame(false, accent = NuvioTheme.colors.Secondary, radius = 10.dp)
@@ -217,14 +217,14 @@ private fun MiniTable(table: Standings, marked: Set<String>, league: League?, mo
         Column {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)) {
                 LiveText(
-                    (league?.name ?: "League") + if (table.kind == StandingsKind.RACING) " standings" else " table",
+                    SportsText.get(if (table.kind == StandingsKind.RACING) R.string.sports_league_standings else R.string.sports_league_table, league?.name ?: SportsText.get(R.string.sports_view_league)),
                     color = Color.White, size = 13.sp, weight = FontWeight.Black
                 )
             }
             Row(Modifier.fillMaxWidth().padding(end = 8.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.width(POS_W))
                 LiveText(
-                    if (table.kind == StandingsKind.RACING) "DRIVER" else "TEAM",
+                    if (table.kind == StandingsKind.RACING) SportsText.get(R.string.sports_t_driver) else SportsText.get(R.string.sports_t_team),
                     color = SportsLook.Dim, size = 9.sp, weight = FontWeight.Black,
                     modifier = Modifier.weight(1f).padding(start = 28.dp)
                 )

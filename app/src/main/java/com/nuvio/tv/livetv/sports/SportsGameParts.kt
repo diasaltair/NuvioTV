@@ -2,6 +2,8 @@
 
 package com.nuvio.tv.livetv.sports
 
+import com.nuvio.tv.R
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -77,20 +79,20 @@ internal fun guideLine(ev: SportsEvent, m: ChannelMatch, onNow: EpgProgram?, now
     val nowTitle = onNow?.title?.takeIf { it.isNotBlank() }
     fun differs(a: EpgProgram?, b: EpgProgram?) = a == null || b == null || a.startMs != b.startMs || a.title != b.title
     return when {
-        p != null && now >= p.startMs && now < p.stopMs -> GuideLine(GuideKind.NOW, "Showing it now", p.title.takeIf { it.isNotBlank() })
+        p != null && now >= p.startMs && now < p.stopMs -> GuideLine(GuideKind.NOW, SportsText.get(R.string.sports_showing_now), p.title.takeIf { it.isNotBlank() })
         p != null && p.startMs > now -> {
             val at = formatClock(p.startMs, use24h)
             val onNowTitle = nowTitle?.takeIf { differs(onNow, p) }
             // The game has started but this channel's listing is later: something else is on now.
-            if (ev.state == GameState.LIVE && onNowTitle != null) GuideLine(GuideKind.OTHER, "Something else on now", "On now: $onNowTitle · the game is listed at $at")
-            else GuideLine(GuideKind.LATER, "Shows it at $at", onNowTitle?.let { "On now: $it" })
+            if (ev.state == GameState.LIVE && onNowTitle != null) GuideLine(GuideKind.OTHER, SportsText.get(R.string.sports_other_on_now), SportsText.get(R.string.sports_on_now_listed_at, onNowTitle, at))
+            else GuideLine(GuideKind.LATER, SportsText.get(R.string.sports_shows_at, at), onNowTitle?.let { SportsText.get(R.string.sports_on_now, it) })
         }
-        p != null -> GuideLine(GuideKind.ENDED, "Its listing has ended", nowTitle?.let { "On now: $it" })
+        p != null -> GuideLine(GuideKind.ENDED, SportsText.get(R.string.sports_listing_ended), nowTitle?.let { SportsText.get(R.string.sports_on_now, it) })
         nowTitle != null -> GuideLine(
             if (ev.state == GameState.LIVE) GuideKind.OTHER else GuideKind.UNKNOWN,
-            "Not in this channel's guide", "On now: $nowTitle"
+            SportsText.get(R.string.sports_not_in_guide), SportsText.get(R.string.sports_on_now, nowTitle)
         )
-        else -> GuideLine(GuideKind.UNKNOWN, "No guide info", null)
+        else -> GuideLine(GuideKind.UNKNOWN, SportsText.get(R.string.sports_no_guide), null)
     }
 }
 
@@ -262,12 +264,12 @@ internal fun GameChannelsDialog(
             size = 18.sp, weight = FontWeight.Bold
         )
         LiveText(
-            listOfNotNull(league?.name, cornerStatus(ev, use24h, hideScores = true), "choose a channel").joinToString("  ·  "),
+            listOfNotNull(league?.name, cornerStatus(ev, use24h, hideScores = true), SportsText.get(R.string.sports_choose_channel_lower)).joinToString("  ·  "),
             color = SportsLook.Dim, size = 12.sp
         )
         Spacer(Modifier.height(10.dp))
         if (rows.isEmpty()) {
-            LiveText("None of your channels or add-ons show this game right now.", color = SportsLook.Dim, size = 13.sp)
+            LiveText(SportsText.get(R.string.sports_none_show_game), color = SportsLook.Dim, size = 13.sp)
             return@SportsDialog
         }
         androidx.compose.foundation.lazy.LazyColumn(
@@ -291,13 +293,13 @@ internal fun GameChannelsDialog(
                             }
                         }
                         if (guide != null) GuideLineText(guide, modifier = Modifier.padding(top = 2.dp))
-                        else if (m.channel.sourceId == SportsAddonSource.SOURCE_ID) LiveText("Add-on stream · ${m.channel.sourceName}", color = SportsLook.Dim, size = 10.sp)
-                        else if (!m.sure) LiveText("Might be showing it", color = SportsLook.Dim, size = 10.sp)
+                        else if (m.channel.sourceId == SportsAddonSource.SOURCE_ID) LiveText(SportsText.get(R.string.sports_addon_stream, m.channel.sourceName), color = SportsLook.Dim, size = 10.sp)
+                        else if (!m.sure) LiveText(SportsText.get(R.string.sports_might_show), color = SportsLook.Dim, size = 10.sp)
                     }
                     Spacer(Modifier.width(8.dp))
-                    SportsAction("▶  Watch", modifier = if (i == 0) Modifier.focusRequester(first) else Modifier) { onWatch(m) }
+                    SportsAction(SportsText.get(R.string.sports_watch), modifier = if (i == 0) Modifier.focusRequester(first) else Modifier) { onWatch(m) }
                     Spacer(Modifier.width(6.dp))
-                    SportsAction("▦  Multiview") { onMultiview(m) }
+                    SportsAction(SportsText.get(R.string.sports_multiview_btn)) { onMultiview(m) }
                 }
             }
         }

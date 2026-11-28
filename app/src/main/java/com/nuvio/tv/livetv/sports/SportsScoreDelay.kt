@@ -88,10 +88,10 @@ internal class SportsScoreDelay {
         val CHOICES = listOf(0, 15, 30, 60, 120, 180, 300)
 
         fun label(seconds: Int): String = when {
-            seconds <= 0 -> "Off"
-            seconds < 60 -> "$seconds seconds"
-            seconds == 60 -> "1 minute"
-            else -> "${seconds / 60} minutes"
+            seconds <= 0 -> SportsText.get(R.string.sports_off)
+            seconds < 60 -> SportsText.get(R.string.sports_n_seconds, seconds)
+            seconds == 60 -> SportsText.get(R.string.sports_one_minute)
+            else -> SportsText.get(R.string.sports_n_minutes, seconds / 60)
         }
 
         /**

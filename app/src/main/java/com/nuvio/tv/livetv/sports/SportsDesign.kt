@@ -312,10 +312,10 @@ internal fun TeamBand(
 internal fun StateBadge(ev: SportsEvent, playing: Boolean, use24h: Boolean) {
     val colors = NuvioTheme.colors
     when {
-        playing -> SportsBadge("▶ PLAYING", colors.Secondary, colors.OnSecondary)
-        ev.state == GameState.LIVE -> SportsBadge("● LIVE", SportsLook.Live, Color.White)
-        ev.state == GameState.POST -> SportsBadge("FINAL", Color.White.copy(alpha = 0.12f), Color.White)
-        ev.state == GameState.OFF -> SportsBadge((ev.status ?: "POSTPONED").uppercase(), Color(0x33FF8A80), Color(0xFFFF8A80))
+        playing -> SportsBadge(SportsText.get(R.string.sports_badge_playing), colors.Secondary, colors.OnSecondary)
+        ev.state == GameState.LIVE -> SportsBadge(SportsText.get(R.string.sports_badge_live_dot), SportsLook.Live, Color.White)
+        ev.state == GameState.POST -> SportsBadge(SportsText.get(R.string.sports_badge_final), Color.White.copy(alpha = 0.12f), Color.White)
+        ev.state == GameState.OFF -> SportsBadge((ev.status ?: SportsText.get(R.string.sports_badge_postponed)).uppercase(), Color(0x33FF8A80), Color(0xFFFF8A80))
         // Set to record: the start time, and REC under it.
         isRecording(ev) -> Column(horizontalAlignment = Alignment.End) {
             SportsBadge(startLabel(ev, use24h), Color.White.copy(alpha = 0.10f), Color.White)
@@ -468,7 +468,7 @@ internal fun eventLook(ev: SportsEvent, league: League?): EventLook {
             has("tna") || has("impact") -> Color(0xFF1E5AC8) to Color.White
             else -> leagueColor(league) to Color.White
         }
-        return EventLook(headline, color, text, if (premium) "★ PREMIUM LIVE EVENT" else "WEEKLY SHOW", premium)
+        return EventLook(headline, color, text, if (premium) SportsText.get(R.string.sports_premium_event) else SportsText.get(R.string.sports_weekly_show), premium)
     }
     return EventLook(ev.title, leagueColor(league), Color.White, league?.name?.uppercase(), false)
 }
@@ -510,7 +510,7 @@ internal fun EventBand(ev: SportsEvent, league: League?, sport: Sport, modifier:
             }
             // A long name scrolls (on the highlighted card, and on the game page) so all of it can be read.
             LiveText(look.headline, color = look.text, size = if (big) 28.sp else 19.sp, weight = FontWeight.Black, maxLines = 1, marquee = scroll)
-            (ev.note ?: ev.word?.let { "Mentions $it" } ?: ev.subtitle)?.let {
+            (ev.note ?: ev.word?.let { SportsText.get(R.string.sports_mentions, it) } ?: ev.subtitle)?.let {
                 OneLine(it, Color.White.copy(alpha = 0.72f), if (big) 13.sp else 10.sp)
             }
         }
@@ -689,7 +689,7 @@ internal fun SectionHeader(
         }
         LiveText(title, color = if (live) Color.White else Color(0xFFC9CCD6), size = 11.sp, weight = FontWeight.Black)
         Spacer(Modifier.weight(1f))
-        count?.let { LiveText(if (it == 1) "1 game" else "$it games", color = SportsLook.Dim, size = 11.sp, weight = FontWeight.Bold) }
+        count?.let { LiveText(SportsText.plural(R.plurals.sports_n_games, it), color = SportsLook.Dim, size = 11.sp, weight = FontWeight.Bold) }
     }
 }
 
@@ -878,13 +878,13 @@ internal fun SportsChannelRow(
                     }
                 }
                 val line = when {
-                    focused && !m.sure -> "Guess: ${m.how}"
-                    finished -> if (m.catchup) "Replay from the start" else "No replay on this channel"
+                    focused && !m.sure -> SportsText.get(R.string.sports_guess, SportsText.how(m.how))
+                    finished -> if (m.catchup) SportsText.get(R.string.sports_replay_from_start) else SportsText.get(R.string.sports_no_replay_channel)
                     else -> m.program?.title?.takeIf { it != m.channel.name } ?: m.channel.group
                 }.let { base ->
                     val p = m.program
                     if (p != null && eventStartMs != null && kotlin.math.abs(p.startMs - eventStartMs) > 20 * 60_000L)
-                        "Airs ${com.nuvio.tv.livetv.ui.formatClock(p.startMs, use24h)} · $base" else base
+                        SportsText.get(R.string.sports_airs_at, com.nuvio.tv.livetv.ui.formatClock(p.startMs, use24h), base) else base
                 }
                 if (withGuide && guide != null) {
                     GuideLineText(guide, modifier = Modifier.padding(vertical = 1.dp))
@@ -893,12 +893,12 @@ internal fun SportsChannelRow(
             }
             Spacer(Modifier.width(8.dp))
             when {
-                playing -> SportsBadge("▶ PLAYING", accent, NuvioTheme.colors.OnSecondary)
+                playing -> SportsBadge(SportsText.get(R.string.sports_badge_playing), accent, NuvioTheme.colors.OnSecondary)
                 // The guide line already says whether it's on: the badge only flags a guess.
                 m.sure && withGuide -> Unit
-                m.sure -> SportsBadge("SHOWING IT", accent, NuvioTheme.colors.OnSecondary)
+                m.sure -> SportsBadge(SportsText.get(R.string.sports_showing_it), accent, NuvioTheme.colors.OnSecondary)
                 else -> LiveText(
-                    "MAYBE",
+                    SportsText.get(R.string.sports_maybe),
                     modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(9.dp))
                         .padding(horizontal = 7.dp, vertical = 1.dp),
                     color = Color(0xFFC9CCD6), size = 9.sp, weight = FontWeight.Black

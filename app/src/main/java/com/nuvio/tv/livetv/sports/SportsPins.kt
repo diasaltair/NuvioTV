@@ -138,7 +138,7 @@ private fun PinStrip(ev: SportsEvent) {
                 }
             }
         }
-        val status = if (ev.state == GameState.POST) "Final" else ev.status
+        val status = if (ev.state == GameState.POST) SportsText.get(R.string.sports_final) else ev.status
         if (!status.isNullOrBlank()) {
             LiveText(
                 status,

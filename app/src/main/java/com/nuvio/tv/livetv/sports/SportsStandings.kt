@@ -118,7 +118,7 @@ data class Standings(
         return when (view) {
             StandingsView.DIVISION -> groups.filter { it.parent == conf }
             StandingsView.CONFERENCE -> listOf(merged(conf, groups.filter { it.parent == conf }.flatMap { it.rows }, bySeed = true))
-            StandingsView.LEAGUE -> listOf(merged(SportsCatalog.league(leagueId)?.name ?: "League", groups.flatMap { it.rows }, bySeed = false))
+            StandingsView.LEAGUE -> listOf(merged(SportsCatalog.league(leagueId)?.name ?: SportsText.get(R.string.sports_view_league), groups.flatMap { it.rows }, bySeed = false))
         }
     }
 
@@ -142,7 +142,7 @@ data class Standings(
             g.parent == null && g.short != null -> g.short
             else -> shortGroupName(g.name)
         }
-        return ordinal(r.pos) + " in " + where
+        return SportsText.get(R.string.sports_place_in, ordinal(r.pos), where)
     }
 
     /**
@@ -153,12 +153,12 @@ data class Standings(
         val conferenceView = (hasDivisions && view == StandingsView.CONFERENCE) || (!hasDivisions && groups.size > 1)
         val leagueView = !hasDivisions && groups.size == 1
         return when (leagueId) {
-            "football/nfl" -> if (conferenceView) listOf(7 to "Playoff line") else emptyList()
-            "basketball/nba" -> if (conferenceView) listOf(6 to "Playoffs", 10 to "Play-In") else emptyList()
-            "hockey/nhl" -> if (conferenceView) listOf(8 to "Playoff line") else emptyList()
-            "baseball/mlb" -> if (conferenceView) listOf(6 to "Playoff line") else emptyList()
-            "soccer/usa.1" -> if (conferenceView || groups.size > 1) listOf(9 to "Playoff line") else emptyList()
-            "basketball/wnba" -> if (leagueView || view == StandingsView.LEAGUE) listOf(8 to "Playoff line") else emptyList()
+            "football/nfl" -> if (conferenceView) listOf(7 to SportsText.get(R.string.sports_playoff_line)) else emptyList()
+            "basketball/nba" -> if (conferenceView) listOf(6 to SportsText.get(R.string.sports_playoffs), 10 to "Play-In") else emptyList()
+            "hockey/nhl" -> if (conferenceView) listOf(8 to SportsText.get(R.string.sports_playoff_line)) else emptyList()
+            "baseball/mlb" -> if (conferenceView) listOf(6 to SportsText.get(R.string.sports_playoff_line)) else emptyList()
+            "soccer/usa.1" -> if (conferenceView || groups.size > 1) listOf(9 to SportsText.get(R.string.sports_playoff_line)) else emptyList()
+            "basketball/wnba" -> if (leagueView || view == StandingsView.LEAGUE) listOf(8 to SportsText.get(R.string.sports_playoff_line)) else emptyList()
             else -> emptyList()
         }
     }
@@ -169,7 +169,9 @@ data class Standings(
         /** US college leagues (their tables come one per conference). */
         fun isCollegeLeague(leagueId: String): Boolean = "college" in leagueId || ".ncaa." in leagueId
 
+        /** "1st" in English, "1º" in Brazilian Portuguese (the app's language). */
         fun ordinal(n: Int): String {
+            if (SportsText.get(R.string.sports_ordinal_style) == "pt") return "${n}º"
             val suffix = if (n % 100 in 11..13) "th" else when (n % 10) { 1 -> "st"; 2 -> "nd"; 3 -> "rd"; else -> "th" }
             return "$n$suffix"
         }
@@ -235,10 +237,10 @@ data class Standings(
             }
             val anyTies = groups.any { g -> g.rows.any { (it.values["ties"] ?: "0").let { t -> t != "0" && t.isNotBlank() } } }
             val columns = when (kind) {
-                StandingsKind.TABLE -> listOf(c("gamesPlayed", "P"), c("wins", "W"), c("ties", "D"), c("losses", "L"), c("pointDifferential", "GD"), c("points", "PTS"))
-                StandingsKind.HOCKEY -> listOf(c("gamesPlayed", "GP"), c("wins", "W"), c("losses", "L"), c("otLosses", "OTL"), c("points", "PTS"), c("streak", "STRK"))
-                StandingsKind.RACING -> listOf(c("points", "PTS"), c("behind", "BEHIND"))
-                StandingsKind.RECORD -> listOfNotNull(if (college) c("conf", "CONF") else null, c("wins", "W"), c("losses", "L"), if (anyTies) c("ties", "T") else null, c("winPercent", "PCT"), c("gamesBehind", "GB"), c("streak", "STRK"))
+                StandingsKind.TABLE -> listOf(c("gamesPlayed", SportsText.get(R.string.sports_col_p)), c("wins", SportsText.get(R.string.sports_col_w)), c("ties", SportsText.get(R.string.sports_col_d)), c("losses", SportsText.get(R.string.sports_col_l)), c("pointDifferential", SportsText.get(R.string.sports_col_gd)), c("points", SportsText.get(R.string.sports_col_pts)))
+                StandingsKind.HOCKEY -> listOf(c("gamesPlayed", SportsText.get(R.string.sports_col_gp)), c("wins", SportsText.get(R.string.sports_col_w)), c("losses", SportsText.get(R.string.sports_col_l)), c("otLosses", SportsText.get(R.string.sports_col_otl)), c("points", SportsText.get(R.string.sports_col_pts)), c("streak", SportsText.get(R.string.sports_col_strk)))
+                StandingsKind.RACING -> listOf(c("points", SportsText.get(R.string.sports_col_pts)), c("behind", SportsText.get(R.string.sports_col_behind)))
+                StandingsKind.RECORD -> listOfNotNull(if (college) c("conf", SportsText.get(R.string.sports_col_conf)) else null, c("wins", SportsText.get(R.string.sports_col_w)), c("losses", SportsText.get(R.string.sports_col_l)), if (anyTies) c("ties", SportsText.get(R.string.sports_col_t)) else null, c("winPercent", SportsText.get(R.string.sports_col_pct)), c("gamesBehind", SportsText.get(R.string.sports_col_gb)), c("streak", SportsText.get(R.string.sports_col_strk)))
             }
             // Only columns the feed actually filled in.
             var filled = columns.filter { col -> col.key == "behind" || groups.any { g -> g.rows.any { !it.values[col.key].isNullOrBlank() } } }
@@ -390,7 +392,7 @@ data class Standings(
             }
             if (rows.isEmpty()) return null
             val sorted = rows.sortedBy { if (it.pos > 0) it.pos else Int.MAX_VALUE }.mapIndexed { i, r -> if (r.pos > 0) r else r.copy(pos = i + 1) }
-            val columns = listOf(c("gamesPlayed", "P"), c("wins", "W"), c("ties", "D"), c("losses", "L"), c("pointDifferential", "GD"), c("points", "PTS"))
+            val columns = listOf(c("gamesPlayed", SportsText.get(R.string.sports_col_p)), c("wins", SportsText.get(R.string.sports_col_w)), c("ties", SportsText.get(R.string.sports_col_d)), c("losses", SportsText.get(R.string.sports_col_l)), c("pointDifferential", SportsText.get(R.string.sports_col_gd)), c("points", SportsText.get(R.string.sports_col_pts)))
                 .filter { col -> sorted.any { !it.values[col.key].isNullOrBlank() } }
             return Standings(league.id, root.str("season"), StandingsKind.TABLE, columns, listOf(StandingsGroup(league.name, null, sorted)), "TheSportsDB", now)
         }
@@ -400,10 +402,10 @@ data class Standings(
         private const val AFCON_QUAL = "soccer/caf.nations_qual"
         /** AFCON 2027's hosts: in the finals whatever happens. Update when the next finals' qualifiers start. */
         private val AFCON_HOSTS = setOf("kenya", "tanzania", "uganda")
-        private val ZONE_QUALIFIED = StandingsZone("Qualified for the finals", 0xFF2E9E5B)
-        private val ZONE_HOSTS = StandingsZone("Qualified as hosts", 0xFFD4A017)
-        private val ZONE_IN_PLACE = StandingsZone("In a qualifying place", 0xFF5FA8E6)
-        private val ZONE_OUT = StandingsZone("Can't qualify", 0xFF6B7280)
+        private val ZONE_QUALIFIED get() = StandingsZone(SportsText.get(R.string.sports_zone_qualified), 0xFF2E9E5B)
+        private val ZONE_HOSTS get() = StandingsZone(SportsText.get(R.string.sports_zone_hosts), 0xFFD4A017)
+        private val ZONE_IN_PLACE get() = StandingsZone(SportsText.get(R.string.sports_zone_in_place), 0xFF5FA8E6)
+        private val ZONE_OUT get() = StandingsZone(SportsText.get(R.string.sports_zone_out), 0xFF6B7280)
 
         /**
          * AFCON qualifying groups: who has made it, who is only in a qualifying place for now, and

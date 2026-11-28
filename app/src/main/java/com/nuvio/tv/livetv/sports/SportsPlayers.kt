@@ -74,7 +74,7 @@ internal object SportsPlayers {
     fun grouped(players: List<Player>): List<Pair<String, List<Player>>> {
         val order = listOf("goalkeeper", "defender", "midfielder", "forward", "striker")
         fun rank(p: String): Int = order.indexOfFirst { p.lowercase().contains(it) }.let { if (it < 0) 99 else it }
-        return players.groupBy { it.position ?: "Others" }
+        return players.groupBy { it.position ?: SportsText.get(R.string.sports_others) }
             .toList().sortedWith(compareBy({ rank(it.first) }, { it.first }))
             .map { (k, v) -> k to v.sortedWith(compareBy({ it.number?.toIntOrNull() ?: 999 }, { it.name })) }
     }
