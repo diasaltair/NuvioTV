@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Brazilian Portuguese for what Live TV shows outside Settings (Settings stays English). -->
+<resources>
+    <string name="iptv_status_importing_movies_series">Importando filmes e séries de %1$s…</string>
+    <string name="iptv_status_import_movies_failed">Falha ao importar filmes de %1$s: %2$s</string>
+    <string name="iptv_status_import_series_failed">Falha ao importar séries de %1$s: %2$s</string>
+    <string name="iptv_status_importing_movies">Importando filmes de %1$s…</string>
+    <string name="iptv_status_importing_series">Importando séries de %1$s…</string>
+    <string name="iptv_status_importing_movies_count">Importando filmes de %1$s… %2$,d</string>
+    <string name="iptv_status_importing_series_count">Importando séries de %1$s… %2$,d</string>
+    <string name="iptv_status_importing_movies_by_category">Importando filmes de %1$s por categoria…</string>
+    <string name="iptv_status_importing_series_by_category">Importando séries de %1$s por categoria…</string>
+    <string name="iptv_status_import_movies_incomplete">%1$s: %2$,d filmes importados, mas %3$d categorias não terminaram. Tenta de novo em 1 hora.</string>
+    <string name="iptv_status_import_series_incomplete">%1$s: %2$,d séries importadas, mas %3$d categorias não terminaram. Tenta de novo em 1 hora.</string>
+    <string name="iptv_status_import_movies_stopped">%1$s parou de mandar filmes após %2$,d (%3$s). Foram salvos; tenta de novo em 1 hora.</string>
+    <string name="iptv_status_import_series_stopped">%1$s parou de mandar séries após %2$,d (%3$s). Foram salvas; tenta de novo em 1 hora.</string>
+</resources>

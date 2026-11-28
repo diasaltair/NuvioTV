@@ -30,7 +30,7 @@ class SportsStringsTest {
     }
 
     private fun shown(s: String) = s.replace("\\'", "'").replace("\\\"", "\"").replace("\\n", "\n")
-    private fun args(s: String) = Regex("""%(\d+\$)?[sdf]""").findAll(s).map { it.value }.sorted().toList()
+    private fun args(s: String) = Regex("""%(\d+\$)?[,.\d]*[sdf]""").findAll(s).map { it.value }.sorted().toList()
 
     /**
      * Longer in Portuguese on purpose, each checked on screen to have room (a page title, not a
@@ -41,7 +41,7 @@ class SportsStringsTest {
         "sports_t_now", "sports_back", "sports_h_now", "sports_h_next", "sports_p_age",
         "sports_tab_table", "sports_tab_lineups", "sports_h_table", "sports_h_lineups", "sports_chart_start",
         "sports_origin_home", "sports_nav_live_tv", "sports_nav_on_demand", "sports_all_day", "sports_league_table",
-        "sports_sport_golf", "sports_sport_darts", "sports_sport_wrestling", "sports_row_upcoming", "livetv_tag_new", "livetv_n_free", "livetv_free_suffix", "livetv_stop"
+        "sports_sport_golf", "sports_sport_darts", "sports_sport_wrestling", "sports_row_upcoming", "livetv_tag_new", "livetv_n_free", "livetv_free_suffix", "livetv_stop", "livetv_retry"
     )
 
     /**
@@ -57,6 +57,27 @@ class SportsStringsTest {
      * grow (each checked on screen); livetv_a_ are spoken labels only (never drawn).
      */
     @Test fun liveTvPortugueseHasEveryTextSamePlaceholdersAndIsNeverLonger() = check("strings_livetv")
+
+    /**
+     * Live TV's older texts (strings_iptv_*): only what Live TV shows outside Settings has a
+     * Brazilian Portuguese copy. Status and error messages (loading pill, imports, storage,
+     * thumbnails) wrap freely; every other one is never longer than its English.
+     */
+    @Test fun liveTvOlderTextsInPortugueseKeepPlaceholdersAndLength() {
+        val dir = listOf(File("src/main/res/values-pt-rBR"), File("app/src/main/res/values-pt-rBR")).first { it.exists() }
+        val problems = mutableListOf<String>()
+        dir.listFiles { f -> f.name.startsWith("strings_iptv_") }.orEmpty().forEach { f ->
+            val name = f.nameWithoutExtension
+            val en = load("values", name); val pt = load("values-pt-rBR", name)
+            for ((k, p) in pt) {
+                val e = en[k] ?: run { problems += "only in pt-BR: $k"; null } ?: continue
+                if (args(e) != args(p) && '#' !in k) problems += "placeholders differ: $k"
+                val roomy = listOf("iptv_repository_status_", "iptv_status_", "iptv_thumbs_msg_", "iptv_storage_").any { k.startsWith(it) }
+                if (!roomy && shown(p).trim('"').length > shown(e).trim('"').length) problems += "pt-BR longer: $k = \"${shown(p)}\""
+            }
+        }
+        assertTrue(problems.joinToString("\n"), problems.isEmpty())
+    }
 
     private fun check(name: String) {
         val en = load("values", name); val pt = load("values-pt-rBR", name)

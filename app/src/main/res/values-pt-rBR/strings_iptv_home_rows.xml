@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Brazilian Portuguese for what Live TV shows outside Settings (Settings stays English). -->
+<resources>
+    <string name="home_rows_favorites_title">Canais favoritos</string>
+    <string name="home_rows_recent_title">Canais vistos por último</string>
+    <string name="home_rows_channels_title">Canais</string>
+    <string name="home_rows_sports_title">Jogos ao vivo</string>
+    <string name="home_rows_sports_one_title">Ao vivo: %1$s</string>
+    <string name="home_rows_next">Próx: %1$s %2$s</string>
+    <string name="home_rows_vod_recent_movies_title">Filmes adicionados</string>
+    <string name="home_rows_vod_recent_series_title">Séries adicionadas</string>
+    <string name="home_rows_vod_continue_title">Continuar sob demanda</string>
+    <string name="home_rows_upcoming_today">Hoje %1$s</string>
+    <string name="home_rows_upcoming_tomorrow">Amanhã %1$s</string>
+    <string name="home_rows_upcoming_day">%1$s %2$s</string>
+    <string name="home_rows_until">Até %1$s</string>
+    <string name="home_rows_hidden_empty">Nada agora – oculto na Home</string>
+    <string name="home_rows_options_channels_subtitle">TV ao vivo</string>
+    <string name="home_rows_options_sports_subtitle">Esportes</string>
+    <string name="home_rows_options_vod_subtitle">Sob demanda</string>
+    <string name="home_hero_live">VIVO</string>
+    <string name="home_hero_min_left">-%1$d min</string>
+    <string name="home_hero_starting">Começa agora</string>
+    <string name="home_hero_starts_in_min">Começa em %1$d min</string>
+    <string name="home_hero_starts_in_hours">Começa em %1$d h %2$d min</string>
+    <string name="home_hero_watch_on">Ver em</string>
+    <string name="home_hero_next">PRÓX</string>
+</resources>

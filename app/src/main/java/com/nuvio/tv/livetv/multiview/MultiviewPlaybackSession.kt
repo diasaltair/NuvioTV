@@ -1,5 +1,9 @@
 package com.nuvio.tv.livetv.multiview
 
+import com.nuvio.tv.R
+
+import com.nuvio.tv.livetv.sports.SportsText
+
 import android.os.SystemClock
 import com.nuvio.tv.livetv.model.LiveTvLoadReport
 import android.content.Context
@@ -607,7 +611,7 @@ private class AndroidMultiviewAudioFocus(context: Context) : MultiviewAudioFocus
 
 private const val MAX_RECONNECTS = 6
 private const val RECOVERED_AFTER_MS = 60_000L
-private const val LOST_MESSAGE = "Lost the connection to this stream. Retry or choose another channel."
+private const val LOST_MESSAGE = SportsText.get(R.string.livetv_m_mv_lost)
 
 /** Provider failures are deliberately described using codes only, never exception messages. */
 internal object MultiviewPlaybackErrors {
@@ -650,11 +654,11 @@ internal object MultiviewPlaybackErrors {
             val current = cause ?: return@repeat
             if (current is HttpDataSource.InvalidResponseCodeException) {
                 return when (current.responseCode) {
-                    401, 403 -> "The provider refused this stream. Check the account or try another channel."
-                    429, 456, 458, 509 -> "The provider's connection limit was reached. Remove a pane or try again."
-                    404 -> "This stream is unavailable. Try another channel."
-                    in 500..599 -> "The provider is having trouble. Try again later."
-                    else -> "The provider couldn't open this stream. Try again."
+                    401, 403 -> SportsText.get(R.string.livetv_m_mv_refused)
+                    429, 456, 458, 509 -> SportsText.get(R.string.livetv_m_mv_limit)
+                    404 -> SportsText.get(R.string.livetv_m_mv_unavailable)
+                    in 500..599 -> SportsText.get(R.string.livetv_m_mv_provider_trouble)
+                    else -> SportsText.get(R.string.livetv_m_mv_provider_open)
                 }
             }
             cause = current.cause
@@ -668,7 +672,7 @@ internal object MultiviewPlaybackErrors {
             PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED,
             PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
             PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED ->
-                "This TV can't decode this stream alongside the others. Remove a pane or choose another channel."
+                SportsText.get(R.string.livetv_m_mv_decoder)
             PlaybackException.ERROR_CODE_DRM_SYSTEM_ERROR,
             PlaybackException.ERROR_CODE_DRM_LICENSE_ACQUISITION_FAILED,
             PlaybackException.ERROR_CODE_DRM_PROVISIONING_FAILED,
@@ -676,11 +680,11 @@ internal object MultiviewPlaybackErrors {
             PlaybackException.ERROR_CODE_DRM_DISALLOWED_OPERATION,
             PlaybackException.ERROR_CODE_DRM_DEVICE_REVOKED,
             PlaybackException.ERROR_CODE_DRM_LICENSE_EXPIRED ->
-                "This protected channel couldn't be unlocked. Try another channel."
+                SportsText.get(R.string.livetv_m_mv_protected)
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
-                "Can't reach this stream. Check the connection or try again."
-            else -> "This stream couldn't play. Retry or choose another channel."
+                SportsText.get(R.string.livetv_m_mv_unreachable)
+            else -> SportsText.get(R.string.livetv_m_mv_failed)
         }
     }
 }

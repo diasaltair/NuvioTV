@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Brazilian Portuguese for what Live TV shows outside Settings (Settings stays English). -->
+<resources>
+    <string name="livetv_backups_other_copies">Cópias de %1$s</string>
+    <string name="livetv_backups_also_showing">Também passa %1$s</string>
+</resources>

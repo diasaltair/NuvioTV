@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Brazilian Portuguese for what Live TV shows outside Settings (Settings stays English). -->
+<resources>
+    <string name="iptv_thumbs_msg_making">Criando miniaturas…</string>
+    <string name="iptv_thumbs_msg_low_memory">Miniaturas pausadas: pouca memória</string>
+    <string name="iptv_thumbs_msg_live">Sem miniaturas na TV ao vivo</string>
+    <string name="iptv_thumbs_msg_dash">Sem miniaturas para links DASH</string>
+    <string name="iptv_thumbs_msg_catchup_save">Ligue Pular arquivo mais rápido para miniaturas</string>
+    <string name="iptv_thumbs_msg_protected">Canal protegido: sem miniaturas</string>
+    <string name="iptv_thumbs_msg_torrent">Sem miniaturas para torrents</string>
+    <string name="iptv_thumbs_msg_link_kind">Sem miniaturas para este tipo de link</string>
+    <string name="iptv_thumbs_msg_unreadable">Não deu para ler o canal para miniaturas</string>
+    <string name="iptv_thumbs_msg_pieces_large">Os pedaços deste canal são grandes demais</string>
+    <string name="iptv_thumbs_msg_stopped">Miniaturas pararam neste vídeo</string>
+    <string name="iptv_thumbs_msg_no_pictures">O servidor não mandou miniaturas</string>
+    <string name="iptv_thumbs_msg_format">O formato deste vídeo não gera miniaturas aqui</string>
+    <string name="iptv_thumbs_msg_open_failed">Não deu para abrir o vídeo para miniaturas</string>
+    <string name="iptv_thumbs_msg_catchup_stream">Sem miniaturas para este arquivo</string>
+    <string name="iptv_thumbs_msg_one_decoder">Sem miniaturas: a TV usa seu único decodificador no vídeo</string>
+</resources>

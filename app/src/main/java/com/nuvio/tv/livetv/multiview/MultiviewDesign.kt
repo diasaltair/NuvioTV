@@ -1,5 +1,7 @@
 package com.nuvio.tv.livetv.multiview
 
+import com.nuvio.tv.livetv.sports.SportsText
+
 import kotlinx.coroutines.delay
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -149,7 +151,7 @@ internal fun MultiviewPane(
     now: Long = 0L,
     use24h: Boolean = false,
     errorHint: String? = null,
-    emptyHint: String = "Press OK",
+    emptyHint: String = SportsText.get(R.string.livetv_press_ok),
     overlaysShown: Boolean = true,
     fullScreen: Boolean = false,
     hint: String? = null,
@@ -233,14 +235,14 @@ internal fun MultiviewPane(
                     }
                 }
                 LiveText(when {
-                    pane.error != null -> "Stream unavailable"
-                    pane.isBuffering -> "Loading…"
-                    else -> "Add a channel"
+                    pane.error != null -> SportsText.get(R.string.livetv_stream_unavailable)
+                    pane.isBuffering -> SportsText.get(R.string.livetv_m_loading)
+                    else -> SportsText.get(R.string.livetv_add_channel)
                 }, size = 14.sp, weight = FontWeight.Bold)
                 if (empty) LiveText(emptyHint, color = NuvioTheme.colors.TextSecondary, size = 11.sp)
                 pane.error?.let { reason ->
                     LiveText(reason, color = NuvioTheme.colors.TextSecondary, size = 11.sp, maxLines = 3)
-                    LiveText(errorHint ?: "OK to replace or retry this pane", color = NuvioTheme.colors.TextPrimary,
+                    LiveText(errorHint ?: SportsText.get(R.string.livetv_mv_replace_hint), color = NuvioTheme.colors.TextPrimary,
                         size = 11.sp, weight = FontWeight.SemiBold, maxLines = 2)
                 }
             }
@@ -256,7 +258,7 @@ internal fun MultiviewPane(
         }
         if (showReconnecting && pane.isReconnecting) {
             LiveText(
-                "Reconnecting…",
+                SportsText.get(R.string.livetv_reconnecting),
                 Modifier.align(Alignment.BottomEnd).padding(9.dp).clip(RoundedCornerShape(6.dp))
                     .background(LabelChip).padding(horizontal = 7.dp, vertical = 2.dp),
                 color = NuvioTheme.colors.TextSecondary, size = 9.sp, weight = FontWeight.SemiBold
@@ -293,7 +295,7 @@ internal fun MultiviewPane(
                 SportsBadge("P${pane.id + 1}", MultiviewNeutralTag, NuvioTheme.colors.TextPrimary)
                 if (logo != null) ChannelLogo(logo, 16.dp)
                 Column {
-                    LiveText(pane.channelName ?: "Channel", size = 11.sp, weight = FontWeight.ExtraBold)
+                    LiveText(pane.channelName ?: SportsText.get(R.string.livetv_channel), size = 11.sp, weight = FontWeight.ExtraBold)
                     show?.let { LiveText(it.title, size = 9.sp, color = NuvioTheme.colors.TextSecondary) }
                     if (focused && hint != null) LiveText(hint, size = 9.sp, color = NuvioTheme.colors.TextSecondary)
                 }

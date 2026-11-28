@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Brazilian Portuguese for what Live TV shows outside Settings (Settings stays English). -->
+<resources>
+    <string name="iptv_storage_network_folder">Pasta de rede (%1$s)</string>
+</resources>

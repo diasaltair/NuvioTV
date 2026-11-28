@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Brazilian Portuguese for what Live TV shows outside Settings (Settings stays English). -->
+<resources>
+    <string name="iptv_storage_this_device">Este aparelho</string>
+    <string name="iptv_storage_usb_drive">Disco USB</string>
+    <string name="iptv_storage_read_only">Só leitura. O aparelho lê o disco mas não grava (em geral NTFS). Formatar como exFAT permite gravar.</string>
+    <string name="iptv_storage_unsupported_format">O aparelho não lê o formato do disco. Formatar como exFAT em geral resolve.</string>
+    <string name="iptv_storage_not_ready">Ainda não pronto. Espere e abra esta lista de novo.</string>
+    <string name="iptv_storage_no_app_folder">O Android não deu uma pasta ao app nele. Tire e ponha o disco, ou reinicie o aparelho.</string>
+    <string name="iptv_storage_unusable_state">Inutilizável agora (%1$s).</string>
+</resources>

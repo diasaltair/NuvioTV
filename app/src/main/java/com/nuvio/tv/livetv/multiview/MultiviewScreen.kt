@@ -1,5 +1,9 @@
 package com.nuvio.tv.livetv.multiview
 
+import com.nuvio.tv.R
+
+import com.nuvio.tv.livetv.sports.SportsText
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -484,8 +488,8 @@ fun MultiviewScreen(
                         // Two protected pictures cannot be stacked reliably, so the covered one is put away.
                         hideVideo = fullPane != null && !isFull && state.panes.getOrNull(fullPane)?.isProtected == true,
                         hint = when {
-                            isFull -> "Back: all panes"
-                            pane.channelKey != null || pane.error != null -> "Hold OK: full screen"
+                            isFull -> SportsText.get(R.string.livetv_mv_back_all)
+                            pane.channelKey != null || pane.error != null -> SportsText.get(R.string.livetv_mv_hold_full)
                             else -> null
                         },
                         audible = pane.id == state.focusedPane && state.hasAudioFocus,
@@ -495,12 +499,12 @@ fun MultiviewScreen(
                         use24h = use24h,
                         errorHint = nextUp?.let {
                             when (it.size) {
-                                0 -> "OK: pick another game"
-                                1 -> "OK: try another stream · Next: ${it.first().channel.name}"
-                                else -> "OK: try another stream · Next: ${it.first().channel.name} · ${it.size - 1} more"
+                                0 -> SportsText.get(R.string.livetv_mv_pick_game)
+                                1 -> SportsText.get(R.string.livetv_mv_try_next, it.first().channel.name)
+                                else -> SportsText.get(R.string.livetv_mv_try_next_more, it.first().channel.name, it.size - 1)
                             }
                         },
-                        emptyHint = if (sportsMode) "OK to pick a game" else "OK to pick a channel",
+                        emptyHint = if (sportsMode) SportsText.get(R.string.livetv_mv_ok_game) else SportsText.get(R.string.livetv_mv_ok_channel),
                         modifier = Modifier.offset(availableWidth * rect.left, availableHeight * rect.top)
                             .width(availableWidth * (rect.right - rect.left))
                             .height(availableHeight * (rect.bottom - rect.top)).padding(if (isFull) 0.dp else 4.dp)
@@ -580,26 +584,26 @@ fun MultiviewScreen(
             horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.padding(end = 4.dp)) {
-                LiveText(if (startOnSports) "SPORTS" else "LIVE TV", size = 9.sp, color = NuvioTheme.colors.TextSecondary)
-                LiveText("Multiview", size = 13.sp, weight = FontWeight.ExtraBold)
+                LiveText(if (startOnSports) SportsText.get(R.string.livetv_mv_sports) else SportsText.get(R.string.livetv_mv_live_tv), size = 9.sp, color = NuvioTheme.colors.TextSecondary)
+                LiveText(SportsText.get(R.string.livetv_multiview), size = 13.sp, weight = FontWeight.ExtraBold)
             }
             MultiviewLayoutButton(multiviewLayoutTitle(state.layout), state.layout) { layoutOpen = true }
             MultiviewBarDivider()
-            MultiviewChip("Streams", Modifier.focusRequester(editFocus)) {
+            MultiviewChip(SportsText.get(R.string.livetv_streams), Modifier.focusRequester(editFocus)) {
                 editedPane = state.focusedPane
                 editorOpen = true
             }
-            MultiviewChip(if (fullPane != null) "All panes" else "Full screen",
+            MultiviewChip(if (fullPane != null) SportsText.get(R.string.livetv_all_panes) else SportsText.get(R.string.livetv_m_full_screen),
                 enabled = fullPane != null || paneHasVideo(state.focusedPane)) {
                 showFullScreen(if (fullPane != null) null else state.focusedPane)
             }
-            MultiviewChip("Exit", onClick = onBack)
+            MultiviewChip(SportsText.get(R.string.livetv_exit), onClick = onBack)
             MultiviewBarDivider()
-            LiveText(if (soundPaused) "Paused" else "Sound: P${state.focusedPane + 1}",
+            LiveText(if (soundPaused) SportsText.get(R.string.livetv_paused) else SportsText.get(R.string.livetv_sound_pane, state.focusedPane + 1),
                 size = 11.sp, color = NuvioTheme.colors.TextSecondary, modifier = Modifier.padding(end = 6.dp))
         }
         if (soundPaused) {
-            LiveText("Playback paused. Select a pane to retry sound.", size = 12.sp,
+            LiveText(SportsText.get(R.string.livetv_m_mv_paused), size = 12.sp,
                 color = NuvioTheme.colors.TextSecondary,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)
                     .background(Color.Black.copy(alpha = 0.72f)).padding(horizontal = 12.dp, vertical = 4.dp))
