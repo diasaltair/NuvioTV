@@ -611,7 +611,7 @@ private class AndroidMultiviewAudioFocus(context: Context) : MultiviewAudioFocus
 
 private const val MAX_RECONNECTS = 6
 private const val RECOVERED_AFTER_MS = 60_000L
-private const val LOST_MESSAGE = SportsText.get(R.string.livetv_m_mv_lost)
+private val LOST_MESSAGE get() = SportsText.get(R.string.livetv_m_mv_lost)
 
 /** Provider failures are deliberately described using codes only, never exception messages. */
 internal object MultiviewPlaybackErrors {
