@@ -1,5 +1,9 @@
 package com.nuvio.tv.livetv.ui
 
+import com.nuvio.tv.R
+
+import com.nuvio.tv.livetv.sports.SportsText
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -345,17 +349,17 @@ internal fun LiveTvPlayerPanel(
                             }
                             if (showTags) {
                                 when (mode) {
-                                    PanelMode.LIVE -> LiveTag("● LIVE", LIVE_RED, Color.White)
-                                    PanelMode.CATCHUP -> LiveTag("CATCH-UP", accent, colors.OnSecondary)
-                                    PanelMode.SHIFT -> LiveTag(timeline?.status?.uppercase() ?: "PAUSED LIVE", Color.White.copy(alpha = 0.22f), Color.White)
+                                    PanelMode.LIVE -> LiveTag(SportsText.get(R.string.livetv_tag_live_dot), LIVE_RED, Color.White)
+                                    PanelMode.CATCHUP -> LiveTag(SportsText.get(R.string.livetv_tag_catchup), accent, colors.OnSecondary)
+                                    PanelMode.SHIFT -> LiveTag(timeline?.status?.uppercase() ?: SportsText.get(R.string.livetv_tag_paused), Color.White.copy(alpha = 0.22f), Color.White)
                                 }
                                 // The score first, so a long line of chips can't push it off the bar.
                                 if (mode == PanelMode.LIVE) com.nuvio.tv.livetv.sports.SportsScoreTag(channel.key)
                                 // A first showing: the guide's NEW mark as a tag, not left in the title.
-                                if (marks.isNew && mode == PanelMode.LIVE) { Spacer(Modifier.width(6.dp)); GlassChip("NEW") }
+                                if (marks.isNew && mode == PanelMode.LIVE) { Spacer(Modifier.width(6.dp)); GlassChip(SportsText.get(R.string.livetv_tag_new)) }
                                 resolution?.let { Spacer(Modifier.width(6.dp)); GlassChip(it.uppercase()) }
                                 audioBadge?.let { Spacer(Modifier.width(6.dp)); GlassChip(it) }
-                                if (catchupAvailable && mode == PanelMode.LIVE) { Spacer(Modifier.width(6.dp)); GlassChip("CATCH-UP") }
+                                if (catchupAvailable && mode == PanelMode.LIVE) { Spacer(Modifier.width(6.dp)); GlassChip(SportsText.get(R.string.livetv_tag_catchup)) }
                             }
                         }
                         Spacer(Modifier.height(4.dp))
@@ -439,7 +443,7 @@ internal fun LiveTvPlayerPanel(
                         if (showNext) {
                             if (showClock) Spacer(Modifier.height(4.dp))
                             LiveText(
-                                "UP NEXT" + (nextTime?.let { " · " + it.substringBefore(" –") } ?: ""),
+                                SportsText.get(R.string.livetv_up_next) + (nextTime?.let { " · " + it.substringBefore(" –") } ?: ""),
                                 size = 10.sp, weight = FontWeight.Bold, color = colors.TextTertiary
                             )
                             LiveText(nextTitle!!, size = 13.sp, weight = FontWeight.Bold, color = colors.TextPrimary, maxLines = 2)
@@ -490,7 +494,7 @@ private fun MultiviewButton(focused: Boolean, onClick: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Icon(Icons.Default.GridView, contentDescription = null, tint = foreground, modifier = Modifier.size(15.dp))
-        LiveText("Multiview", size = 11.sp, weight = FontWeight.Bold, color = foreground)
+        LiveText(SportsText.get(R.string.livetv_multiview), size = 11.sp, weight = FontWeight.Bold, color = foreground)
     }
 }
 
@@ -521,8 +525,8 @@ private fun GlassTimeline(t: PanelTimeline, grabbed: Boolean, hint: Boolean = fa
     val colors = NuvioTheme.colors
     val span = (t.endMs - t.startMs).coerceAtLeast(1L).toFloat()
     fun frac(ms: Long) = ((ms - t.startMs) / span).coerceIn(0f, 1f)
-    val left = t.leftLabel.removePrefix("From ")
-    val right = t.rightLabel.removePrefix("Live ")
+    val left = t.leftLabel.removePrefix(SportsText.get(R.string.livetv_from_prefix))
+    val right = t.rightLabel.removePrefix(SportsText.get(R.string.livetv_live_prefix))
     val scrubber = t.liveMs != null || grabbed
     Row(verticalAlignment = Alignment.CenterVertically) {
         LiveText(left, size = 11.sp, color = colors.TextSecondary)
@@ -532,7 +536,7 @@ private fun GlassTimeline(t: PanelTimeline, grabbed: Boolean, hint: Boolean = fa
             if (hint) {
                 // What the remote does with the bar: Up to select it, then ◀ ▶ (and OK) once selected.
                 LiveText(
-                    if (grabbed) "◀ ▶ seek · OK play/pause" else "▲ Up to seek",
+                    if (grabbed) SportsText.get(R.string.livetv_seek_hint_grabbed) else SportsText.get(R.string.livetv_seek_hint),
                     size = 11.sp, color = Color.White,
                     modifier = Modifier.align(Alignment.TopStart).offset(y = (-22).dp)
                         .wrapContentSize(unbounded = true)
@@ -697,13 +701,13 @@ private fun RowHeader(lists: List<PanelRowTab>, selected: PanelRowTab, pillsFocu
         }
         Spacer(Modifier.width(10.dp))
         val games = selected.kind == PanelRowTab.Kind.GAMES
-        val keys = if (pillsFocused) listOf("◀ ▶" to "switch list", "▼" to if (games) "games" else "channels", "BACK" to "close row")
+        val keys = if (pillsFocused) listOf("◀ ▶" to SportsText.get(R.string.livetv_k_switch_list), "▼" to if (games) "games" else "channels", "BACK" to SportsText.get(R.string.livetv_k_close_row))
         else listOfNotNull(
-            if (lists.size > 1) "▲" to "pick a list" else null,
-            if (lists.size > 1) "▼" to "next list" else null,
+            if (lists.size > 1) "▲" to SportsText.get(R.string.livetv_k_pick_list) else null,
+            if (lists.size > 1) "▼" to SportsText.get(R.string.livetv_k_next_list) else null,
             "◀ ▶" to if (games) "games" else "channels",
-            "OK" to if (games) "game info or pick a channel" else "watch",
-            "BACK" to "close row"
+            "OK" to if (games) SportsText.get(R.string.livetv_k_game_info) else "watch",
+            "BACK" to SportsText.get(R.string.livetv_k_close_row)
         )
         keys.forEach { (k, what) ->
             LiveText(
@@ -746,12 +750,12 @@ private fun RecentRow(recent: List<PanelRecent>, focus: Int?, showClear: Boolean
             RecentTile(focused = f, width = 64.dp) {
                 Icon(Icons.Default.GridView, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.height(3.dp))
-                LiveText("TV Guide", size = 10.sp, weight = FontWeight.SemiBold, color = fg)
+                LiveText(SportsText.get(R.string.livetv_tv_guide), size = 10.sp, weight = FontWeight.SemiBold, color = fg)
             }
         }
         if (recent.isEmpty()) item(key = "empty") {
             Box(Modifier.height(TILE_H).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
-                LiveText("No channels here yet", size = 11.sp, color = colors.TextTertiary)
+                LiveText(SportsText.get(R.string.livetv_no_channels_yet), size = 11.sp, color = colors.TextTertiary)
             }
         }
         recent.forEachIndexed { i, r ->
@@ -766,7 +770,7 @@ private fun RecentRow(recent: List<PanelRecent>, focus: Int?, showClear: Boolean
                         {
                             if (showNumber) LiveText("${r.channel.number}", size = 9.sp, weight = FontWeight.Bold, color = fgDim)
                             Spacer(Modifier.weight(1f))
-                            if (watching) LiveText("WATCHING", size = 8.sp, weight = FontWeight.Bold, color = if (f) fg else LIVE_RED)
+                            if (watching) LiveText(SportsText.get(R.string.livetv_tag_watching), size = 8.sp, weight = FontWeight.Bold, color = if (f) fg else LIVE_RED)
                         }
                     } else null
                 ) {
@@ -784,7 +788,7 @@ private fun RecentRow(recent: List<PanelRecent>, focus: Int?, showClear: Boolean
             RecentTile(focused = f, width = 64.dp) {
                 Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.height(3.dp))
-                LiveText("Clear", size = 10.sp, weight = FontWeight.SemiBold, color = fg)
+                LiveText(SportsText.get(R.string.livetv_clear), size = 10.sp, weight = FontWeight.SemiBold, color = fg)
             }
         }
     }
@@ -824,7 +828,7 @@ private fun GamesRow(games: List<PanelGame>, focus: Int?, hideScores: Boolean, u
             RecentTile(focused = f, width = 64.dp) {
                 Icon(Icons.Default.GridView, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.height(3.dp))
-                LiveText("TV Guide", size = 10.sp, weight = FontWeight.SemiBold, color = fg)
+                LiveText(SportsText.get(R.string.livetv_tv_guide), size = 10.sp, weight = FontWeight.SemiBold, color = fg)
             }
         }
         games.forEachIndexed { i, g ->
@@ -845,7 +849,7 @@ private fun GamesRow(games: List<PanelGame>, focus: Int?, hideScores: Boolean, u
                             size = 8.sp, weight = FontWeight.Bold, color = if (f) fg else if (live) LIVE_RED else fgDim
                         )
                         Spacer(Modifier.weight(1f))
-                        if (g.watching) LiveText("WATCHING", size = 8.sp, weight = FontWeight.Bold, color = if (f) fg else colors.Secondary)
+                        if (g.watching) LiveText(SportsText.get(R.string.livetv_tag_watching), size = 8.sp, weight = FontWeight.Bold, color = if (f) fg else colors.Secondary)
                     }
                 ) {
                     Spacer(Modifier.height(8.dp))

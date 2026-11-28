@@ -11,12 +11,12 @@ import org.w3c.dom.Element
  * Portuguese is never longer than the English, so no label wraps or gets cut where the English fits.
  */
 class SportsStringsTest {
-    private fun res(dir: String) = listOf(File("src/main/res/$dir/strings_sports.xml"), File("app/src/main/res/$dir/strings_sports.xml"))
-        .firstOrNull { it.exists() } ?: error("strings_sports.xml not found for $dir")
+    private fun res(dir: String, name: String) = listOf(File("src/main/res/$dir/$name.xml"), File("app/src/main/res/$dir/$name.xml"))
+        .firstOrNull { it.exists() } ?: error("$name.xml not found for $dir")
 
     /** key -> text; plurals as "key#quantity". */
-    private fun load(dir: String): Map<String, String> {
-        val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(res(dir))
+    private fun load(dir: String, name: String): Map<String, String> {
+        val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(res(dir, name))
         val out = LinkedHashMap<String, String>()
         val strings = doc.getElementsByTagName("string")
         for (i in 0 until strings.length) { val e = strings.item(i) as Element; out[e.getAttribute("name")] = e.textContent }
@@ -41,17 +41,25 @@ class SportsStringsTest {
         "sports_t_now", "sports_back", "sports_h_now", "sports_h_next", "sports_p_age",
         "sports_tab_table", "sports_tab_lineups", "sports_h_table", "sports_h_lineups", "sports_chart_start",
         "sports_origin_home", "sports_nav_live_tv", "sports_nav_on_demand", "sports_all_day", "sports_league_table",
-        "sports_sport_golf", "sports_sport_darts", "sports_sport_wrestling", "sports_row_upcoming"
+        "sports_sport_golf", "sports_sport_darts", "sports_sport_wrestling", "sports_row_upcoming", "livetv_tag_new", "livetv_n_free", "livetv_free_suffix", "livetv_stop"
     )
 
     /**
      * Game stat labels sit alone in the middle of a wide row (a value at each end); language names
      * are rows of the Channels from list (and its button, which grows); replay kinds lead a wide line; Settings row titles and section headings span the row.
      */
-    private fun isRoomy(key: String) = key in roomy || key.startsWith("sports_stat_") || key.startsWith("sports_lang_") || key.startsWith("sports_vk_") || key.startsWith("sports_set_t_") || key.startsWith("sports_set_h_")
+    private fun isRoomy(key: String) = key in roomy || key.startsWith("livetv_m_") || key.startsWith("livetv_a_") || key.startsWith("sports_stat_") || key.startsWith("sports_lang_") || key.startsWith("sports_vk_") || key.startsWith("sports_set_t_") || key.startsWith("sports_set_h_")
 
-    @Test fun portugueseHasEveryTextSamePlaceholdersAndIsNeverLonger() {
-        val en = load("values"); val pt = load("values-pt-rBR")
+    @Test fun sportsPortugueseHasEveryTextSamePlaceholdersAndIsNeverLonger() = check("strings_sports")
+
+    /**
+     * Live TV: livetv_m_ texts sit in a menu, list or dialog row, or a status message, with room to
+     * grow (each checked on screen); livetv_a_ are spoken labels only (never drawn).
+     */
+    @Test fun liveTvPortugueseHasEveryTextSamePlaceholdersAndIsNeverLonger() = check("strings_livetv")
+
+    private fun check(name: String) {
+        val en = load("values", name); val pt = load("values-pt-rBR", name)
         val problems = mutableListOf<String>()
         for ((k, e) in en) {
             val base = k.substringBefore('#')

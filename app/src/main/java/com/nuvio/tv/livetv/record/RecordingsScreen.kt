@@ -2,6 +2,10 @@
 
 package com.nuvio.tv.livetv.record
 
+import com.nuvio.tv.R
+
+import com.nuvio.tv.livetv.sports.SportsText
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -131,9 +135,9 @@ class RecordingsViewModel @Inject constructor(
         val at = scheduler.startsAt(s)
         val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(at))
         return when {
-            s.attempts > 0 -> "Not ready at the provider yet: trying again at $time (${s.attempts + 1} of ${LiveTvRecordingScheduler.MAX_TRIES + 1})"
-            at <= System.currentTimeMillis() -> "Saving from catch-up now"
-            else -> "Saved from catch-up at $time, after it ends"
+            s.attempts > 0 -> SportsText.get(R.string.livetv_m_rec_retry, time, s.attempts + 1, LiveTvRecordingScheduler.MAX_TRIES + 1)
+            at <= System.currentTimeMillis() -> SportsText.get(R.string.livetv_m_saving_catchup)
+            else -> SportsText.get(R.string.livetv_m_saved_catchup_at, time)
         }
     }
 
@@ -316,7 +320,7 @@ fun RecordingsScreen(
     val playNow: (LiveTvRecording) -> Unit = { rec ->
         // Nothing saved yet (it's still connecting): say so instead of an error.
         if (rec.durationSec <= 0) LiveTvNotice.show(
-            "\"${rec.title}\" hasn't recorded anything yet" + (rec.problem?.let { ": $it" } ?: ". Give it a few seconds.")
+            rec.problem?.let { SportsText.get(R.string.livetv_m_rec_nothing_yet_why, rec.title, it) } ?: SportsText.get(R.string.livetv_m_rec_nothing_yet, rec.title)
         )
         else onPlay(viewModel.playUrl(rec), rec.title, posters[rec.id], rec.id, false)
     }
@@ -366,17 +370,17 @@ fun RecordingsScreen(
                 .padding(start = 56.dp, end = 48.dp, top = 32.dp)
         ) {
             Row(verticalAlignment = Alignment.Bottom) {
-                LiveText("Recordings", size = 30.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                LiveText(SportsText.get(R.string.livetv_recordings), size = 30.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 val free = viewModel.freeBytes()
                 if (free != Long.MAX_VALUE) LiveText(
-                    "${sizeLabel(free)} free",
+                    SportsText.get(R.string.livetv_n_free, sizeLabel(free)),
                     size = 15.sp,
                     color = colors.TextSecondary
                 )
                 Spacer(Modifier.width(18.dp))
                 // Record a time you pick, on a channel with no listings (PPV events…).
                 PillButton(
-                    "+ New Recording",
+                    SportsText.get(R.string.livetv_new_recording_plus),
                     primary = false,
                     modifier = Modifier.focusRequester(newButton),
                     onFocus = {},
@@ -388,10 +392,10 @@ fun RecordingsScreen(
             if (recordings.isEmpty() && schedules.isEmpty() && seriesRules.isEmpty() && repeatRules.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        LiveText("No recordings yet", size = 20.sp, weight = FontWeight.SemiBold)
+                        LiveText(SportsText.get(R.string.livetv_m_no_recordings), size = 20.sp, weight = FontWeight.SemiBold)
                         Spacer(Modifier.height(8.dp))
                         LiveText(
-                            "In the Live TV guide, long-press a show and choose Record or Record series. While watching, open the menu and choose Record this show. For a channel with no listings, use + New Recording.",
+                            SportsText.get(R.string.livetv_rec_empty_help),
                             size = 14.sp, color = colors.TextSecondary, maxLines = 3
                         )
                     }
@@ -412,7 +416,7 @@ fun RecordingsScreen(
                         )
                     }
                     if (now.size > 2) {
-                        LiveText("And ${now.size - 2} more recording now", size = 13.sp, color = colors.TextSecondary)
+                        LiveText(SportsText.get(R.string.livetv_more_recording_now, now.size - 2), size = 13.sp, color = colors.TextSecondary)
                     }
                 }
                 Spacer(Modifier.height(16.dp))
@@ -426,16 +430,16 @@ fun RecordingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                RecordingsTab("Recorded", done.size, tab == TAB_RECORDED, Modifier.focusRequester(tabReqs[TAB_RECORDED])) { pickedTab = TAB_RECORDED }
-                RecordingsTab("Scheduled", schedules.size, tab == TAB_SCHEDULED, Modifier.focusRequester(tabReqs[TAB_SCHEDULED])) { pickedTab = TAB_SCHEDULED }
-                RecordingsTab("Series", seriesRules.size + repeatRules.size, tab == TAB_SERIES, Modifier.focusRequester(tabReqs[TAB_SERIES])) { pickedTab = TAB_SERIES }
+                RecordingsTab(SportsText.get(R.string.livetv_tab_recorded), done.size, tab == TAB_RECORDED, Modifier.focusRequester(tabReqs[TAB_RECORDED])) { pickedTab = TAB_RECORDED }
+                RecordingsTab(SportsText.get(R.string.livetv_tab_scheduled), schedules.size, tab == TAB_SCHEDULED, Modifier.focusRequester(tabReqs[TAB_SCHEDULED])) { pickedTab = TAB_SCHEDULED }
+                RecordingsTab(SportsText.get(R.string.livetv_tab_series), seriesRules.size + repeatRules.size, tab == TAB_SERIES, Modifier.focusRequester(tabReqs[TAB_SERIES])) { pickedTab = TAB_SERIES }
             }
             Spacer(Modifier.height(18.dp))
 
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 when (tab) {
                     TAB_RECORDED -> {
-                        if (done.isEmpty()) EmptyNote("Nothing recorded yet. What you record shows here.")
+                        if (done.isEmpty()) EmptyNote(SportsText.get(R.string.livetv_m_nothing_recorded))
                         else LazyVerticalGrid(
                             columns = GridCells.Fixed(POSTER_COLUMNS),
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -482,7 +486,7 @@ fun RecordingsScreen(
                         }
                     }
                     TAB_SCHEDULED -> {
-                        if (schedules.isEmpty()) EmptyNote("Nothing scheduled. In the guide, hold OK on a show and choose Record.")
+                        if (schedules.isEmpty()) EmptyNote(SportsText.get(R.string.livetv_m_nothing_scheduled))
                         else ScheduledByDay(
                             schedules = schedules,
                             posterOf = { titlePosters[posterKey(it.title)] },
@@ -494,7 +498,7 @@ fun RecordingsScreen(
                         )
                     }
                     else -> {
-                        if (!hasSeries) EmptyNote("No series set to record. In the guide, hold OK on a show and choose Record Series.")
+                        if (!hasSeries) EmptyNote(SportsText.get(R.string.livetv_m_no_series))
                         else LazyVerticalGrid(
                             columns = GridCells.Fixed(POSTER_COLUMNS),
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -506,8 +510,8 @@ fun RecordingsScreen(
                                     title = r.title,
                                     poster = titlePosters[posterKey(r.title)],
                                     channelLogo = r.channel.logo,
-                                    line = (if (r.newOnly) "New episodes" else "All episodes") + " · " +
-                                        (if (r.keepLast > 0) "Keep last ${r.keepLast}" else "Keep all"),
+                                    line = (if (r.newOnly) SportsText.get(R.string.livetv_new_episodes) else SportsText.get(R.string.livetv_all_episodes)) + " · " +
+                                        (if (r.keepLast > 0) SportsText.get(R.string.livetv_keep_last_n, r.keepLast) else SportsText.get(R.string.livetv_keep_all)),
                                     channel = withPlaylist(r.channel.name, r.channel.sourceId),
                                     modifier = if (r.id == seriesRules.first().id) Modifier.focusRequester(first) else Modifier,
                                     onClick = { seriesMenu = r }
@@ -560,10 +564,10 @@ fun RecordingsScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                LiveText("Moving recordings" + if (m.count > 1) " (${m.index} of ${m.count})" else "", size = 14.sp, weight = FontWeight.Bold)
+                LiveText(SportsText.get(R.string.livetv_m_moving_recs) + if (m.count > 1) SportsText.get(R.string.livetv_m_n_of_m_paren, m.index, m.count) else "", size = 14.sp, weight = FontWeight.Bold)
                 LiveText(m.title, size = 13.sp, color = colors.TextSecondary)
                 ProgressLine(if (m.totalBytes > 0) m.doneBytes.toFloat() / m.totalBytes else 0f, colors.Secondary, Modifier.fillMaxWidth())
-                LiveText(sizeLabel(m.doneBytes) + " of " + sizeLabel(m.totalBytes), size = 12.sp, color = colors.TextTertiary)
+                LiveText(sizeLabel(m.doneBytes) + SportsText.get(R.string.livetv_of_word) + sizeLabel(m.totalBytes), size = 12.sp, color = colors.TextTertiary)
             }
         }
     }
@@ -584,10 +588,10 @@ fun RecordingsScreen(
         RecordingActionDialog(
             title = s.title,
             detail = s.channel.name + " · " + dateLabel(s.startMs) +
-                (playlistOf(s.channel.sourceId)?.let { "\nRecording from playlist: $it" } ?: ""),
+                (playlistOf(s.channel.sourceId)?.let { "\n" + SportsText.get(R.string.livetv_m_rec_from_playlist, it) } ?: ""),
             actions = listOf(
-                "Cancel Recording" to { scheduleMenu = null; viewModel.scheduler.cancel(s.id) },
-                "Close" to { scheduleMenu = null }
+                SportsText.get(R.string.livetv_m_cancel_recording_t) to { scheduleMenu = null; viewModel.scheduler.cancel(s.id) },
+                SportsText.get(R.string.livetv_m_close) to { scheduleMenu = null }
             ),
             onDismiss = { scheduleMenu = null }
         )
@@ -597,16 +601,15 @@ fun RecordingsScreen(
     seriesMenu?.let { r ->
         RecordingActionDialog(
             title = r.title,
-            detail = (playlistOf(r.channel.sourceId)?.let { "Recording from playlist: $it\n" } ?: "") +
-                (if (r.newOnly) "Only airings the guide marks as NEW on " else "Every episode on ") + r.channel.name +
-                " (repeats of episodes already recorded are skipped). Stopping it also cancels the airings it set that haven't started; what's recorded is kept.",
+            detail = (playlistOf(r.channel.sourceId)?.let { SportsText.get(R.string.livetv_m_rec_from_playlist, it) + "\n" } ?: "") +
+                SportsText.get(if (r.newOnly) R.string.livetv_m_series_new_note else R.string.livetv_m_series_all_note, r.channel.name),
             actions = listOf(
-                "Stop Recording Series" to { seriesMenu = null; viewModel.scheduler.removeSeries(r.id) },
-                ("Record: " + (if (r.newOnly) "New Episodes Only" else "All Episodes")) to {
+                SportsText.get(R.string.livetv_m_stop_series_t) to { seriesMenu = null; viewModel.scheduler.removeSeries(r.id) },
+                (SportsText.get(R.string.livetv_m_record_colon) + (if (r.newOnly) SportsText.get(R.string.livetv_m_new_only_t) else SportsText.get(R.string.livetv_m_all_episodes_t))) to {
                     seriesMenu = null; viewModel.scheduler.setNewOnly(r.id, !r.newOnly)
                 },
-                ("Episodes to Keep: " + (if (r.keepLast == 0) "All" else "Last ${r.keepLast}")) to { seriesMenu = null; seriesKeepMenu = r },
-                "Close" to { seriesMenu = null }
+                (SportsText.get(R.string.livetv_m_keep_colon) + (if (r.keepLast == 0) SportsText.get(R.string.livetv_m_all) else SportsText.get(R.string.livetv_m_last_n, r.keepLast))) to { seriesMenu = null; seriesKeepMenu = r },
+                SportsText.get(R.string.livetv_m_close) to { seriesMenu = null }
             ),
             onDismiss = { seriesMenu = null }
         )
@@ -614,22 +617,22 @@ fun RecordingsScreen(
     repeatMenu?.let { r ->
         RecordingActionDialog(
             title = r.title,
-            detail = (playlistOf(r.channel.sourceId)?.let { "Recording from playlist: $it\n" } ?: "") +
-                r.channel.name + " · " + RepeatRule.daysLabel(r.days) + " at " + repeatTime(r.minuteOfDay, use24h) +
-                ". Stopping it also cancels the airings it set that haven't started; what's recorded is kept.",
+            detail = (playlistOf(r.channel.sourceId)?.let { SportsText.get(R.string.livetv_m_rec_from_playlist, it) + "\n" } ?: "") +
+                r.channel.name + " · " + RepeatRule.daysLabel(r.days) + SportsText.get(R.string.livetv_at_word) + repeatTime(r.minuteOfDay, use24h) +
+                SportsText.get(R.string.livetv_m_repeat_stop_note),
             actions = listOf(
-                "Stop Repeating" to { repeatMenu = null; viewModel.scheduler.removeRepeat(r.id) },
-                "Close" to { repeatMenu = null }
+                SportsText.get(R.string.livetv_m_stop_repeat) to { repeatMenu = null; viewModel.scheduler.removeRepeat(r.id) },
+                SportsText.get(R.string.livetv_m_close) to { repeatMenu = null }
             ),
             onDismiss = { repeatMenu = null }
         )
     }
     seriesKeepMenu?.let { r ->
         RecordingActionDialog(
-            title = "Episodes to Keep",
-            detail = r.title + ": older episodes are deleted as new ones are recorded.",
+            title = SportsText.get(R.string.livetv_m_keep_title),
+            detail = r.title + SportsText.get(R.string.livetv_m_keep_note),
             actions = listOf(0, 1, 3, 5, 10).map { n ->
-                val label = (if (n == 0) "Keep All Episodes" else "Keep the Last $n") + if (r.keepLast == n) "  ✓" else ""
+                val label = (if (n == 0) SportsText.get(R.string.livetv_m_keep_all_t) else SportsText.get(R.string.livetv_m_keep_last_t, n)) + if (r.keepLast == n) "  ✓" else ""
                 label to { seriesKeepMenu = null; viewModel.scheduler.setKeep(r.id, n) }
             },
             onDismiss = { seriesKeepMenu = null }
@@ -640,18 +643,18 @@ fun RecordingsScreen(
         val actions = buildList<Pair<String, () -> Unit>> {
             if (rec.status != RecordingStatus.FAILED) {
                 val resumeAt = viewModel.resume(rec)
-                add((if (resumeAt != null) "Resume" else "Play") to { menuFor = null; onPlay(viewModel.playUrl(rec), rec.title, posters[rec.id], rec.id, false) })
-                if (resumeAt != null) add("Play from Beginning" to { menuFor = null; onPlay(viewModel.playUrl(rec), rec.title, posters[rec.id], rec.id, true) })
+                add((if (resumeAt != null) SportsText.get(R.string.livetv_m_resume) else SportsText.get(R.string.livetv_m_play)) to { menuFor = null; onPlay(viewModel.playUrl(rec), rec.title, posters[rec.id], rec.id, false) })
+                if (resumeAt != null) add(SportsText.get(R.string.livetv_m_play_beginning) to { menuFor = null; onPlay(viewModel.playUrl(rec), rec.title, posters[rec.id], rec.id, true) })
             }
             // Another TV's recording is stopped on that TV.
-            if (rec.isRecording && !rec.fromOtherTv) add("Stop Recording" to { menuFor = null; viewModel.stop(rec) })
+            if (rec.isRecording && !rec.fromOtherTv) add(SportsText.get(R.string.livetv_m_stop_recording_t) to { menuFor = null; viewModel.stop(rec) })
             if (!rec.isRecording && rec.status != RecordingStatus.FAILED) {
-                if (viewModel.isWatched(rec)) add("Mark as Unwatched" to { menuFor = null; viewModel.markUnwatched(listOf(rec)); resumeTick++ })
-                else add("Mark as Watched" to { menuFor = null; viewModel.markWatched(listOf(rec)); resumeTick++ })
-                if (RecordingStorage.choices(recContext).size > 1) add("Move To…" to { menuFor = null; movePick = listOf(rec) })
+                if (viewModel.isWatched(rec)) add(SportsText.get(R.string.livetv_m_mark_unwatched) to { menuFor = null; viewModel.markUnwatched(listOf(rec)); resumeTick++ })
+                else add(SportsText.get(R.string.livetv_m_mark_watched) to { menuFor = null; viewModel.markWatched(listOf(rec)); resumeTick++ })
+                if (RecordingStorage.choices(recContext).size > 1) add(SportsText.get(R.string.livetv_m_move_to) to { menuFor = null; movePick = listOf(rec) })
             }
-            add("Information" to { menuFor = null; infoFor = rec })
-            add("Delete" to { menuFor = null; confirmDelete = rec })
+            add(SportsText.get(R.string.livetv_m_information) to { menuFor = null; infoFor = rec })
+            add(SportsText.get(R.string.livetv_m_delete) to { menuFor = null; confirmDelete = rec })
         }
         RecordingActionDialog(title = rec.title, detail = rec.problem, actions = actions, onDismiss = { menuFor = null })
     }
@@ -659,24 +662,24 @@ fun RecordingsScreen(
         val here = recs.mapNotNull { viewModel.storageIdOf(it) }.distinct()
         val places = RecordingStorage.choices(recContext).filter { c -> recs.any { viewModel.storageIdOf(it) != c.id } }
         RecordingActionDialog(
-            title = if (recs.size == 1) "Move \"${recs.first().title}\"" else "Move ${recs.size} recordings",
-            detail = "Copies to the place you choose, checks the copy, then removes it from where it was. " +
-                "Leave the app open until it finishes.",
+            title = if (recs.size == 1) SportsText.get(R.string.livetv_m_move_one, recs.first().title) else SportsText.get(R.string.livetv_m_move_n, recs.size),
+            detail = SportsText.get(R.string.livetv_m_move_note) + " " +
+                SportsText.get(R.string.livetv_m_move_keep_open),
             actions = places.map { c ->
-                val label = c.label + (if (c.isNetwork && c.totalBytes <= 0) "" else " · " + RecordingStorage.sizeLabel(c.freeBytes) + " free") +
-                    if (here.size == 1 && here.first() == c.id) "  (already here)" else ""
+                val label = c.label + (if (c.isNetwork && c.totalBytes <= 0) "" else " · " + RecordingStorage.sizeLabel(c.freeBytes) + SportsText.get(R.string.livetv_free_suffix)) +
+                    if (here.size == 1 && here.first() == c.id) SportsText.get(R.string.livetv_m_already_here) else ""
                 label to { movePick = null; viewModel.moveTo(recs, c) }
-            } + listOf("Cancel" to { movePick = null }),
+            } + listOf(SportsText.get(R.string.livetv_m_cancel) to { movePick = null }),
             onDismiss = { movePick = null }
         )
     }
     confirmDeleteShow?.let { show ->
         RecordingActionDialog(
-            title = "Delete all of \"${show.title}\"?",
-            detail = "This deletes all ${show.episodes.size} episodes. It can't be undone.",
+            title = SportsText.get(R.string.livetv_m_delete_all_q, show.title),
+            detail = SportsText.get(R.string.livetv_m_delete_all_note, show.episodes.size),
             actions = listOf(
-                "Cancel" to { confirmDeleteShow = null },
-                "Delete All" to { confirmDeleteShow = null; show.episodes.forEach { viewModel.delete(it) } }
+                SportsText.get(R.string.livetv_m_cancel) to { confirmDeleteShow = null },
+                SportsText.get(R.string.livetv_m_delete_all) to { confirmDeleteShow = null; show.episodes.forEach { viewModel.delete(it) } }
             ),
             onDismiss = { confirmDeleteShow = null }
         )
@@ -702,11 +705,11 @@ fun RecordingsScreen(
     }
     confirmDelete?.let { rec ->
         RecordingActionDialog(
-            title = "Delete \"${rec.title}\"?",
-            detail = if (rec.isRecording) "It's still recording. This stops it and deletes what's been recorded." else "This can't be undone.",
+            title = SportsText.get(R.string.livetv_m_delete_q, rec.title),
+            detail = if (rec.isRecording) SportsText.get(R.string.livetv_m_delete_recording_note) else SportsText.get(R.string.livetv_m_cant_undo),
             actions = listOf(
-                "Cancel" to { confirmDelete = null },
-                "Delete" to { confirmDelete = null; viewModel.delete(rec) }
+                SportsText.get(R.string.livetv_m_cancel) to { confirmDelete = null },
+                SportsText.get(R.string.livetv_m_delete) to { confirmDelete = null; viewModel.delete(rec) }
             ),
             onDismiss = { confirmDelete = null }
         )
@@ -886,8 +889,8 @@ private fun RecordingNowCard(
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             LiveText(rec.title + (rec.episode?.let { " · $it" } ?: ""), size = 16.sp, weight = FontWeight.Bold, marquee = watchFocused || stopFocused)
             val status = when {
-                rec.durationSec <= 0 -> "Starting…" + (rec.problem?.let { " ($it)" } ?: "")
-                else -> durationLabel(rec.durationSec) + " recorded" + (rec.problem?.let { " · $it" } ?: "")
+                rec.durationSec <= 0 -> SportsText.get(R.string.livetv_starting) + (rec.problem?.let { " ($it)" } ?: "")
+                else -> durationLabel(rec.durationSec) + SportsText.get(R.string.livetv_recorded_suffix) + (rec.problem?.let { " · $it" } ?: "")
             }
             LiveText(
                 listOf(rec.channelName, time.format(Date(from)) + " – " + time.format(Date(to)), status).joinToString(" · "),
@@ -898,9 +901,9 @@ private fun RecordingNowCard(
         Spacer(Modifier.width(14.dp))
         ProgressLine(fraction, LIVE_RED, Modifier.width(140.dp))
         Spacer(Modifier.width(16.dp))
-        PillButton("Watch", primary = true, onFocus = { watchFocused = it }, onClick = onWatch, onMenu = onMenu)
+        PillButton(SportsText.get(R.string.livetv_watch), primary = true, onFocus = { watchFocused = it }, onClick = onWatch, onMenu = onMenu)
         Spacer(Modifier.width(10.dp))
-        PillButton("Stop", primary = false, onFocus = { stopFocused = it }, onClick = onStop, onMenu = onMenu)
+        PillButton(SportsText.get(R.string.livetv_stop), primary = false, onFocus = { stopFocused = it }, onClick = onStop, onMenu = onMenu)
     }
 }
 
@@ -1232,7 +1235,7 @@ private fun ScheduleRow(
             Box(
                 Modifier.clip(RoundedCornerShape(50)).background(colors.Secondary.copy(alpha = 0.16f))
                     .padding(horizontal = 10.dp, vertical = 3.dp)
-            ) { LiveText("Series", size = 12.sp, weight = FontWeight.SemiBold, color = colors.TextSecondary) }
+            ) { LiveText(SportsText.get(R.string.livetv_tab_series), size = 12.sp, weight = FontWeight.SemiBold, color = colors.TextSecondary) }
         }
     }
 }
@@ -1249,8 +1252,8 @@ private fun dayHeading(dayStart: Long): String {
     val noon = dayStart + 12 * 3_600_000L
     val date = SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(Date(noon))
     return when (shortDayLabel(noon)) {
-        "Today" -> "Today · $date"
-        "Tomorrow" -> "Tomorrow · $date"
+        SportsText.get(R.string.livetv_today) -> SportsText.get(R.string.livetv_today_date, date)
+        SportsText.get(R.string.livetv_tomorrow) -> SportsText.get(R.string.livetv_tomorrow_date, date)
         else -> SimpleDateFormat("EEEE d MMM", Locale.getDefault()).format(Date(noon))
     }
 }
@@ -1314,7 +1317,7 @@ internal fun RecordedCard(
             marquee = focused
         )
         LiveText(
-            if (failed) rec.problem ?: "Couldn't be recorded"
+            if (failed) rec.problem ?: SportsText.get(R.string.livetv_m_rec_failed)
             else listOfNotNull(
                 shortDayLabel(rec.programStartMs.takeIf { it > 0 } ?: rec.startedAtMs),
                 durationLabel(rec.durationSec).takeIf { rec.durationSec > 0 }
@@ -1368,22 +1371,22 @@ private fun RecordingInfoDialog(rec: LiveTvRecording, savedOn: String, playlist:
         day.format(Date(rec.programStartMs)) + ", " + time.format(Date(rec.programStartMs)) + " – " + time.format(Date(rec.programStopMs))
     else day.format(Date(rec.startedAtMs)) + ", " + time.format(Date(rec.startedAtMs))
     val rows = buildList {
-        add("Channel" to rec.channelName)
-        playlist?.let { add("Playlist" to it) }
-        rec.episode?.let { add("Episode" to it) }
-        add("Aired" to aired)
-        add("Length" to if (rec.durationSec > 0) durationLabel(rec.durationSec) + (if (rec.isRecording) " so far" else "") else "—")
-        add("Size" to if (rec.sizeBytes > 0) sizeLabel(rec.sizeBytes) + (if (rec.isRecording) " so far" else "") else "—")
-        add("Recorded" to when {
-            rec.isRecording && rec.fromCatchup -> "Saving from catch-up now"
-            rec.isRecording && rec.fromOtherTv -> "Recording now, on another TV"
-            rec.isRecording -> "Recording now"
-            rec.fromCatchup -> "From catch-up"
-            rec.fromOtherTv -> "Live, as it aired, on another TV"
-            else -> "Live, as it aired"
+        add(SportsText.get(R.string.livetv_m_si_channel) to rec.channelName)
+        playlist?.let { add(SportsText.get(R.string.livetv_m_ri_playlist) to it) }
+        rec.episode?.let { add(SportsText.get(R.string.livetv_m_ri_episode) to it) }
+        add(SportsText.get(R.string.livetv_m_ri_aired) to aired)
+        add(SportsText.get(R.string.livetv_m_ri_length) to if (rec.durationSec > 0) durationLabel(rec.durationSec) + (if (rec.isRecording) SportsText.get(R.string.livetv_m_so_far) else "") else "—")
+        add(SportsText.get(R.string.livetv_m_ri_size) to if (rec.sizeBytes > 0) sizeLabel(rec.sizeBytes) + (if (rec.isRecording) SportsText.get(R.string.livetv_m_so_far) else "") else "—")
+        add(SportsText.get(R.string.livetv_m_ri_recorded) to when {
+            rec.isRecording && rec.fromCatchup -> SportsText.get(R.string.livetv_m_saving_catchup)
+            rec.isRecording && rec.fromOtherTv -> SportsText.get(R.string.livetv_m_rec_now_other)
+            rec.isRecording -> SportsText.get(R.string.livetv_m_rec_now)
+            rec.fromCatchup -> SportsText.get(R.string.livetv_m_from_catchup)
+            rec.fromOtherTv -> SportsText.get(R.string.livetv_m_live_aired_other)
+            else -> SportsText.get(R.string.livetv_m_live_aired)
         })
-        add("Saved on" to savedOn)
-        rec.problem?.let { add("Note" to it) }
+        add(SportsText.get(R.string.livetv_m_saved_on) to savedOn)
+        rec.problem?.let { add(SportsText.get(R.string.livetv_m_note) to it) }
     }
     com.nuvio.tv.livetv.ui.LiveDialog(onDismiss = onDismiss, width = 520.dp) {
         LiveText(rec.title, size = 20.sp, weight = FontWeight.Bold, maxLines = 2)
@@ -1396,7 +1399,7 @@ private fun RecordingInfoDialog(rec: LiveTvRecording, savedOn: String, playlist:
                 }
             }
             Spacer(Modifier.height(10.dp))
-            com.nuvio.tv.livetv.ui.MenuItem("Close", Modifier.focusRequester(first), onDismiss)
+            com.nuvio.tv.livetv.ui.MenuItem(SportsText.get(R.string.livetv_m_close), Modifier.focusRequester(first), onDismiss)
         }
     }
 }
@@ -1406,7 +1409,7 @@ private fun savedOnLabel(context: android.content.Context, dir: String): String 
     val choice = runCatching { RecordingStorage.choices(context) }.getOrDefault(emptyList())
         .filter { dir.startsWith(it.dir.absolutePath) }
         .maxByOrNull { it.dir.absolutePath.length }
-    return choice?.label ?: if (dir.startsWith("/storage/emulated") || dir.startsWith("/data/")) "This Device" else "A drive that isn't plugged in"
+    return choice?.label ?: if (dir.startsWith("/storage/emulated") || dir.startsWith("/data/")) SportsText.get(R.string.livetv_m_this_device) else SportsText.get(R.string.livetv_m_drive_unplugged)
 }
 
 internal fun dateLabel(ms: Long): String {
@@ -1423,9 +1426,9 @@ internal fun shortDayLabel(ms: Long): String {
     }
     val diff = dayIndex(ms) - dayIndex(System.currentTimeMillis())
     return when {
-        diff == 0L -> "Today"
-        diff == 1L -> "Tomorrow"
-        diff == -1L -> "Yesterday"
+        diff == 0L -> SportsText.get(R.string.livetv_today)
+        diff == 1L -> SportsText.get(R.string.livetv_tomorrow)
+        diff == -1L -> SportsText.get(R.string.livetv_yesterday)
         diff in -6L..6L -> SimpleDateFormat("EEE", Locale.getDefault()).format(Date(ms))
         else -> SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(Date(ms))
     }
@@ -1433,7 +1436,7 @@ internal fun shortDayLabel(ms: Long): String {
 
 internal fun durationLabel(sec: Double): String {
     val m = (sec / 60).toInt()
-    return if (m >= 60) "${m / 60} h ${m % 60} min" else "$m min"
+    return if (m >= 60) SportsText.get(R.string.livetv_h_min, m / 60, m % 60) else SportsText.get(R.string.livetv_n_min, m)
 }
 
 internal fun sizeLabel(bytes: Long): String = when {

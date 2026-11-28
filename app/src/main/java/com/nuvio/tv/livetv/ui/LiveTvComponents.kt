@@ -1,5 +1,7 @@
 package com.nuvio.tv.livetv.ui
 
+import com.nuvio.tv.livetv.sports.SportsText
+
 import com.nuvio.tv.livetv.model.EpgProgram
 
 import android.view.LayoutInflater
@@ -201,9 +203,9 @@ internal fun ReadableDescription(
             val atTop = scroll.value <= 0
             val atEnd = scroll.value >= scroll.maxValue
             val hint = when {
-                atTop -> "▼  Down to read more"
-                atEnd -> "▲  Up to go back"
-                else -> "▲ ▼  Up / Down to read"
+                atTop -> SportsText.get(R.string.livetv_read_more)
+                atEnd -> SportsText.get(R.string.livetv_read_back)
+                else -> SportsText.get(R.string.livetv_read_updown)
             }
             LiveText(
                 hint,
@@ -806,7 +808,7 @@ internal fun formatDayClock(ms: Long, now: Long, use24h: Boolean): String {
 
 internal fun minutesLeftLabel(stopMs: Long, now: Long): String {
     val min = ((stopMs - now) / 60_000L).coerceAtLeast(0)
-    return if (min >= 60) "${min / 60}h ${min % 60}m left" else "${min}m left"
+    return if (min >= 60) SportsText.get(R.string.livetv_h_m_left, min / 60, min % 60) else SportsText.get(R.string.livetv_m_left_short, min)
 }
 
 /**

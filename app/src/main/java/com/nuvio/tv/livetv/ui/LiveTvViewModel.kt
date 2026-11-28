@@ -1,5 +1,9 @@
 package com.nuvio.tv.livetv.ui
 
+import com.nuvio.tv.R
+
+import com.nuvio.tv.livetv.sports.SportsText
+
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nuvio.tv.livetv.data.CatchupUrlBuilder
@@ -375,7 +379,7 @@ class LiveTvViewModel @Inject constructor(
             .sortedBy { if (it.sourceId != failed.sourceId) 0 else 1 }
             .firstOrNull() ?: return false
         com.nuvio.tv.livetv.model.LiveTvLoadReport.add("Channel ${failed.name} won't play: switched to ${pick.name} (${pick.group})")
-        com.nuvio.tv.livetv.record.LiveTvNotice.show("${failed.name} isn't working right now. Switched to ${pick.name} from ${pick.group}.")
+        com.nuvio.tv.livetv.record.LiveTvNotice.show(SportsText.get(R.string.livetv_m_switched_backup, failed.name, pick.name, pick.group))
         lastBackupPick = pick.key
         switchingToBackup = true
         try { preview(pick) } finally { switchingToBackup = false }
@@ -856,7 +860,7 @@ class LiveTvViewModel @Inject constructor(
 
     /** What "from the beginning" means here: the whole show (catch-up), or from where the recording began. */
     fun restartLabel(channel: LiveChannel): String =
-        if (catchupStartPossible(channel)) "Watch from the beginning" else "Watch from the start of the recording"
+        if (catchupStartPossible(channel)) SportsText.get(R.string.livetv_watch_beginning) else SportsText.get(R.string.livetv_m_watch_rec_start)
 
     /** Restarts the show that's on now, from its beginning (catch-up), or from the start of the running recording. */
     fun watchFromStart(channel: LiveChannel): Boolean {
@@ -1442,7 +1446,7 @@ class LiveTvViewModel @Inject constructor(
     fun toggleScheduled(channel: LiveChannel, program: EpgProgram): String {
         if (scheduler.isScheduled(channel.key, program)) {
             scheduler.cancel(channel.key, program.startMs)
-            return "Recording cancelled"
+            return SportsText.get(R.string.livetv_m_rec_cancelled)
         }
         // On now, on a channel without catch-up: record it now (sharing the connection if you're
         // watching it). With catch-up, the whole show is saved from catch-up after it ends.
@@ -1457,7 +1461,7 @@ class LiveTvViewModel @Inject constructor(
     fun toggleSeries(channel: LiveChannel, program: EpgProgram, newOnly: Boolean = false): String {
         scheduler.seriesFor(channel.key, titleMarks(program.title).title)?.let {
             scheduler.removeSeries(it.id)
-            return "Stopped recording \"${it.title}\""
+            return SportsText.get(R.string.livetv_m_rec_stopped_title, it.title)
         }
         return scheduler.addSeries(channel, program, newOnly)
     }
@@ -1477,7 +1481,7 @@ class LiveTvViewModel @Inject constructor(
     fun toggleRecording(channel: LiveChannel): String {
         recorder.activeFor(channel.key)?.let { running ->
             recorder.stop(running.id)
-            return "Recording stopped. It's in Recordings."
+            return SportsText.get(R.string.livetv_m_rec_stopped)
         }
         return startRecording(channel, showEndStopMs(channel) ?: (System.currentTimeMillis() + 60 * 60_000L))
     }
@@ -1496,7 +1500,7 @@ class LiveTvViewModel @Inject constructor(
      * fill the drive). Returns a message to show.
      */
     fun startRecording(channel: LiveChannel, stopAtMs: Long?): String {
-        recorder.activeFor(channel.key)?.let { return "This channel is already recording" }
+        recorder.activeFor(channel.key)?.let { return SportsText.get(R.string.livetv_m_already_recording) }
         val now = System.currentTimeMillis()
         val show = currentProgram(channel.key, now)?.takeIf { !LiveTvRepository.isPlaceholderTitle(it.title) }
         val untilStopped = stopAtMs == null
@@ -1519,9 +1523,9 @@ class LiveTvViewModel @Inject constructor(
             startDelayMs = if (watching) 1_500L else 0L
         )
         if (watching) playback.playFromRecording(recorder.playlistFile(rec))
-        val until = if (untilStopped) "you stop it" else formatClock(stopAt, settings.value.use24HourClock)
-        return if (recorder.freeBytes() < needed) "Recording \"$title\" until $until. Storage is low, so it may stop early."
-        else "Recording \"$title\" until $until"
+        val until = if (untilStopped) SportsText.get(R.string.livetv_m_you_stop) else formatClock(stopAt, settings.value.use24HourClock)
+        return if (recorder.freeBytes() < needed) SportsText.get(R.string.livetv_m_rec_until_low, title, until)
+        else SportsText.get(R.string.livetv_m_rec_until, title, until)
     }
 
     fun currentProgram(channelKey: String, at: Long = _now.value): EpgProgram? =
@@ -1606,8 +1610,8 @@ class LiveTvViewModel @Inject constructor(
     private fun skipCrashed(key: String): Boolean {
         if (playback.crashedWhileStarting != key || session.crashNoticeShown) return false
         session.crashNoticeShown = true
-        val name = displayChannels.value.firstOrNull { it.key == key }?.name ?: "the last channel"
-        com.nuvio.tv.livetv.record.LiveTvNotice.show("Live TV closed while $name was starting last time, so it wasn't started again. Pick it to try again.")
+        val name = displayChannels.value.firstOrNull { it.key == key }?.name ?: SportsText.get(R.string.livetv_m_last_channel)
+        com.nuvio.tv.livetv.record.LiveTvNotice.show(SportsText.get(R.string.livetv_m_closed_starting, name))
         com.nuvio.tv.livetv.model.LiveTvLoadReport.add("Start-up: the app closed while $name was starting last time; not starting it by itself")
         return true
     }
@@ -1779,10 +1783,10 @@ internal fun buildUi(
     }
 
     val groups = mutableListOf<ChannelGroup>()
-    groups += ChannelGroup(ChannelGroup.SEARCH, "Search", 0, special = true)
-    if (s.showFavoritesGroup) groups += ChannelGroup(ChannelGroup.FAVORITES, "Favorites", favorites.size, special = true)
-    if (s.showRecentGroup) groups += ChannelGroup(ChannelGroup.RECENT, "Recently watched", recent.size, special = true)
-    if (s.showAllChannelsGroup) groups += ChannelGroup(ChannelGroup.ALL, "All channels", visible.size, special = true)
+    groups += ChannelGroup(ChannelGroup.SEARCH, SportsText.get(R.string.livetv_search), 0, special = true)
+    if (s.showFavoritesGroup) groups += ChannelGroup(ChannelGroup.FAVORITES, SportsText.get(R.string.livetv_favorites), favorites.size, special = true)
+    if (s.showRecentGroup) groups += ChannelGroup(ChannelGroup.RECENT, SportsText.get(R.string.livetv_recently_watched_lc), recent.size, special = true)
+    if (s.showAllChannelsGroup) groups += ChannelGroup(ChannelGroup.ALL, SportsText.get(R.string.livetv_m_all_channels), visible.size, special = true)
 
     // Your own groups first, then the playlist's groups, then the saved order on top.
     val regular = mutableListOf<ChannelGroup>()

@@ -1,5 +1,9 @@
 package com.nuvio.tv.livetv.ui
 
+import com.nuvio.tv.R
+
+import com.nuvio.tv.livetv.sports.SportsText
+
 import com.nuvio.tv.livetv.data.LiveTvRepository
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -270,7 +274,7 @@ fun LiveTvSearchRow(
         results.viewModel?.let { vm -> ChannelQuickMenu(hit.channel, vm, program = hit.program, onDismiss = { menuFor = null }) }
     }
     val previewOn = results.viewModel?.settings?.collectAsStateWithLifecycle()?.value?.searchPreview ?: false
-    SearchResultsRow(title = "Live TV", modifier = modifier) {
+    SearchResultsRow(title = SportsText.get(R.string.livetv_m_live_tv), modifier = modifier) {
         itemsIndexed(results.hits, key = { _, h -> h.channel.key }) { index, hit ->
             LiveSearchCard(
                 hit = hit,
@@ -320,7 +324,7 @@ fun LiveTvSearchPreview(results: LiveTvSearchResults, modifier: Modifier = Modif
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)))
         playback.error?.let {
             PlayerStatusMessage(
-                "Reconnecting…", it,
+                SportsText.get(R.string.livetv_reconnecting), it,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp),
                 compact = true
             )
@@ -357,7 +361,7 @@ private fun LiveSearchCard(
     val title = p?.title?.takeIf { !LiveTvRepository.isPlaceholderTitle(it) }?.let { titleMarks(it).title } ?: hit.channel.name
     SearchResultCard(
         title = title,
-        lines = listOfNotNull("CH: ${hit.channel.name}", playlistName),
+        lines = listOfNotNull(SportsText.get(R.string.livetv_ch_prefix, hit.channel.name), playlistName),
         poster = poster,
         logo = hit.channel.logo,
         posterCardStyle = posterCardStyle,
@@ -366,9 +370,9 @@ private fun LiveSearchCard(
         onLongClick = onLongClick,
         badge = {
             val tag = when {
-                playing -> "PLAYING"
-                live -> "LIVE"
-                upcoming -> "UPCOMING"
+                playing -> SportsText.get(R.string.livetv_tag_playing)
+                live -> SportsText.get(R.string.livetv_tag_live)
+                upcoming -> SportsText.get(R.string.livetv_tag_upcoming)
                 else -> null
             }
             tag?.let {
@@ -395,9 +399,9 @@ private fun LiveSearchCard(
 private fun startsInLabel(ms: Long): String {
     val min = (ms / 60_000L).coerceAtLeast(1)
     return when {
-        min < 60 -> "in $min min"
-        min < 24 * 60 -> "in ${min / 60}h ${min % 60}m"
-        else -> "in ${min / (24 * 60)} days"
+        min < 60 -> SportsText.get(R.string.livetv_in_min, min)
+        min < 24 * 60 -> SportsText.get(R.string.livetv_in_h_m, min / 60, min % 60)
+        else -> SportsText.get(R.string.livetv_in_days, min / (24 * 60))
     }
 }
 
@@ -485,34 +489,34 @@ private fun ChannelQuickMenu(channel: LiveChannel, viewModel: LiveTvViewModel, p
     val first = remember { FocusRequester() }
     when (step) {
         "rename" -> TextInputDialog(
-            title = "Rename channel",
+            title = SportsText.get(R.string.livetv_m_rename_channel),
             initial = channel.name,
-            hint = "Leave empty to use the playlist name",
-            confirmLabel = "Save",
+            hint = SportsText.get(R.string.livetv_hint_empty_name),
+            confirmLabel = SportsText.get(R.string.livetv_m_save),
             onDismiss = onDismiss,
             onConfirm = { viewModel.renameChannel(channel, it); onDismiss() }
         )
         "number" -> TextInputDialog(
-            title = "Channel number",
+            title = SportsText.get(R.string.livetv_m_channel_number),
             initial = channel.number.toString(),
-            hint = "Leave empty to use the playlist number",
-            confirmLabel = "Save",
+            hint = SportsText.get(R.string.livetv_hint_empty_number),
+            confirmLabel = SportsText.get(R.string.livetv_m_save),
             numeric = true,
             onDismiss = onDismiss,
             onConfirm = { viewModel.setChannelNumber(channel, it.trim().toIntOrNull()); onDismiss() }
         )
         "newgroup" -> TextInputDialog(
-            title = "New group",
+            title = SportsText.get(R.string.livetv_m_new_group),
             initial = "",
-            hint = "Group name",
-            confirmLabel = "Save",
+            hint = SportsText.get(R.string.livetv_m_group_name),
+            confirmLabel = SportsText.get(R.string.livetv_m_save),
             onDismiss = onDismiss,
             onConfirm = { name -> viewModel.createGroupWith(name, channel); onDismiss() }
         )
         "group" -> GroupPickerDialog(
             channel = channel,
             groups = viewModel.copyTargets(channel),
-            title = "Copy \"${channel.name}\" to…",
+            title = SportsText.get(R.string.livetv_m_copy_to, channel.name),
             onDismiss = onDismiss,
             onPick = { g -> viewModel.copyToGroup(g.id, channel); onDismiss() },
             onNewGroup = { step = "newgroup" }
@@ -526,7 +530,7 @@ private fun ChannelQuickMenu(channel: LiveChannel, viewModel: LiveTvViewModel, p
                 LiveText(channel.group, color = NuvioTheme.colors.TextSecondary, size = 13.sp)
                 Spacer(Modifier.height(14.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    MenuItem(if (isFavorite) "Remove from favorites" else "Add to favorites", Modifier.focusRequester(first)) {
+                    MenuItem(if (isFavorite) SportsText.get(R.string.livetv_fav_remove) else SportsText.get(R.string.livetv_m_fav_add), Modifier.focusRequester(first)) {
                         viewModel.toggleFavorite(channel)
                         onDismiss()
                     }
@@ -534,10 +538,10 @@ private fun ChannelQuickMenu(channel: LiveChannel, viewModel: LiveTvViewModel, p
                         bell.toggle()
                         onDismiss()
                     }
-                    MenuItem("Copy to group…") { step = "group" }
-                    MenuItem("Rename channel…") { step = "rename" }
-                    MenuItem("Change channel number…") { step = "number" }
-                    MenuItem("Hide channel") {
+                    MenuItem(SportsText.get(R.string.livetv_m_copy_group_more)) { step = "group" }
+                    MenuItem(SportsText.get(R.string.livetv_rename_channel_more)) { step = "rename" }
+                    MenuItem(SportsText.get(R.string.livetv_renumber_more)) { step = "number" }
+                    MenuItem(SportsText.get(R.string.livetv_m_hide_channel)) {
                         viewModel.hideChannel(channel)
                         onDismiss()
                     }

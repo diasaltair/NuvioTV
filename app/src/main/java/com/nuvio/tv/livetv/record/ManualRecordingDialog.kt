@@ -1,5 +1,9 @@
 package com.nuvio.tv.livetv.record
 
+import com.nuvio.tv.R
+
+import com.nuvio.tv.livetv.sports.SportsText
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -90,8 +94,8 @@ internal fun ManualRecordingDialog(
         else -> emptySet()
     }
     fun repeatLabel(): String = when (REPEATS[repeat]) {
-        "Custom" -> if (customDays.isEmpty()) "Pick days" else RepeatRule.daysLabel(customDays)
-        else -> REPEATS[repeat]
+        "Custom" -> if (customDays.isEmpty()) SportsText.get(R.string.livetv_m_pick_days) else RepeatRule.daysLabel(customDays)
+        else -> repeatName(REPEATS[repeat])
     }
 
     fun startMs(): Long = Calendar.getInstance().apply {
@@ -105,14 +109,14 @@ internal fun ManualRecordingDialog(
     val timeFmt = remember(use24h) { SimpleDateFormat(if (use24h) "HH:mm" else "h:mm a", Locale.getDefault()) }
     val dayFmt = remember { SimpleDateFormat("EEE d MMM", Locale.getDefault()) }
     fun dayLabel(offset: Int): String = when (offset) {
-        0 -> "Today"
-        1 -> "Tomorrow"
+        0 -> SportsText.get(R.string.livetv_today)
+        1 -> SportsText.get(R.string.livetv_tomorrow)
         else -> dayFmt.format(Date(now + offset * 86_400_000L))
     }
     fun lengthLabel(m: Int): String = when {
-        m < 60 -> "$m min"
+        m < 60 -> SportsText.get(R.string.livetv_n_min, m)
         m % 60 == 0 -> "${m / 60} h"
-        else -> "${m / 60} h ${m % 60} min"
+        else -> SportsText.get(R.string.livetv_h_min, m / 60, m % 60)
     }
     val defaultName = if (repeat == 0) "${channel.name} — ${SimpleDateFormat("EEE", Locale.getDefault()).format(Date(startMs()))} ${timeFmt.format(Date(startMs()))}"
         else "${channel.name} — ${timeFmt.format(Date(startMs()))}"
@@ -120,13 +124,13 @@ internal fun ManualRecordingDialog(
 
     val first = remember { FocusRequester() }
     LiveDialog(onDismiss = onDismiss, width = 520.dp) {
-        LiveText("Schedule a Recording", size = 20.sp, weight = FontWeight.Bold)
-        LiveText("◀ ▶ change the highlighted setting", color = NuvioTheme.colors.TextSecondary, size = 13.sp)
+        LiveText(SportsText.get(R.string.livetv_m_schedule_title), size = 20.sp, weight = FontWeight.Bold)
+        LiveText(SportsText.get(R.string.livetv_m_lr_change), color = NuvioTheme.colors.TextSecondary, size = 13.sp)
         Spacer(Modifier.height(12.dp))
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            ValueRow("Channel", "${channel.number}  ${channel.name}", onChange = null, onClick = {})
+            ValueRow(SportsText.get(R.string.livetv_m_si_channel), "${channel.number}  ${channel.name}", onChange = null, onClick = {})
             ValueRow(
-                "Repeat", repeatLabel(),
+                SportsText.get(R.string.livetv_m_repeat), repeatLabel(),
                 onChange = { d -> repeat = Math.floorMod(repeat + d, REPEATS.size); problem = null },
                 onClick = {
                     if (REPEATS[repeat] == "Custom") pickingDays = true
@@ -135,27 +139,27 @@ internal fun ManualRecordingDialog(
             )
             // Repeating: it starts on the next day picked, so there's no day to choose.
             if (repeat == 0) ValueRow(
-                "Day", dayLabel(dayOffset),
+                SportsText.get(R.string.livetv_m_day), dayLabel(dayOffset),
                 modifier = Modifier.focusRequester(first),
                 onChange = { d -> dayOffset = (dayOffset + d).coerceIn(0, 7); problem = null },
                 onClick = { dayOffset = (dayOffset + 1) % 8; problem = null }
             )
             ValueRow(
-                "Start time", timeFmt.format(Date(startMs())),
+                SportsText.get(R.string.livetv_m_start_time), timeFmt.format(Date(startMs())),
                 onChange = { d -> minuteOfDay = Math.floorMod(minuteOfDay + d * 5, 24 * 60); problem = null },
                 onClick = { editing = "time" }
             )
             ValueRow(
-                "Length", lengthLabel(lengthMin),
+                SportsText.get(R.string.livetv_m_ri_length), lengthLabel(lengthMin),
                 onChange = { d -> lengthMin = (lengthMin + d * 30).coerceIn(30, 8 * 60) },
                 onClick = { lengthMin = if (lengthMin >= 8 * 60) 30 else lengthMin + 30 }
             )
-            ValueRow("Name", name, onChange = null, onClick = { editing = "name" })
+            ValueRow(SportsText.get(R.string.livetv_m_name), name, onChange = null, onClick = { editing = "name" })
         }
         Spacer(Modifier.height(6.dp))
         LiveText(
-            "Ends at ${timeFmt.format(Date(startMs() + lengthMin * 60_000L))}. Your Start Early and Keep Recording After times are added." +
-                if (repeat != 0) " Records every week on these days until you stop it in Recordings." else "",
+            SportsText.get(R.string.livetv_ends_at_note, timeFmt.format(Date(startMs() + lengthMin * 60_000L))) +
+                if (repeat != 0) SportsText.get(R.string.livetv_weekly_note) else "",
             color = NuvioTheme.colors.TextSecondary, size = 13.sp, maxLines = 3
         )
         problem?.let {
@@ -167,7 +171,7 @@ internal fun ManualRecordingDialog(
             LiveFocusRow(onClick = {
                 val days = repeatDays()
                 if (repeat != 0) {
-                    if (days.isEmpty()) problem = "Pick at least one day to repeat on."
+                    if (days.isEmpty()) problem = SportsText.get(R.string.livetv_m_pick_one_day)
                     else {
                         // The first airing: today's time if it's still to come, else the next day picked.
                         val start = nextAiring(System.currentTimeMillis(), minuteOfDay, days)
@@ -177,11 +181,11 @@ internal fun ManualRecordingDialog(
                     val start = startMs()
                     val stop = start + lengthMin * 60_000L
                     if (stop <= System.currentTimeMillis()) {
-                        problem = "That time has already passed. Pick a later day or time."
+                        problem = SportsText.get(R.string.livetv_m_time_passed)
                     } else onSchedule(name, start, stop, emptySet())
                 }
-            }) { f -> LiveText("Schedule", color = focusedTextColor(f)) }
-            LiveFocusRow(onClick = onDismiss) { f -> LiveText("Cancel", color = focusedTextColor(f)) }
+            }) { f -> LiveText(SportsText.get(R.string.livetv_m_schedule), color = focusedTextColor(f)) }
+            LiveFocusRow(onClick = onDismiss) { f -> LiveText(SportsText.get(R.string.livetv_m_cancel), color = focusedTextColor(f)) }
         }
     }
     LaunchedEffect(Unit) { delay(60); runCatching { first.requestFocus() } }
@@ -194,22 +198,22 @@ internal fun ManualRecordingDialog(
 
     when (editing) {
         "time" -> TextInputDialog(
-            title = "Start time",
+            title = SportsText.get(R.string.livetv_m_start_time),
             initial = timeFmt.format(Date(startMs())),
             hint = if (use24h) "20:30" else "8:30 PM",
-            confirmLabel = "Set",
+            confirmLabel = SportsText.get(R.string.livetv_m_set),
             onDismiss = { editing = null },
             onConfirm = { text ->
                 parseTime(text)?.let { minuteOfDay = it; problem = null }
-                    ?: run { problem = "Couldn't read \"$text\" as a time. Try 8:30 PM or 20:30." }
+                    ?: run { problem = SportsText.get(R.string.livetv_m_bad_time, text) }
                 editing = null
             }
         )
         "name" -> TextInputDialog(
-            title = "Recording name",
+            title = SportsText.get(R.string.livetv_m_rec_name),
             initial = customName ?: "",
             hint = defaultName,
-            confirmLabel = "Set",
+            confirmLabel = SportsText.get(R.string.livetv_m_set),
             onDismiss = { editing = null },
             onConfirm = { text -> customName = text.trim().ifBlank { null }; editing = null }
         )
@@ -217,6 +221,15 @@ internal fun ManualRecordingDialog(
 }
 
 private val REPEATS = listOf("Never", "Every day", "Weekdays", "Weekends", "Custom")
+
+/** [REPEATS] stay English (they're compared); this is what's shown. */
+private fun repeatName(key: String): String = when (key) {
+    "Never" -> SportsText.get(R.string.livetv_rep_never)
+    "Every day" -> SportsText.get(R.string.livetv_rep_every_day)
+    "Weekdays" -> SportsText.get(R.string.livetv_rep_weekdays)
+    "Weekends" -> SportsText.get(R.string.livetv_rep_weekends)
+    else -> key
+}
 
 /** The next start at [minuteOfDay] on one of [days], from [now] on. */
 private fun nextAiring(now: Long, minuteOfDay: Int, days: Set<Int>): Long {
@@ -238,8 +251,8 @@ private fun RepeatDaysPicker(selected: Set<Int>, onToggle: (Int) -> Unit, onDone
     val first = remember { FocusRequester() }
     val names = remember { java.text.DateFormatSymbols.getInstance().weekdays }
     LiveDialog(onDismiss = onDone, width = 420.dp) {
-        LiveText("Repeat on", size = 20.sp, weight = FontWeight.Bold)
-        LiveText("OK ticks a day", color = NuvioTheme.colors.TextSecondary, size = 13.sp)
+        LiveText(SportsText.get(R.string.livetv_m_repeat_on), size = 20.sp, weight = FontWeight.Bold)
+        LiveText(SportsText.get(R.string.livetv_m_ok_ticks_day), color = NuvioTheme.colors.TextSecondary, size = 13.sp)
         Spacer(Modifier.height(12.dp))
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             // Monday first, Sunday last.
@@ -250,7 +263,7 @@ private fun RepeatDaysPicker(selected: Set<Int>, onToggle: (Int) -> Unit, onDone
                 ) { onToggle(d) }
             }
             Spacer(Modifier.height(6.dp))
-            MenuItem("Done", onClick = onDone)
+            MenuItem(SportsText.get(R.string.livetv_m_done), onClick = onDone)
         }
     }
     LaunchedEffect(Unit) { delay(60); runCatching { first.requestFocus() } }
@@ -320,16 +333,16 @@ internal fun ManualRecordingChannelPicker(
 ) {
     val first = remember { FocusRequester() }
     LiveDialog(onDismiss = onDismiss, width = 520.dp) {
-        LiveText("New Recording", size = 20.sp, weight = FontWeight.Bold)
+        LiveText(SportsText.get(R.string.livetv_m_new_recording), size = 20.sp, weight = FontWeight.Bold)
         LiveText(
-            "Your favorites and recent channels. For any other channel, long-press it in the guide and choose Schedule a Recording.",
+            SportsText.get(R.string.livetv_new_rec_hint),
             color = NuvioTheme.colors.TextSecondary, size = 13.sp, maxLines = 3
         )
         Spacer(Modifier.height(12.dp))
         if (channels.isEmpty()) {
-            LiveText("No favorites or recent channels yet.", color = NuvioTheme.colors.TextSecondary)
+            LiveText(SportsText.get(R.string.livetv_m_no_fav_recent), color = NuvioTheme.colors.TextSecondary)
             Spacer(Modifier.height(8.dp))
-            MenuItem("Close", Modifier.focusRequester(first), onDismiss)
+            MenuItem(SportsText.get(R.string.livetv_m_close), Modifier.focusRequester(first), onDismiss)
         } else {
             LazyColumn(modifier = Modifier.heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(channels, key = { it.key }) { ch ->

@@ -1,5 +1,9 @@
 package com.nuvio.tv.livetv.ui
 
+import com.nuvio.tv.R
+
+import com.nuvio.tv.livetv.sports.SportsText
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
@@ -422,11 +426,11 @@ private fun OverlayModeContent(
             when (level) {
                 OverlayLevel.GROUPS -> {
                     GroupsPanel(groups, groupRows, groupIndex, headingAt, settings.showGroupCounts, playlistNames, collapsed)
-                    ChannelsPanel(ui.groups.firstOrNull { it.id == ui.selectedGroupId }?.title ?: "Channels",
+                    ChannelsPanel(ui.groups.firstOrNull { it.id == ui.selectedGroupId }?.title ?: SportsText.get(R.string.livetv_channels),
                         channels, chIndex, focused = false, playback.channelKey, programs, now, user.favorites, settings.showChannelNumbers, settings.showChannelLogos)
                 }
                 OverlayLevel.CHANNELS -> {
-                    ChannelsPanel(ui.groups.firstOrNull { it.id == ui.selectedGroupId }?.title ?: "Channels",
+                    ChannelsPanel(ui.groups.firstOrNull { it.id == ui.selectedGroupId }?.title ?: SportsText.get(R.string.livetv_channels),
                         channels, chIndex, focused = true, playback.channelKey, programs, now, user.favorites, settings.showChannelNumbers, settings.showChannelLogos)
                     if (settings.overlayShowDetails) settledChannel?.let { SchedulePreview(it, programs[it.key].orEmpty(), now, use24h) }
                 }
@@ -515,12 +519,12 @@ private fun OverlayModeContent(
             )
             Spacer(Modifier.height(14.dp))
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                MenuItem("Find & stream in Nuvio", Modifier.focusRequester(first)) {
+                MenuItem(SportsText.get(R.string.livetv_m_find_stream), Modifier.focusRequester(first)) {
                     futurePrompt = null
                     onFindInNuvio(com.nuvio.tv.livetv.data.LiveTvPosterResolver.searchTitleFor(p, ch))
                 }
                 MenuItem(
-                    if (user.reminders.any { it.channelKey == ch.key && it.startMs == p.startMs }) "Cancel reminder" else "Remind me"
+                    if (user.reminders.any { it.channelKey == ch.key && it.startMs == p.startMs }) SportsText.get(R.string.livetv_m_cancel_reminder) else SportsText.get(R.string.livetv_m_remind_me)
                 ) {
                     viewModel.toggleReminder(ch, p)
                     futurePrompt = null
@@ -531,12 +535,12 @@ private fun OverlayModeContent(
                     futurePrompt = null
                     activity++
                 }
-                MenuItem("Watch this channel now") {
+                MenuItem(SportsText.get(R.string.livetv_m_watch_this_now)) {
                     futurePrompt = null
                     viewModel.preview(ch)
                     onClose()
                 }
-                MenuItem("Close") { futurePrompt = null; activity++ }
+                MenuItem(SportsText.get(R.string.livetv_m_close)) { futurePrompt = null; activity++ }
             }
         }
         LaunchedEffect(Unit) { delay(60); runCatching { first.requestFocus() } }
@@ -550,14 +554,14 @@ private fun OverlayModeContent(
         val onNow = now >= p.startMs && now < p.stopMs
         val recordingNow = recordingsList.any { it.channelKey == ch.key && it.isRecording }
         val recordLabel = when {
-            onNow && recordingNow -> "Stop recording"
-            schedulesList.any { it.channel.key == ch.key && it.startMs == p.startMs } -> "Cancel recording"
-            p.stopMs <= now -> if (CatchupUrlBuilder.isAvailable(ch, p, now)) "Save to Recordings" else null
-            else -> "Record"
+            onNow && recordingNow -> SportsText.get(R.string.livetv_stop_recording)
+            schedulesList.any { it.channel.key == ch.key && it.startMs == p.startMs } -> SportsText.get(R.string.livetv_m_cancel_recording)
+            p.stopMs <= now -> if (CatchupUrlBuilder.isAvailable(ch, p, now)) SportsText.get(R.string.livetv_m_save_to_recordings) else null
+            else -> SportsText.get(R.string.livetv_record)
         }
         val seriesLabel = if (p.stopMs <= now) null else {
             val n = com.nuvio.tv.livetv.data.LiveTvRepository.normalize(titleMarks(p.title).title)
-            if (seriesList.any { it.channel.key == ch.key && it.norm == n }) "Stop recording series" else "Record series"
+            if (seriesList.any { it.channel.key == ch.key && it.norm == n }) SportsText.get(R.string.livetv_stop_series) else SportsText.get(R.string.livetv_record_series)
         }
         LiveDialog(onDismiss = { recordMenu = null; activity++ }, width = 460.dp) {
             LiveText(titleMarks(p.title).title, size = osp(20f), weight = FontWeight.Bold, maxLines = 2)
@@ -578,17 +582,17 @@ private fun OverlayModeContent(
                     recordMenu = null
                     activity++
                 }
-                if (seriesLabel == "Record series") MenuItem("Record new episodes only") {
+                if (seriesLabel == SportsText.get(R.string.livetv_record_series)) MenuItem(SportsText.get(R.string.livetv_m_record_new_only)) {
                     com.nuvio.tv.livetv.record.LiveTvNotice.show(viewModel.toggleSeries(ch, p, newOnly = true))
                     recordMenu = null
                     activity++
                 }
-                MenuItem("Program info", Modifier.focusRequester(infoItem)) {
+                MenuItem(SportsText.get(R.string.livetv_m_program_info), Modifier.focusRequester(infoItem)) {
                     recordMenu = null
                     infoMenu = ch to p
                     activity++
                 }
-                MenuItem("Close", if (recordLabel == null && seriesLabel == null) Modifier.focusRequester(first) else Modifier) {
+                MenuItem(SportsText.get(R.string.livetv_m_close), if (recordLabel == null && seriesLabel == null) Modifier.focusRequester(first) else Modifier) {
                     recordMenu = null
                     activity++
                 }
@@ -640,14 +644,14 @@ private fun OverlayModeContent(
                 LiveText(meta, color = NuvioTheme.colors.TextSecondary, size = osp(14f), maxLines = 2)
                 Spacer(Modifier.height(12.dp))
                 ReadableDescription(
-                    p.description?.takeIf { it.isNotBlank() } ?: "No description available.",
+                    p.description?.takeIf { it.isNotBlank() } ?: SportsText.get(R.string.livetv_no_description),
                     scroll,
                     size = lineSize,
                     maxLines = 12
                 )
                 Spacer(Modifier.height(16.dp))
                 LiveFocusRow(modifier = Modifier.focusRequester(close), onClick = back) { f ->
-                    LiveText("Close", color = focusedTextColor(f))
+                    LiveText(SportsText.get(R.string.livetv_m_close), color = focusedTextColor(f))
                 }
             }
         }
@@ -776,12 +780,12 @@ private fun ChannelsPanel(
                             LiveText(ch.name, color = colors.text, size = osp(15f), modifier = Modifier.weight(1f, fill = false), marquee = isFocused && i == restingIndex)
                             if (ch.catchup != null) {
                                 Spacer(Modifier.width(4.dp))
-                                Icon(androidx.compose.material.icons.Icons.Default.History, contentDescription = "Catch-up", tint = if (onSolid) Color.White else NuvioTheme.colors.TextSecondary, modifier = Modifier.size(odp(13f)))
+                                Icon(androidx.compose.material.icons.Icons.Default.History, contentDescription = SportsText.get(R.string.livetv_a_catchup), tint = if (onSolid) Color.White else NuvioTheme.colors.TextSecondary, modifier = Modifier.size(odp(13f)))
                             }
                             if (ch.key in favorites) LiveText("  ★", color = if (onSolid) Color.White else NuvioTheme.colors.Rating, size = osp(12f))
                         }
                         LiveText(
-                            p?.title?.let { titleMarks(it).title } ?: "No program information",
+                            p?.title?.let { titleMarks(it).title } ?: SportsText.get(R.string.livetv_no_program_info),
                             color = when {
                                 p == null -> if (onSolid) Color.White.copy(alpha = 0.8f) else NuvioTheme.colors.TextTertiary
                                 else -> accent
@@ -800,7 +804,7 @@ private fun ChannelsPanel(
                         }
                     }
                     if (ch.key == playingKey) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = "Playing", tint = accent, modifier = Modifier.size(odp(20f)))
+                        Icon(Icons.Default.PlayArrow, contentDescription = SportsText.get(R.string.livetv_a_playing), tint = accent, modifier = Modifier.size(odp(20f)))
                     }
                 }
             }
@@ -862,7 +866,7 @@ private fun GroupsPanel(
                     ) {
                         LiveText(if (isCollapsed) "▸" else "▾", color = colors.text, size = osp(13f), modifier = Modifier.width(18.dp))
                         LiveText(
-                            (playlistNames[src] ?: "Playlist").uppercase(),
+                            (playlistNames[src] ?: SportsText.get(R.string.livetv_playlist)).uppercase(),
                             color = colors.text, size = osp(12f), weight = FontWeight.Bold,
                             modifier = Modifier.weight(1f), marquee = focused
                         )
@@ -924,7 +928,7 @@ private fun SchedulePreview(channel: LiveChannel, list: List<EpgProgram>, now: L
         }
         Spacer(Modifier.height(8.dp))
         if (shown.isEmpty()) {
-            LiveText("No program information", color = NuvioTheme.colors.TextSecondary, modifier = Modifier.padding(18.dp))
+            LiveText(SportsText.get(R.string.livetv_no_program_info), color = NuvioTheme.colors.TextSecondary, modifier = Modifier.padding(18.dp))
         }
         shown.forEach { p ->
             val live = now >= p.startMs && now < p.stopMs
@@ -943,7 +947,7 @@ private fun SchedulePreview(channel: LiveChannel, list: List<EpgProgram>, now: L
                 if (live) {
                     Spacer(Modifier.width(6.dp))
                     LiveText(
-                        "LIVE",
+                        SportsText.get(R.string.livetv_tag_live),
                         modifier = Modifier
                             .border(1.dp, color.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
                             .padding(horizontal = 5.dp, vertical = 1.dp),
@@ -981,7 +985,7 @@ private fun SchedulePanel(
             }
         }
         if (rows.isEmpty()) {
-            LiveText("No program information for this channel", color = NuvioTheme.colors.TextSecondary, modifier = Modifier.padding(18.dp))
+            LiveText(SportsText.get(R.string.livetv_m_no_info_channel), color = NuvioTheme.colors.TextSecondary, modifier = Modifier.padding(18.dp))
         }
         LazyColumn(state = state, modifier = Modifier.fillMaxSize()) {
             itemsIndexed(rows) { i, row ->
@@ -1029,7 +1033,7 @@ private fun SchedulePanel(
                             if (live) {
                                 Spacer(Modifier.width(6.dp))
                                 LiveText(
-                                    "LIVE",
+                                    SportsText.get(R.string.livetv_tag_live),
                                     modifier = Modifier
                                         .border(1.dp, colors.text.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
                                         .padding(horizontal = 5.dp, vertical = 1.dp),
@@ -1091,9 +1095,9 @@ private fun dayLabel(dayStart: Long, now: Long): String {
     val today = startOfDay(now)
     val diffDays = Math.round((dayStart - today) / 86_400_000.0).toInt()
     return when (diffDays) {
-        0 -> "Today"
-        -1 -> "Yesterday"
-        1 -> "Tomorrow"
+        0 -> SportsText.get(R.string.livetv_today)
+        -1 -> SportsText.get(R.string.livetv_yesterday)
+        1 -> SportsText.get(R.string.livetv_tomorrow)
         else -> SimpleDateFormat("EEEE, MMM d", Locale.getDefault()).format(Date(dayStart))
     }
 }
@@ -1237,7 +1241,7 @@ private fun BackupFlyoutContent(
     ) {
         PanelHeader {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                LiveText("Backups", size = osp(17f), weight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                LiveText(SportsText.get(R.string.livetv_backups), size = osp(17f), weight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 LiveText("${channels.size}", color = NuvioTheme.colors.TextSecondary, size = osp(12f))
             }
         }
@@ -1322,7 +1326,7 @@ private fun FlyoutRow(
             // The group always shows here (even when hidden on the play bar): it's what tells
             // same-named copies apart (UK, World, another language).
             LiveText(
-                listOfNotNull(from.takeIf { it.isNotBlank() }, ch.group.takeIf { it.isNotBlank() }, if (ch.key == playingKey) "Watching" else null).joinToString(" · "),
+                listOfNotNull(from.takeIf { it.isNotBlank() }, ch.group.takeIf { it.isNotBlank() }, if (ch.key == playingKey) SportsText.get(R.string.livetv_watching) else null).joinToString(" · "),
                 color = dim, size = osp(12f), maxLines = 1,
                 marquee = isFocused && resting
             )
@@ -1340,7 +1344,7 @@ private fun FlyoutRow(
                     )
                 }
             } else LiveText(
-                p?.title?.let { titleMarks(it).title } ?: "No program information",
+                p?.title?.let { titleMarks(it).title } ?: SportsText.get(R.string.livetv_no_program_info),
                 color = if (p == null) (if (onSolid) Color.White.copy(alpha = 0.8f) else NuvioTheme.colors.TextTertiary) else accent,
                 size = osp(13f),
                 marquee = isFocused && resting
@@ -1356,7 +1360,7 @@ private fun FlyoutRow(
             }
         }
         if (ch.key == playingKey) {
-            Icon(Icons.Default.PlayArrow, contentDescription = "Playing", tint = accent, modifier = Modifier.size(odp(20f)))
+            Icon(Icons.Default.PlayArrow, contentDescription = SportsText.get(R.string.livetv_a_playing), tint = accent, modifier = Modifier.size(odp(20f)))
         }
     }
 }

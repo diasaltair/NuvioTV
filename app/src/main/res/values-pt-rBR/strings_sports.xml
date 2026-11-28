@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Sports texts: English here, Brazilian Portuguese in values-pt-rBR (never longer: SportsStringsTest). -->
+<!-- English here, Brazilian Portuguese in values-pt-rBR (never longer: SportsStringsTest). -->
 <resources>
     <string name="sports_no_channel_found">Nenhum canal para %1$s. Abra o jogo e use Mudar canal.</string>
     <string name="sports_finished_no_replay">%1$s acabou e %2$s não tem replay</string>
@@ -447,12 +447,12 @@
     <string name="sports_links_leagues">Ligas e eventos</string>
     <string name="sports_links_games">Por jogo</string>
     <string name="sports_addon_stream_plain">Fonte add-on</string>
-    <string name="sports_scores_unreachable">Sem acesso ao serviço de placares (%1$s). Mostrando o que foi salvo.</string>
+    <string name="sports_scores_unreachable">Sem acesso aos placares (%1$s). Mostrando o que foi salvo.</string>
     <string name="sports_why_no_internet">sem internet ou endereço não encontrado</string>
     <string name="sports_why_timeout">demorou</string>
     <string name="sports_why_ssl">falha na conexão segura: %1$s</string>
-    <string name="sports_a_team_id">Um time (id %1$s)</string>
-    <string name="sports_a_game">Um jogo</string>
+    <string name="sports_a_team_id">Time (id %1$s)</string>
+    <string name="sports_a_game">Jogo</string>
     <string name="sports_opening_video">Abrindo o vídeo…</string>
     <string name="sports_video_failed">Esse vídeo não toca agora. Tente outro.</string>
     <string name="sports_live_now">Ao vivo</string>

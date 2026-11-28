@@ -211,9 +211,9 @@ data class RepeatRule(
         fun daysLabel(days: Set<Int>): String {
             val weekdays = setOf(2, 3, 4, 5, 6)
             return when {
-                days.size == 7 -> "Every day"
-                days == weekdays -> "Weekdays"
-                days == setOf(1, 7) -> "Weekends"
+                days.size == 7 -> com.nuvio.tv.livetv.sports.SportsText.get(com.nuvio.tv.R.string.livetv_rep_every_day)
+                days == weekdays -> com.nuvio.tv.livetv.sports.SportsText.get(com.nuvio.tv.R.string.livetv_rep_weekdays)
+                days == setOf(1, 7) -> com.nuvio.tv.livetv.sports.SportsText.get(com.nuvio.tv.R.string.livetv_rep_weekends)
                 else -> {
                     val names = java.text.DateFormatSymbols.getInstance().shortWeekdays
                     // Monday first, Sunday last.
