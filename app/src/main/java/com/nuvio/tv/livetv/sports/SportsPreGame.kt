@@ -1,5 +1,7 @@
 package com.nuvio.tv.livetv.sports
 
+import com.nuvio.tv.R
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box

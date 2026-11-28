@@ -1,5 +1,7 @@
 package com.nuvio.tv.livetv.sports
 
+import com.nuvio.tv.R
+
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import com.nuvio.tv.livetv.ui.formatClock

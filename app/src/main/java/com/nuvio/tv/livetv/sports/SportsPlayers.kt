@@ -1,5 +1,7 @@
 package com.nuvio.tv.livetv.sports
 
+import com.nuvio.tv.R
+
 import org.json.JSONObject
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit

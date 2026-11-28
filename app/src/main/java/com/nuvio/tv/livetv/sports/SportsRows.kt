@@ -1,5 +1,7 @@
 package com.nuvio.tv.livetv.sports
 
+import com.nuvio.tv.R
+
 /**
  * My Teams as rows: what's on now and next across everything you follow, then a row per team
  * (and country) you follow, a row per league on your top bar, a row per whole league or sport you

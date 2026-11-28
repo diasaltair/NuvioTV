@@ -1,5 +1,7 @@
 package com.nuvio.tv.livetv.sports
 
+import com.nuvio.tv.R
+
 import android.content.Context
 import android.util.Log
 import com.nuvio.tv.livetv.data.EpgDatabase

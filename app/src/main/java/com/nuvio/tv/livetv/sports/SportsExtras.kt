@@ -1,5 +1,7 @@
 package com.nuvio.tv.livetv.sports
 
+import com.nuvio.tv.R
+
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
