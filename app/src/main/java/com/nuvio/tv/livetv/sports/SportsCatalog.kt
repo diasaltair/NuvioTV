@@ -1,6 +1,5 @@
 package com.nuvio.tv.livetv.sports
 
-import com.nuvio.tv.R
 
 import java.text.Normalizer
 import java.util.Locale
@@ -499,13 +498,13 @@ object SportsCatalog {
 
     fun regionOf(s: SportsSettings): String = s.region.ifBlank { deviceRegion() }
 
-    val regions: List<Pair<String, String>> get() = listOf(
-        "US" to SportsText.get(R.string.sports_region_us),
-        "UK" to SportsText.get(R.string.sports_region_uk),
-        "IE" to SportsText.get(R.string.sports_region_ie),
-        "CA" to SportsText.get(R.string.sports_region_ca),
-        "AU" to SportsText.get(R.string.sports_region_au),
-        "OTHER" to SportsText.get(R.string.sports_region_other)
+    val regions: List<Pair<String, String>> = listOf(
+        "US" to "United States",
+        "UK" to "United Kingdom",
+        "IE" to "Ireland",
+        "CA" to "Canada",
+        "AU" to "Australia & New Zealand",
+        "OTHER" to "Somewhere else"
     )
 
     fun regionName(code: String): String = regions.firstOrNull { it.first == code }?.second ?: code
