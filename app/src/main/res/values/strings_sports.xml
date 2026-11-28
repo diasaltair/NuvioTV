@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Sports texts: English here, Brazilian Portuguese in values-pt-rBR (never longer: SportsStringsTest). -->
+<!-- English here, Brazilian Portuguese in values-pt-rBR (never longer: SportsStringsTest). -->
 <resources>
     <string name="sports_no_channel_found">No channel found for %1$s. Open it and use Fix Channel to pick one.</string>
     <string name="sports_finished_no_replay">%1$s has finished, and %2$s can\'t replay it</string>
@@ -534,6 +534,16 @@
     <string name="sports_ln_auto_again">%1$s is automatic again</string>
     <string name="sports_vs_lower">vs</string>
     <string name="sports_nav_recordings">Recordings</string>
+    <string name="sports_lnh_football">FOOTBALL</string>
+    <string name="sports_lnh_soccer">SOCCER</string>
+    <string name="sports_lnh_basketball">BASKETBALL</string>
+    <string name="sports_lnh_baseball">BASEBALL</string>
+    <string name="sports_lnh_hockey">HOCKEY</string>
+    <string name="sports_lnh_golf">GOLF</string>
+    <string name="sports_lnh_tennis">TENNIS</string>
+    <string name="sports_starts_today">Starts today</string>
+    <string name="sports_time_tbc">Time to be confirmed</string>
+    <string name="sports_until_prefix">Until </string>
     <plurals name="sports_leagues_match">
         <item quantity="one">%1$d league matches \"%2$s\"</item>
         <item quantity="other">%1$d leagues match \"%2$s\"</item>

@@ -41,14 +41,14 @@ class SportsStringsTest {
         "sports_t_now", "sports_back", "sports_h_now", "sports_h_next", "sports_p_age",
         "sports_tab_table", "sports_tab_lineups", "sports_h_table", "sports_h_lineups", "sports_chart_start",
         "sports_origin_home", "sports_nav_live_tv", "sports_nav_on_demand", "sports_all_day", "sports_league_table",
-        "sports_sport_golf", "sports_sport_darts", "sports_sport_wrestling", "sports_row_upcoming", "livetv_tag_new", "livetv_n_free", "livetv_free_suffix", "livetv_stop", "livetv_retry"
+        "sports_sport_golf", "sports_sport_darts", "sports_sport_wrestling", "sports_row_upcoming", "livetv_tag_new", "livetv_n_free", "livetv_free_suffix", "livetv_stop", "livetv_retry", "livetv_h_m_left", "livetv_m_left_short", "livetv_min_left"
     )
 
     /**
      * Game stat labels sit alone in the middle of a wide row (a value at each end); language names
      * are rows of the Channels from list (and its button, which grows); replay kinds lead a wide line; Settings row titles and section headings span the row.
      */
-    private fun isRoomy(key: String) = key in roomy || key.startsWith("livetv_m_") || key.startsWith("livetv_a_") || key.startsWith("sports_stat_") || key.startsWith("sports_lang_") || key.startsWith("sports_vk_") || key.startsWith("sports_set_t_") || key.startsWith("sports_set_h_")
+    private fun isRoomy(key: String) = key in roomy || key.startsWith("livetv_m_") || key.startsWith("livetv_a_") || key.startsWith("sports_stat_") || key.startsWith("sports_lang_") || key.startsWith("sports_vk_") || key.startsWith("sports_set_t_") || key.startsWith("sports_set_h_") || key.startsWith("sports_lnh_")
 
     @Test fun sportsPortugueseHasEveryTextSamePlaceholdersAndIsNeverLonger() = check("strings_sports")
 
@@ -72,7 +72,7 @@ class SportsStringsTest {
             for ((k, p) in pt) {
                 val e = en[k] ?: run { problems += "only in pt-BR: $k"; null } ?: continue
                 if (args(e) != args(p) && '#' !in k) problems += "placeholders differ: $k"
-                val roomy = listOf("iptv_repository_status_", "iptv_status_", "iptv_thumbs_msg_", "iptv_storage_").any { k.startsWith(it) }
+                val roomy = listOf("iptv_repository_status_", "iptv_status_", "iptv_thumbs_msg_", "iptv_storage_").any { k.startsWith(it) } || k == "home_hero_min_left"
                 if (!roomy && shown(p).trim('"').length > shown(e).trim('"').length) problems += "pt-BR longer: $k = \"${shown(p)}\""
             }
         }

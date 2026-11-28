@@ -239,7 +239,7 @@
     <string name="livetv_go_live">Ao vivo</string>
     <string name="livetv_m_sleep_off">Timer desligado</string>
     <string name="livetv_m_sleep_n">Timer: %1$s min</string>
-    <string name="livetv_min_left">-%1$s min</string>
+    <string name="livetv_min_left">faltam %1$s min</string>
     <string name="livetv_calendar">Agenda</string>
     <string name="livetv_on_it">Nela</string>
     <string name="livetv_add">Pôr</string>
@@ -307,8 +307,8 @@
     <string name="livetv_read_more">▼  Baixo: ler mais</string>
     <string name="livetv_read_back">▲  Cima: voltar</string>
     <string name="livetv_read_updown">▲ ▼  Cima/Baixo: ler</string>
-    <string name="livetv_h_m_left">-%1$sh %2$sm</string>
-    <string name="livetv_m_left_short">-%1$sm</string>
+    <string name="livetv_h_m_left">faltam %1$sh %2$sm</string>
+    <string name="livetv_m_left_short">faltam %1$sm</string>
     <string name="livetv_m_switched_backup">%1$s não funciona agora. Mudei para %2$s de %3$s.</string>
     <string name="livetv_m_watch_rec_start">Ver desde o início da gravação</string>
     <string name="livetv_m_rec_cancelled">Gravação cancelada</string>

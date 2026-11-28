@@ -534,6 +534,16 @@
     <string name="sports_ln_auto_again">%1$s em automático</string>
     <string name="sports_vs_lower">x</string>
     <string name="sports_nav_recordings">Gravações</string>
+    <string name="sports_lnh_football">FUTEBOL AMERICANO</string>
+    <string name="sports_lnh_soccer">FUTEBOL</string>
+    <string name="sports_lnh_basketball">BASQUETE</string>
+    <string name="sports_lnh_baseball">BEISEBOL</string>
+    <string name="sports_lnh_hockey">HÓQUEI</string>
+    <string name="sports_lnh_golf">GOLFE</string>
+    <string name="sports_lnh_tennis">TÊNIS</string>
+    <string name="sports_starts_today">Começa hoje</string>
+    <string name="sports_time_tbc">Horário a confirmar</string>
+    <string name="sports_until_prefix">Até </string>
     <plurals name="sports_leagues_match">
         <item quantity="one">%1$d liga: \"%2$s\"</item>
         <item quantity="other">%1$d ligas: \"%2$s\"</item>

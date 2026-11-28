@@ -19,7 +19,7 @@
     <string name="home_rows_options_sports_subtitle">Esportes</string>
     <string name="home_rows_options_vod_subtitle">Sob demanda</string>
     <string name="home_hero_live">VIVO</string>
-    <string name="home_hero_min_left">-%1$d min</string>
+    <string name="home_hero_min_left">faltam %1$d min</string>
     <string name="home_hero_starting">Começa agora</string>
     <string name="home_hero_starts_in_min">Começa em %1$d min</string>
     <string name="home_hero_starts_in_hours">Começa em %1$d h %2$d min</string>

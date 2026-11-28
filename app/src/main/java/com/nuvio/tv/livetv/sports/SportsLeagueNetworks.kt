@@ -251,7 +251,7 @@ internal fun LeagueNetworksPage(
         ) {
             val bySport = tiles.groupBy { it.network.sport }
             bySport.forEach { (sport, all) ->
-                item(key = "h|$sport") { SectionHeader(sport, bottom = 0.dp) }
+                item(key = "h|$sport") { SectionHeader(networkSportHeading(sport), bottom = 0.dp) }
                 val sorted = all.sortedBy { it.lead == null }
                 if (sorted.size > 1 && sorted.all { it.lead == null }) {
                     // Nothing found for this sport: one tile, then pick which network to set by hand.
@@ -464,4 +464,16 @@ private fun NetworkMenu(
             LaunchedEffect(Unit) { delay(80); runCatching { first.requestFocus() } }
         }
     }
+}
+
+/** A network group's heading in the app's language (the ids stay English). */
+private fun networkSportHeading(sport: String): String = when (sport) {
+    "FOOTBALL" -> SportsText.get(R.string.sports_lnh_football)
+    "SOCCER" -> SportsText.get(R.string.sports_lnh_soccer)
+    "BASKETBALL" -> SportsText.get(R.string.sports_lnh_basketball)
+    "BASEBALL" -> SportsText.get(R.string.sports_lnh_baseball)
+    "HOCKEY" -> SportsText.get(R.string.sports_lnh_hockey)
+    "GOLF" -> SportsText.get(R.string.sports_lnh_golf)
+    "TENNIS" -> SportsText.get(R.string.sports_lnh_tennis)
+    else -> sport
 }
