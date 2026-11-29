@@ -144,19 +144,22 @@ private fun NavGraphBuilder.forkPageComposable(
         val inset = if (liveTvFullscreen) 0.dp else com.nuvio.tv.LocalForkPageInset.current
         // V2 menu: the page slides aside while the menu is open, as Home does (it used to sit
         // under the menu). Pure graphicsLayer, so the page never re-lays out while it slides.
-        val menuLayout = com.nuvio.tv.ui.v2.components.LocalSidebarPageLayout.current.takeIf { !liveTvFullscreen }
+        val pageLayout = com.nuvio.tv.ui.v2.components.LocalSidebarPageLayout.current
+        val menuLayout = pageLayout.takeIf { !liveTvFullscreen }
         val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
         val slide = if (menuLayout == null) Modifier else Modifier.graphicsLayer {
             translationX = menuLayout.expandedWidth.toPx() * menuLayout.expansion() * (if (rtl) -1f else 1f)
         }
         // Inside, Home's own content (On Demand's Modern layout) keeps its place: the whole page
         // already slides, so it mustn't slide a second time.
-        val innerLayout = androidx.compose.runtime.remember(menuLayout) {
-            menuLayout?.let { com.nuvio.tv.ui.v2.components.SidebarPageLayout(it.startInset, it.expandedWidth) { 0f } }
+        val innerLayout = androidx.compose.runtime.remember(menuLayout, pageLayout) {
+            menuLayout?.let { com.nuvio.tv.ui.v2.components.SidebarPageLayout(it.startInset, it.expandedWidth) { 0f } } ?: pageLayout
         }
+        // Always the same call shape: switching between a bare content() and one wrapped in a
+        // provider when full screen toggled threw the page away and rebuilt it, so Live TV lost
+        // its full-screen state and dropped back to the guide a moment after OK.
         Box(modifier = Modifier.padding(start = inset).then(slide)) {
-            if (menuLayout == null) content(backStackEntry)
-            else androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.runtime.CompositionLocalProvider(
                 com.nuvio.tv.ui.v2.components.LocalSidebarPageLayout provides innerLayout
             ) { content(backStackEntry) }
         }
