@@ -6,6 +6,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
 
 /** How the app names itself to indexers and NZB servers unless the user sets a name: as Sonarr for TV, Radarr for films. */
 internal const val SONARR_USER_AGENT = "Sonarr/4.0"
@@ -23,6 +24,7 @@ internal const val USER_AGENT = "User-Agent"
 /** An HTTP header value: printable ASCII on one line. */
 internal fun isValidUserAgent(value: String) = value.length <= 256 && value.all { it in ' '..'~' }
 
+@Serializable
 data class UsenetConfiguration(
     val profile: String = "balanced",
     val readAhead: Int = 0,
@@ -51,6 +53,21 @@ data class UsenetConfiguration(
     fun searchAgentFor(film: Boolean): String = searchUserAgent.trim().ifEmpty { automaticUserAgent(film) }
 
     fun downloadAgentFor(film: Boolean): String = downloadUserAgent.trim().ifEmpty { automaticUserAgent(film) }
+
+    /** The same checks apply to a settings edit and a backup before either writes anything. */
+    fun normalizedAndValidated(): UsenetConfiguration {
+        // Saving the default User-Agent stores nothing, so a later default still applies.
+        fun customAgent(agent: String) = agent.trim().takeUnless { it in AUTOMATIC_USER_AGENTS }.orEmpty()
+        val value = copy(searchUserAgent = customAgent(searchUserAgent), downloadUserAgent = customAgent(downloadUserAgent))
+        require(isValidUserAgent(value.searchUserAgent))
+        require(isValidUserAgent(value.downloadUserAgent))
+        require(value.profile in listOf("low-memory", "balanced", "throughput"))
+        require(value.readAhead in 0..512 && value.maxConnections in 0..4096)
+        require(value.fallbackMaxAttempts in 1..50)
+        require(value.maxMissingArticles in 1..50)
+        require(value.maxConsecutiveMissing in 1..10 && value.maxConsecutiveMissing <= value.maxMissingArticles)
+        return value
+    }
 }
 
 /** Device-local tuning; never contains provider credentials or NZB URLs. */
@@ -61,19 +78,7 @@ class UsenetSettings @Inject constructor(@ApplicationContext private val context
     val settings = state.asStateFlow()
 
     fun update(configuration: UsenetConfiguration) {
-        // Saving the default User-Agent stores nothing, so a later default still applies.
-        fun customAgent(agent: String) = agent.trim().takeUnless { it in AUTOMATIC_USER_AGENTS }.orEmpty()
-        val value = configuration.copy(
-            searchUserAgent = customAgent(configuration.searchUserAgent),
-            downloadUserAgent = customAgent(configuration.downloadUserAgent)
-        )
-        require(isValidUserAgent(value.searchUserAgent))
-        require(isValidUserAgent(value.downloadUserAgent))
-        require(value.profile in listOf("low-memory", "balanced", "throughput"))
-        require(value.readAhead in 0..512 && value.maxConnections in 0..4096)
-        require(value.fallbackMaxAttempts in 1..50)
-        require(value.maxMissingArticles in 1..50)
-        require(value.maxConsecutiveMissing in 1..10 && value.maxConsecutiveMissing <= value.maxMissingArticles)
+        val value = configuration.normalizedAndValidated()
         preferences.edit().putString("profile", value.profile)
             .putInt("readAhead", value.readAhead).putInt("maxConnections", value.maxConnections)
             .putBoolean("prewarmOnLaunch", value.prewarmOnLaunch)

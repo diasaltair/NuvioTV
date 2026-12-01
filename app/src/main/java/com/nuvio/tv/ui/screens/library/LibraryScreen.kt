@@ -150,6 +150,7 @@ fun LibraryScreen(
     viewModel: LibraryViewModel = hiltViewModel(),
     serversViewModel: LibraryServersViewModel = hiltViewModel(),
     showBuiltInHeader: Boolean = true,
+    onOpenDownloads: () -> Unit,
     onNavigateToDetail: (String, String, String?) -> Unit,
     onNavigateToCatalogSeeAll: (String, String, String) -> Unit = { _, _, _ -> },
     onCloudPlaybackResolved: (CloudLibraryPlaybackInfo) -> Unit = {}
@@ -404,8 +405,10 @@ fun LibraryScreen(
                     expandedPicker = null
                 },
                 // Refresh belongs to the cloud view only, pinned right in line with the tabs.
-                trailing = if (viewMode == LibraryViewMode.Cloud) {
-                    {
+                // Live TV fork: Downloads beside it (a way in when On Demand is off the menu).
+                trailing = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.md)) {
+                    if (viewMode == LibraryViewMode.Cloud) {
                         Button(
                             onClick = viewModel::refreshCloudLibrary,
                 modifier = Modifier.nuvioControlSurface(RoundedCornerShape(12.dp)),
@@ -426,8 +429,16 @@ fun LibraryScreen(
                             )
                         }
                     }
-                } else {
-                    null
+                    Button(
+                        onClick = onOpenDownloads,
+                        colors = ButtonDefaults.colors(
+                            containerColor = NuvioTheme.colors.BackgroundCard,
+                            contentColor = NuvioTheme.colors.TextPrimary
+                        )
+                    ) {
+                        Text(stringResource(R.string.iptv_od_downloads))
+                    }
+                    }
                 }
             )
         }

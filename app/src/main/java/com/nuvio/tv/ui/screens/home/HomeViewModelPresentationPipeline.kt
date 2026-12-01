@@ -659,9 +659,20 @@ private fun HomeViewModel.waitForVodMatch(item: MetaPreview) {
 private const val VOD_MATCH_WAIT_TRIES = 20
 private const val VOD_MATCH_WAIT_STEP_MS = 400L
 
+/**
+ * Live TV fork: the id to ask your addons for. On Demand cards carry their own ids, which no addon
+ * knows: their matched title's id instead, or null (no request) when the card has no match.
+ */
+private fun addonLookupId(id: String): String? =
+    if (com.nuvio.tv.livetv.ondemand.VodHomeIds.uidOf(id) != null) com.nuvio.tv.livetv.ondemand.VodHomeIds.addonId(id)
+    // Downloaded cards: their title's id (not a TMDB-only one); Recordings cards: nothing to look up.
+    else if (com.nuvio.tv.livetv.home.SavedHomeIds.isSaved(id))
+        com.nuvio.tv.livetv.home.SavedHomeIds.lookupId(id)?.takeIf { !it.startsWith("tmdb:") }
+    else id
+
 /** Live TV fork: an On Demand card on Home (its rows aren't in the catalog index). */
 internal fun HomeViewModel.findVodCard(itemId: String): MetaPreview? {
-    if (com.nuvio.tv.livetv.ondemand.VodHomeIds.uidOf(itemId) == null) return null
+    if (com.nuvio.tv.livetv.ondemand.VodHomeIds.uidOf(itemId) == null && !com.nuvio.tv.livetv.home.SavedHomeIds.isSaved(itemId)) return null
     return vodRowsCache.values.firstNotNullOfOrNull { row -> row.items.firstOrNull { it.id == itemId } }
 }
 
@@ -713,6 +724,14 @@ internal fun HomeViewModel.onItemFocusPipeline(item: MetaPreview) {
         return
     }
     vodMatchWaitJob?.cancel()
+    // Live TV fork: a Downloaded or Recordings card with no known title shows what it carries
+    // (no look-ups); a download of a known title gets its details like any other card.
+    if (com.nuvio.tv.livetv.home.SavedHomeIds.isSaved(item.id) &&
+        com.nuvio.tv.livetv.home.SavedHomeIds.lookupId(item.id) == null) {
+        if (item.id !in _enrichedPreviews.value) addEnrichedPreview(item.id, item)
+        if (_enrichingItemId.value == item.id) setEnrichingItemId(null)
+        return
+    }
     // Live TV fork: an On Demand card. On Demand is asked to match it right away; until it knows
     // which title the card is, a look-up here would find nothing and be remembered as nothing,
     // so the hero waits (as it does while a movie's details load) and looks it up once known.
@@ -929,6 +948,9 @@ internal fun HomeViewModel.preloadAdjacentItemPipeline(
     warmDecode: Boolean = true
 ) {
     if (startupGracePeriodActive) return
+    // Live TV fork: Downloaded and Recordings cards with no known title have nothing to look up.
+    if (com.nuvio.tv.livetv.home.SavedHomeIds.isSaved(item.id) &&
+        com.nuvio.tv.livetv.home.SavedHomeIds.lookupId(item.id) == null) return
     if (pendingTmdbEnrichItemId == item.id) return
     val launchedAtMs = android.os.SystemClock.elapsedRealtime()
     jobs.launch(viewModelScope, item.id, Dispatchers.IO) {
@@ -1133,9 +1155,11 @@ private fun HomeViewModel.updateCatalogItemWithTmdb(itemId: String, enrichment: 
     fun mergeItem(currentItem: MetaPreview): MetaPreview {
         var merged = currentItem
         if (currentTmdbSettings.useBasicInfo) {
+            // Live TV fork: a single recording keeps its episode's description.
+            val ownDescription = merged.description?.takeIf { com.nuvio.tv.livetv.home.SavedHomeIds.keepsOwnDescription(itemId) }
             merged = merged.copy(
                 name = if (isModernLayout) enrichment.localizedTitle ?: merged.name else merged.name,
-                description = enrichment.description ?: merged.description,
+                description = ownDescription ?: enrichment.description ?: merged.description,
                 genres = if (enrichment.genres.isNotEmpty()) enrichment.genres else merged.genres
             )
         }
@@ -1259,7 +1283,9 @@ private fun HomeViewModel.updateCatalogItemWithMeta(itemId: String, meta: Meta) 
     fun mergeItem(currentItem: MetaPreview): MetaPreview = currentItem.copy(
         background = currentItem.enrichedBackground(meta),
         logo = meta.logo ?: currentItem.logo,
-        description = meta.description ?: currentItem.description,
+        // Live TV fork: a single recording keeps its episode's description.
+        description = currentItem.description?.takeIf { com.nuvio.tv.livetv.home.SavedHomeIds.keepsOwnDescription(itemId) }
+            ?: meta.description ?: currentItem.description,
         imdbRating = meta.imdbRating ?: currentItem.imdbRating,
         genres = if (meta.genres.isNotEmpty()) meta.genres else currentItem.genres,
         runtime = meta.runtime ?: currentItem.runtime,

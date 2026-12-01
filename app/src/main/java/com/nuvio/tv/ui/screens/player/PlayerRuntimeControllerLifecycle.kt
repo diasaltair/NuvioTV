@@ -2,6 +2,7 @@ package com.nuvio.tv.ui.screens.player
 
 import android.content.Intent
 import android.media.audiofx.AudioEffect
+import com.nuvio.tv.core.player.MovieStartupStep
 import kotlinx.coroutines.flow.update
 
 internal fun PlayerRuntimeController.releasePlayer() {
@@ -17,6 +18,10 @@ internal fun PlayerRuntimeController.releasePlayer(
     trimBufferInBackground: Boolean = false,
     leavingApp: Boolean = false
 ) {
+    pauseWatchStatsPlayback()
+    watchStatsMpvMediaRequested = false
+    movieStartupAttempt?.mark(MovieStartupStep.STOP)
+    movieStartupAttempt = null
     val exitTiming = teardownTiming
     val timing = exitTiming ?: com.nuvio.tv.core.player.PlayerTeardownTiming(
         if (leavingApp) com.nuvio.tv.core.player.PlayerTeardownTiming.SITE_BACKGROUND

@@ -607,11 +607,11 @@ private fun StripStreamCard(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ChannelLogo(match.channel.logo, 24.dp)
+            ChannelLogo(match.channel.logo, backup = match.channel.logoBackup, size = 24.dp)
             LiveText(game.event.title, Modifier.weight(1f), size = 10.sp,
                 color = NuvioTheme.colors.TextSecondary)
-            if (playing) SportsBadge(SportsText.get(R.string.sports_badge_playing_plain), accent, NuvioTheme.colors.OnSecondary)
-            else if (best) SportsBadge(SportsText.get(R.string.sports_badge_best), MultiviewNeutralTag, NuvioTheme.colors.TextPrimary)
+            if (playing) PlayingBadge(accent, SportsText.get(R.string.livetv_tag_playing))
+            else if (best) SportsBadge(SportsText.get(R.string.livetv_tag_best), MultiviewNeutralTag, NuvioTheme.colors.TextPrimary)
         }
         LiveText(match.channel.name, size = 13.sp, maxLines = 2, weight = FontWeight.ExtraBold)
         Row(
@@ -697,8 +697,10 @@ internal fun StripGameCard(
         }
         if (sides.size == 2) {
             sides.forEach { side ->
-                TeamBand(side, showScore = event.hasScore && !hideScores, dim = false, followed = false,
-                    modifier = Modifier.height(26.dp), logo = 20.dp, name = 11.sp, score = 17.sp, extra = null)
+                TeamBand(event.id, side, showScore = event.hasScore && !hideScores, dim = false, followed = false,
+                    modifier = Modifier.height(26.dp), logo = 20.dp, name = 11.sp, score = 17.sp, extra = null,
+                    offenseSport = sport.takeIf { event.state == GameState.LIVE && !hideScores },
+                    inlineRecord = sport == Sport.AMERICAN_FOOTBALL && !hideScores)
             }
         } else {
             EventBand(event, league, sport, Modifier.fillMaxWidth().height(52.dp), scroll = focused)

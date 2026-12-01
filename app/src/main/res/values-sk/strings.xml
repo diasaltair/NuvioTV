@@ -4766,4 +4766,13 @@
     <string name="audio_downmix_lfe_level_full">100 %</string>
     <string name="settings_home_screen_rows">Riadky domovskej obrazovky</string>
     <string name="settings_home_screen_rows_subtitle">Vyberte poradie riadkov na domovskej obrazovke</string>
+    <string name="player_chapter_number">Kapitola %1$d</string>
+    <string name="player_chapters">Kapitoly</string>
+    <string name="sub_outline_width">Šírka obrysu</string>
+    <string name="addon_tracking_consent_body">%1$s je doplnok na sledovanie. Nuvio mu bude odosielať vašu aktivitu: čo prehrávate, pozastavíte a zastavíte s pozíciou prehrávania, čo pridáte do knižnice alebo z nej odstránite, a čo označíte ako pozreté alebo nepozreté. Tieto údaje opúšťajú Nuvio a spracúva ich vývojár doplnku a služba, ku ktorej sa pripája.</string>
+    <string name="advanced_hardware_bitmaps">Hardvérové dekódovanie obrázkov</string>
+    <string name="advanced_hardware_bitmaps_subtitle">Ponecháva dekódované obrázky iba v grafickej pamäti. Šetrí pamäť RAM, no načítavanie nových obrázkov môže na slabších grafických čipoch trhať.</string>
+    <string name="layout_trailer_continue_in_details">Pokračovať v upútavke v detailoch</string>
+    <string name="layout_trailer_continue_in_details_sub">Ponechať prehrávanie upútavky po otvorení stránky s detailmi.</string>
+    <string name="layout_trailer_hero_media_no_expand">Médiá na úvodnom banneri (bez rozbalenia)</string>
 </resources>

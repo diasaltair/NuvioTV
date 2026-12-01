@@ -1,5 +1,9 @@
 package com.nuvio.tv.ui.screens.stream
 
+import com.nuvio.tv.livetv.ondemand.OnDemandStreams
+import com.nuvio.tv.livetv.ondemand.CatalogDownloadPick
+import com.nuvio.tv.livetv.ondemand.canDownloadCatalogStream
+import com.nuvio.tv.livetv.ondemand.PlaylistDownloadPick
 import com.nuvio.tv.core.player.StreamListOrder
 import com.nuvio.tv.data.local.StreamListSort
 import com.nuvio.tv.core.util.TtffTrace
@@ -291,7 +295,10 @@ class StreamScreenViewModel @Inject constructor(
     private val contentLanguage: String? = savedStateHandle.getOptionalString("contentLanguage")
     private val playbackProfileId: Int = savedStateHandle.get<String>("profileId")?.toIntOrNull()
         ?: profileManager.activeProfileId.value
-    private val manualSelection: Boolean = savedStateHandle.get<String>("manualSelection")
+    private val currentProfileId = profileManager.activeProfileId
+    /** Live TV fork: the list picks a source to download, not to play. */
+    val downloadMode: Boolean = savedStateHandle.get<String>("downloadMode") == "true"
+    private val manualSelection: Boolean = downloadMode || savedStateHandle.get<String>("manualSelection")
         ?.toBooleanStrictOrNull()
         ?: false
     private val pickForMe: Boolean = !manualSelection &&
@@ -477,6 +484,33 @@ class StreamScreenViewModel @Inject constructor(
 
     private fun SavedStateHandle.getOptionalString(key: String): String? {
         return get<String>(key)?.takeIf { it.isNotBlank() }
+    }
+
+    /** A source the download list can offer: a file link, a debrid result, or your provider's On Demand copy. */
+    private fun canDownloadFromList(stream: Stream): Boolean =
+        canDownloadCatalogStream(stream) || OnDemandStreams.downloadPick(stream) != null
+
+    /** Your provider's copy of this title, handed to the On Demand downloader. */
+    internal fun onDemandDownloadPick(stream: Stream): PlaylistDownloadPick? =
+        if (downloadMode && playbackProfileId == currentProfileId.value) OnDemandStreams.downloadPick(stream) else null
+
+    internal fun catalogDownloadPick(stream: Stream): CatalogDownloadPick? {
+        if (!downloadMode || playbackProfileId != currentProfileId.value ||
+            videoId.isBlank() || !canDownloadCatalogStream(stream)
+        ) return null
+        return CatalogDownloadPick(
+            videoId = videoId,
+            title = contentName ?: title,
+            season = season,
+            episode = episode,
+            stream = stream,
+            episodeTitle = episodeName,
+            poster = _uiState.value.poster ?: poster,
+            still = if (episode == null) null
+                else playbackMetaVideos?.firstOrNull { it.id == videoId }?.thumbnail?.takeIf { it.isNotBlank() },
+            year = (_uiState.value.year ?: year)?.take(4)?.toIntOrNull(),
+            contentId = contentId ?: videoId.substringBefore(":")
+        )
     }
 
     fun onEvent(event: StreamScreenEvent) {

@@ -15,6 +15,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.verticalScroll
@@ -66,6 +67,13 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.C
 import androidx.media3.ui.AspectRatioFrameLayout
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.nuvio.tv.livetv.record.CommercialBreak
+import com.nuvio.tv.livetv.record.RecordingStatus
+import com.nuvio.tv.livetv.record.RecordingAutoSkip
+import com.nuvio.tv.livetv.record.RecordingCommercials
+import com.nuvio.tv.livetv.record.recordingCommercialBreaks
 import com.nuvio.tv.livetv.model.LiveChannel
 import com.nuvio.tv.livetv.model.PanelRowLists
 import com.nuvio.tv.livetv.model.matchFrameRate
@@ -73,10 +81,15 @@ import com.nuvio.tv.livetv.player.LiveTrackOption
 import com.nuvio.tv.livetv.player.LiveFrameRateStabilizer
 import com.nuvio.tv.livetv.player.liveFrameRateForSession
 import com.nuvio.tv.ui.theme.NuvioTheme
+import com.nuvio.tv.remote.RemoteAction
+import com.nuvio.tv.remote.RemoteScreen
+import com.nuvio.tv.remote.host.RemoteActionHost
+import com.nuvio.tv.remote.host.RemoteHostDefaults
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class PlayerDialog { NONE, OPTIONS, AUDIO, SUBTITLES, SCREEN_SIZE, STREAM_INFO, SLEEP, BACKUPS, BACKUP_FLYOUT }
+private enum class ChannelOverlay { NONE, RECENT_CHANNELS, BROWSER, SIMPLE_GUIDE }
 
 /** Right twice within this long, in full screen: the backup channels flyout. */
 /** Seconds before the next episode of a recording starts by itself. */
@@ -93,8 +106,12 @@ internal fun aspectModeOf(name: String): com.nuvio.tv.ui.screens.player.AspectMo
 fun LiveTvPlayerScreen(
     onBack: () -> Unit,
     onFindInNuvio: () -> Unit = {},
+    /** Find & stream: the show's movie or series page in Nuvio (one clear match). */
+    onOpenNuvioTitle: (NuvioTitle) -> Unit = { onFindInNuvio() },
     /** Overlay mode off: Left goes back to the guide with the group list open. */
     onBackToGroups: () -> Unit = onBack,
+    /** The Channel Row's TV Guide tile: always the guide, even when Back would go to Sports. */
+    onOpenGuide: () -> Unit = onBack,
     /**
      * Shown inside the guide (the guide draws the video, the same view as its preview, so the
      * picture never has to move to another view). This screen then only draws the controls.
@@ -115,6 +132,7 @@ fun LiveTvPlayerScreen(
     val sportsSettings by sports.settings.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val playback by viewModel.playbackState.collectAsStateWithLifecycle()
+    val audioSync by com.nuvio.tv.livetv.player.ChannelAudioSync.values.collectAsStateWithLifecycle()
     val user by viewModel.userState.collectAsStateWithLifecycle()
     val pictureShapes by viewModel.pictureShapes.collectAsStateWithLifecycle()
     val pictureShape = com.nuvio.tv.livetv.player.PictureShape.of(playback.channelKey?.let { pictureShapes[it] })
@@ -141,8 +159,14 @@ fun LiveTvPlayerScreen(
     val listFocus = remember { FocusRequester() }
     var bannerVisible by remember { mutableStateOf(true) }
     var bannerToken by remember { mutableIntStateOf(0) }
-    var listVisible by remember { mutableStateOf(false) }
+    var channelOverlay by remember { mutableStateOf(ChannelOverlay.NONE) }
+    val overlayOpen = channelOverlay != ChannelOverlay.NONE
+    val listVisible = channelOverlay == ChannelOverlay.BROWSER || channelOverlay == ChannelOverlay.SIMPLE_GUIDE
+    val simpleOverlay = channelOverlay == ChannelOverlay.RECENT_CHANNELS || channelOverlay == ChannelOverlay.SIMPLE_GUIDE
     var sportsGamesOpen by remember { mutableStateOf(false) }
+    // The game panel over the video (live table, events, stats) and the tab it opens on.
+    var gamePanelOpen by remember { mutableStateOf(false) }
+    var gamePanelTab by remember { mutableStateOf<String?>(null) }
     var selectedSportsSelection by remember {
         mutableStateOf(viewModel.playbackState.value.channelKey?.let { channelKey ->
             com.nuvio.tv.livetv.sports.SportsLaunch.watchingEventId?.let { eventId ->
@@ -233,7 +257,10 @@ fun LiveTvPlayerScreen(
         } + listOfNotNull(gamesTabTitle?.let { PanelRowTab(GAMES_ROW, it, PanelRowTab.Kind.GAMES) })
     }
     // A recording from Recordings plays here as its own show: no channel switching, no Quick Channels.
-    val playingRecording = viewModel.catchup.collectAsStateWithLifecycle().value?.recordingId != null
+    val catchupSession by viewModel.catchup.collectAsStateWithLifecycle()
+    val playingRecording = catchupSession?.recordingId != null
+    fun recentChannelsAvailable() = current != null && !playingRecording && playback.catchupTitle == null &&
+        !viewModel.playback.shiftIsBehind()
     val rowOn = !playingRecording && settings.panelRow != "OFF" && BarPart.RECENT !in BarPart.parse(settings.barHidden) && rowTabs.isNotEmpty()
     val rowId: String? = rowListId?.takeIf { id -> rowTabs.any { it.id == id } }
         ?: settings.panelRowLast.takeIf { last -> settings.panelRowOpens != "first" && rowTabs.any { it.id == last } }
@@ -343,14 +370,6 @@ fun LiveTvPlayerScreen(
             val matchingFps = liveFrameRateForSession(active, measured,
                 if (!hasMeasuredFrames && now - startedAt >= 6_000L) f?.frameRate ?: -1f else -1f)
             videoFps = frameRateStabilizer.update(matchingFps, now)
-            // Match Frame Rate switches the display itself: the player's own frame rate hint to
-            // the screen is turned off then, so the two don't pull against each other.
-            runCatching {
-                p?.setVideoChangeFrameRateStrategy(
-                    if (settings.matchFrameRate) androidx.media3.common.C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
-                    else androidx.media3.common.C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
-                )
-            }
             delay(3_000)
         }
     }
@@ -373,10 +392,40 @@ fun LiveTvPlayerScreen(
     }
 
     // Catch-up seeking: Left/Right move a target time; the seek happens once you stop pressing.
-    val catchupSession by viewModel.catchup.collectAsStateWithLifecycle()
     var scrubTargetMs by remember { mutableStateOf<Long?>(null) }
     var scrubToken by remember { mutableIntStateOf(0) }
-    var positionMs by remember { mutableStateOf(0L) }
+    val recordingId = catchupSession?.recordingId
+    val finishedRecording = if ((settings.showCommercialSkip || settings.autoSkipCommercials) && recordingId != null) {
+        recordings.firstOrNull { it.id == recordingId && it.status == RecordingStatus.DONE }
+    } else null
+    var positionMs by remember(catchupSession) { mutableStateOf(0L) }
+    var commercialBreaks by remember(recordingId, finishedRecording?.dir) { mutableStateOf(emptyList<CommercialBreak>()) }
+    LaunchedEffect(recordingId, finishedRecording?.dir, finishedRecording?.detectedCommercials) {
+        val recording = finishedRecording ?: return@LaunchedEffect
+        commercialBreaks = withContext(Dispatchers.IO) {
+            recordingCommercialBreaks(context, recording, viewModel.recorder.playlistFile(recording))
+        }
+    }
+    val activeBreak = RecordingCommercials.active(commercialBreaks, positionMs)
+    val commercial = activeBreak.takeIf { settings.showCommercialSkip }
+    val autoSkipper = remember(recordingId) { RecordingAutoSkip() }
+    LaunchedEffect(activeBreak, settings.autoSkipCommercials, playback.isPlaying, scrubTargetMs) {
+        if (activeBreak == null || !settings.autoSkipCommercials || !playback.isPlaying || scrubTargetMs != null ||
+            recordingId == null || !viewModel.playback.awaitRecordingPosition(recordingId)) return@LaunchedEffect
+        val current = viewModel.catchupPositionMs() ?: return@LaunchedEffect
+        val actual = RecordingCommercials.active(commercialBreaks, current)
+        if (actual != null && actual == activeBreak && autoSkipper.claim(actual)) viewModel.seekCatchupTo(actual.endMs)
+    }
+    fun skipCommercial() {
+        if (recordingId == null || viewModel.playback.savedRecordingId != recordingId) return
+        val position = viewModel.catchupPositionMs() ?: return
+        val shown = commercial ?: return
+        if (RecordingCommercials.active(commercialBreaks, position) != shown) return
+        scrubTargetMs = null
+        scrubToken++
+        autoSkipper.claim(shown)
+        viewModel.seekCatchupTo(shown.endMs)
+    }
     // How far you can seek without waiting (saved on the box, or loaded ahead): the bar's lighter part.
     var readyUntilMs by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(playback.catchupTitle, catchupSession) {
@@ -401,6 +450,18 @@ fun LiveTvPlayerScreen(
         upNextSec = UP_NEXT_SECONDS
         while (upNextSec > 0) { delay(1_000); upNextSec-- }
         if (!viewModel.playNextRecording()) onBack()
+    }
+    // The Skip commercials pop-up (like YouTube's Skip ad): bottom right for the whole break, already
+    // highlighted so OK skips. Not while auto-skip is about to jump the break by itself, and tucked
+    // away while the play bar is up (Back closes the bar and it's highlighted again). Shown in the
+    // guide's full screen too: that's where recordings play.
+    val skipPopup = commercial?.takeIf {
+        upNext == null && !(settings.autoSkipCommercials && !autoSkipper.claimed(it))
+    }
+    // When it pops up it takes the highlight: an open bar closes, unless you're seeking on it.
+    LaunchedEffect(skipPopup) {
+        if (skipPopup == null || controlFocus == PanelControl.TIMELINE || scrubTargetMs != null) return@LaunchedEffect
+        if (controlFocus != null || panelFull) { closeFull(); bannerVisible = false }
     }
     LaunchedEffect(scrubToken) {
         val target = scrubTargetMs ?: return@LaunchedEffect
@@ -440,7 +501,10 @@ fun LiveTvPlayerScreen(
         showBanner()
     }
     LaunchedEffect(toast) { toast?.let { t -> delay(if (t.length > 40) 4_000 else 2_000); toast = null } }
-    LaunchedEffect(Unit) { delay(100); if (!sportsGamesOpen) runCatching { rootFocus.requestFocus() } }
+    LaunchedEffect(Unit) {
+        delay(100)
+        if (!sportsGamesOpen && channelOverlay == ChannelOverlay.NONE) runCatching { rootFocus.requestFocus() }
+    }
     LaunchedEffect(numberBuffer) {
         if (numberBuffer.isEmpty()) return@LaunchedEffect
         delay(1_300)
@@ -448,13 +512,13 @@ fun LiveTvPlayerScreen(
         numberBuffer = ""
         n?.let { viewModel.channelByNumber(it) }?.let { viewModel.preview(it) } ?: run { if (n != null) toast = SportsText.get(R.string.livetv_m_no_channel_n, n) }
     }
-    LaunchedEffect(listVisible, sportsGamesOpen) {
-        if (!listVisible && !sportsGamesOpen) {
+    LaunchedEffect(channelOverlay, sportsGamesOpen) {
+        if (channelOverlay == ChannelOverlay.NONE && !sportsGamesOpen) {
             // Overlay mode took the focus with it when it closed: take it back, trying a few
             // times (once isn't always enough), or the remote does nothing until you press OK.
             for (wait in longArrayOf(60, 150, 300, 600, 1000)) {
                 delay(wait)
-                if (dialog != PlayerDialog.NONE || sportsGamesOpen) break
+                if (dialog != PlayerDialog.NONE || sportsGamesOpen || channelOverlay != ChannelOverlay.NONE) break
                 runCatching { rootFocus.requestFocus() }
             }
         }
@@ -462,6 +526,14 @@ fun LiveTvPlayerScreen(
 
     fun zap(direction: Int) {
         viewModel.zap(playback.channelKey, direction)?.let { viewModel.preview(it) }
+    }
+
+    fun openRecentChannels() {
+        closeFull()
+        bannerVisible = false
+        browseKey = null
+        numberBuffer = ""
+        channelOverlay = ChannelOverlay.RECENT_CHANNELS
     }
 
     // What's on now, and the poster Nuvio's catalogs would show for it (looked up ahead of time,
@@ -480,7 +552,7 @@ fun LiveTvPlayerScreen(
         closeFull()
         bannerVisible = false
         browseKey = null
-        listVisible = false
+        channelOverlay = ChannelOverlay.NONE
         dialog = PlayerDialog.NONE
         sportsGamesOpen = true
     }
@@ -492,7 +564,7 @@ fun LiveTvPlayerScreen(
         closeFull()
         bannerVisible = false
         browseKey = null
-        listVisible = false
+        channelOverlay = ChannelOverlay.NONE
         dialog = PlayerDialog.NONE
         current?.key?.let { com.nuvio.tv.livetv.multiview.MultiviewQueue.add(it) }
         onOpenMultiview()
@@ -500,6 +572,7 @@ fun LiveTvPlayerScreen(
     fun playSportsGame(eventId: String, channelKey: String? = null): Boolean {
         val match = sports.resolve(eventId, channelKey) ?: return false
         com.nuvio.tv.livetv.sports.SportsLaunch.openedFromSports(eventId)
+        com.nuvio.tv.livetv.sports.SportsLaunch.pickGame(eventId, match.channel.key)
         viewModel.preview(match.channel)
         selectedSportsSelection = com.nuvio.tv.livetv.sports.SportsWatchLaunch.SingleSelection(
             match.channel.key, eventId)
@@ -518,10 +591,74 @@ fun LiveTvPlayerScreen(
         }
     }
     LaunchedEffect(sportsEligible) { if (!sportsEligible) sportsGamesOpen = false }
+    // The play bar's Game button: the game panel over the video, while a live game is on (not
+    // with Hide Scores, which would give the game away).
+    val gameButton = liveGameHere != null && !sportsSettings.hideScores
+    LaunchedEffect(gameButton) { if (!gameButton) gamePanelOpen = false }
+    fun openGamePanel(tab: String?) {
+        closeFull()
+        bannerVisible = false
+        browseKey = null
+        channelOverlay = ChannelOverlay.NONE
+        dialog = PlayerDialog.NONE
+        gamePanelTab = tab
+        gamePanelOpen = true
+    }
+    LaunchedEffect(gamePanelOpen) {
+        if (gamePanelOpen) return@LaunchedEffect
+        for (wait in longArrayOf(60, 200)) {
+            delay(wait)
+            if (dialog != PlayerDialog.NONE || sportsGamesOpen || channelOverlay != ChannelOverlay.NONE) break
+            runCatching { rootFocus.requestFocus() }
+        }
+    }
+
+    // ---- goal pop-up: the game being watched scores (its score went up since we last saw it).
+    var goalNote by remember { mutableStateOf<GoalNote?>(null) }
+    var lastScores by remember { mutableStateOf<Pair<String, Map<String, Double>>?>(null) }
+    LaunchedEffect(liveGameHere?.id, liveGameHere?.away?.score, liveGameHere?.home?.score) {
+        val g = liveGameHere
+        if (g == null) { goalNote = null; return@LaunchedEffect }
+        val scores = g.sides.mapNotNull { s -> s.score?.toDoubleOrNull()?.let { s.team.id to it } }.toMap()
+        val before = lastScores
+        lastScores = g.id to scores
+        // The first look at a game (just tuned in) is no goal.
+        if (before == null || before.first != g.id || scores.size != 2) return@LaunchedEffect
+        val scorer = g.sides.firstOrNull { (scores[it.team.id] ?: 0.0) > (before.second[it.team.id] ?: Double.MAX_VALUE) } ?: return@LaunchedEffect
+        if (!sportsSettings.goalPopups || sportsSettings.hideScores || g.state != com.nuvio.tv.livetv.sports.GameState.LIVE) return@LaunchedEffect
+        if (dialog != PlayerDialog.NONE || overlayOpen || sportsGamesOpen || gamePanelOpen || upNext != null) return@LaunchedEffect
+        val league = com.nuvio.tv.livetv.sports.SportsCatalog.league(g.leagueId)
+        val table = runCatching {
+            sports.table(g.leagueId)?.takeIf { com.nuvio.tv.livetv.sports.SportsLiveTable.supports(league?.sport, it.kind) }
+                ?.let { com.nuvio.tv.livetv.sports.SportsLiveTable.build(it, sports.events.value, g) }
+        }.getOrNull()
+        goalNote = GoalNote(g, scorer.team, table)
+        delay(8_000)
+        goalNote = null
+    }
+    // A Scoring Alert for the same goal would be a second card in the same corner: this one is enough.
+    val scoringAlert by com.nuvio.tv.livetv.sports.SportsLive.alerts.collectAsStateWithLifecycle()
+    LaunchedEffect(goalNote, scoringAlert) {
+        val a = scoringAlert ?: return@LaunchedEffect
+        if (goalNote != null && a.event.id == goalNote?.event?.id && !a.final) com.nuvio.tv.livetv.sports.SportsLive.done(a)
+    }
+
     val pinList = com.nuvio.tv.livetv.sports.SportsLive.pins.collectAsState().value
+    // "Keep list open when changing channel": a backups list stays on the channel it was opened
+    // for while you switch between its copies, so the list doesn't reshuffle under the cursor.
+    var backupListBase by remember { mutableStateOf<LiveChannel?>(null) }
+    LaunchedEffect(dialog) { if (dialog != PlayerDialog.BACKUPS && dialog != PlayerDialog.BACKUP_FLYOUT) backupListBase = null }
+    val backupBase = backupListBase ?: current
+    /** OK on another channel in a backups list: switch and keep the list open (the setting is on). */
+    fun keepBackupsOpen(ch: LiveChannel): Boolean {
+        if (!settings.overlayKeepOpen || ch.key == playback.channelKey) return false
+        if (backupListBase == null) backupListBase = current
+        viewModel.preview(ch)
+        return true
+    }
     // Other copies of this channel for the bar's backup button (live only; hidden channels included).
-    val backups = remember(current?.key, panelFull, playback.catchupTitle, backupsTick) {
-        current?.takeIf { playback.catchupTitle == null }?.let { viewModel.backupsFor(it) }.orEmpty()
+    val backups = remember(backupBase?.key, panelFull, playback.catchupTitle, backupsTick) {
+        backupBase?.takeIf { playback.catchupTitle == null }?.let { viewModel.backupsFor(it) }.orEmpty()
     }
     // A live game on this channel: the other channels showing it, under this channel's own
     // copies in both backup lists (worked out again each time a list opens).
@@ -535,11 +672,16 @@ fun LiveTvPlayerScreen(
         if (ch.sourceId == com.nuvio.tv.livetv.sports.SportsAddonSource.SOURCE_ID) sports.mayPlay(ch) else viewModel.canOfferAsBackup(ch)
     // Add-on streams arrive a moment after the game is found: the lists follow them.
     val sportsMatches = sportsRepo?.matches?.collectAsStateWithLifecycle()?.value
-    val gameBackups = remember(current?.key, panelFull, playback.catchupTitle, backupsTick, dialog, backups, sportsMatches) {
-        val ch = current?.takeIf { playback.catchupTitle == null }
+    val gameBackups = remember(backupBase?.key, backupListBase != null, panelFull, playback.catchupTitle, backupsTick, dialog, backups, sportsMatches) {
+        val ch = backupBase?.takeIf { playback.catchupTitle == null }
         if (ch == null || sportsRepo == null) null
         else runCatching { sportsRepo.gameChannelsFor(ch.key, exclude = backups.mapTo(HashSet()) { it.key }) }.getOrNull()
-            ?.let { g -> g.copy(channels = g.channels.filter(::offerAsBackup)) }?.takeIf { it.channels.isNotEmpty() }
+            ?.let { g ->
+                // Switched away with the list kept open: the channel it was opened on stays at the
+                // top of the game's channels (when it isn't already a copy above), to switch back to.
+                val back = if (backupListBase != null && backups.none { it.key == ch.key }) listOf(ch) else emptyList()
+                g.copy(channels = back + g.channels.filter(::offerAsBackup))
+            }?.takeIf { it.channels.isNotEmpty() }
     }
     // Watching a live game: its streams from your sports add-ons are looked for (again every few
     // minutes while it's on), for the backup lists, the Games list and Multiview.
@@ -552,8 +694,16 @@ fun LiveTvPlayerScreen(
         }
     }
     val anyBackups = backups.isNotEmpty() || gameBackups != null
-    val poster by androidx.compose.runtime.produceState<String?>(initialValue = null, watchingTitle, current?.key) {
+    // Playlist names in the app's order: the Backups lists' headings and their order.
+    val playlistNamesForBackups by viewModel.playlistNames.collectAsStateWithLifecycle()
+    val poster by androidx.compose.runtime.produceState<String?>(initialValue = null, watchingTitle, current?.key, catchupSession?.recordingId) {
         value = null
+        // A recording: the poster Recordings showed (or found the same way), never a 24/7 or
+        // no-guide channel's.
+        catchupSession?.takeIf { it.recordingId != null }?.let { s ->
+            value = runCatching { viewModel.recordingPosterFor(s) }.getOrNull()
+            return@produceState
+        }
         // In archive playback the guide entry isn't the live one, so no movie/series hint.
         val hintProgram = if (playback.catchupTitle == null) nowProgram else null
         value = watchingTitle?.let { viewModel.posterFor(it, hintProgram, current) }
@@ -562,7 +712,94 @@ fun LiveTvPlayerScreen(
             ?: hintProgram?.takeIf { !LiveTvRepository.isPlaceholderTitle(it.title) }?.icon
     }
 
-    BackHandler(enabled = listVisible) { listVisible = false }
+    RemoteActionHost(
+        screen = if (playingRecording) RemoteScreen.MOVIE else RemoteScreen.LIVE_TV,
+        enabled = current != null && playback.error == null && upNext == null &&
+            !sportsGamesOpen && !gamePanelOpen && !overlayOpen && dialog == PlayerDialog.NONE &&
+            !panelFull && controlFocus == null,
+        canHandleAction = {
+            RemoteHostDefaults.canHandleLiveAction(it, browsing = browseKey != null, recentChannelsAvailable = recentChannelsAvailable())
+        },
+        canRemapButton = { RemoteHostDefaults.canRemapLiveButton(it, browsing = browseKey != null) },
+        onNativeCancel = {
+            okHoldJob?.cancel()
+            okHoldJob = null
+            longPressFired = false
+            rightDownAt = 0L
+            rightHoldDone = false
+        },
+        defaults = {
+            if (playingRecording) RemoteHostDefaults.recording()
+            else {
+                val shifting = shiftStartedAt != null || ownTimeline
+                val behind = shifting && viewModel.playback.shiftCanSeek() && viewModel.playback.shiftIsBehind()
+                RemoteHostDefaults.live(settings, replaying = playback.catchupTitle != null,
+                    leftSeeks = shifting && viewModel.playback.shiftCanSeek() && (bannerVisible || behind),
+                    rightSeeks = behind, recentChannelsAvailable = recentChannelsAvailable())
+            }
+        }
+    ) { action ->
+        fun unavailable() {
+            toast = context.getString(com.nuvio.tv.R.string.remote_action_unavailable)
+        }
+        fun changeChannel(next: Boolean, browse: Boolean) {
+            if (playingRecording) { unavailable(); return }
+            // Semantic next/previous is independent of the physical Up/Down reversal preference.
+            val direction = (if (next) 1 else -1) * if (viewModel.settings.value.reverseZap) -1 else 1
+            val channel = viewModel.zap(if (browse) browseKey ?: playback.channelKey else playback.channelKey, direction)
+            if (channel == null) unavailable()
+            else {
+                if (browse) browseKey = channel.key else viewModel.preview(channel)
+                showBanner()
+            }
+        }
+        when (action) {
+            RemoteAction.OPEN_GUIDE -> { closeFull(); bannerVisible = false; onOpenGuide(); true }
+            RemoteAction.CHANNEL_BROWSER -> { closeFull(); channelOverlay = ChannelOverlay.BROWSER; true }
+            RemoteAction.OPEN_RECENT_CHANNELS -> {
+                if (recentChannelsAvailable()) openRecentChannels() else unavailable()
+                true
+            }
+            RemoteAction.SHOW_INFO -> { showBanner(); true }
+            RemoteAction.SHOW_CONTROLS -> { panelFull = true; controlFocus = PanelControl.PLAY; showBanner(); true }
+            RemoteAction.NEXT_CHANNEL -> { changeChannel(next = true, browse = false); true }
+            RemoteAction.PREVIOUS_CHANNEL -> { changeChannel(next = false, browse = false); true }
+            RemoteAction.BROWSE_NEXT_CHANNEL -> { changeChannel(next = true, browse = true); true }
+            RemoteAction.BROWSE_PREVIOUS_CHANNEL -> { changeChannel(next = false, browse = true); true }
+            RemoteAction.LAST_CHANNEL -> {
+                val previous = viewModel.previousChannel()?.takeIf { it.key != playback.channelKey }
+                if (previous == null) toast = context.getString(com.nuvio.tv.R.string.remote_no_previous_channel)
+                else { viewModel.preview(previous); showBanner() }
+                true
+            }
+            RemoteAction.PLAY_PAUSE -> { viewModel.playback.togglePause(); true }
+            RemoteAction.PLAY -> { viewModel.playback.setPaused(false); true }
+            RemoteAction.PAUSE -> { viewModel.playback.setPaused(true); true }
+            RemoteAction.NEXT_CHAPTER, RemoteAction.PREVIOUS_CHAPTER -> { unavailable(); true }
+            RemoteAction.OPTIONS -> { openGear(); true }
+            RemoteAction.AUDIO -> { openGear("audio"); true }
+            RemoteAction.SUBTITLES -> { openGear("subs"); true }
+            RemoteAction.MULTIVIEW -> { if (multiviewEligible) openMultiview() else unavailable(); true }
+            RemoteAction.GAME_PANEL -> { if (gameButton) openGamePanel(null) else unavailable(); true }
+            RemoteAction.SEEK_BACK, RemoteAction.SEEK_FORWARD -> {
+                val forward = action == RemoteAction.SEEK_FORWARD
+                when {
+                    catchupSession != null -> scrub(forward = forward, repeat = 0)
+                    viewModel.playback.shiftCanSeek() -> {
+                        viewModel.playback.shiftSeekBy(if (forward) 10_000L else -10_000L)
+                        showBanner()
+                    }
+                    else -> unavailable()
+                }
+                true
+            }
+            RemoteAction.RETURN -> { closeFull(); bannerVisible = false; onBack(); true }
+            RemoteAction.NONE -> true
+            else -> false
+        }
+    }
+
+    BackHandler(enabled = listVisible) { channelOverlay = ChannelOverlay.NONE }
 
     CompositionLocalProvider(LocalLiveSolidHighlight provides settings.solidHighlight) {
     Box(
@@ -571,7 +808,7 @@ fun LiveTvPlayerScreen(
             .background(if (embedded) Color.Transparent else Color.Black)
             .focusRequester(rootFocus)
             .onPreviewKeyEvent { e ->
-                if (sportsGamesOpen || listVisible || dialog != PlayerDialog.NONE) return@onPreviewKeyEvent false
+                if (sportsGamesOpen || gamePanelOpen || overlayOpen || dialog != PlayerDialog.NONE) return@onPreviewKeyEvent false
                 val isOk = e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter
                 // ---- "Up next" at the end of a recording: OK plays it now, Back goes back.
                 if (upNext != null) {
@@ -580,6 +817,24 @@ fun LiveTvPlayerScreen(
                         else if (e.key == Key.Back) onBack()
                     }
                     return@onPreviewKeyEvent true
+                }
+                // ---- the Skip commercials pop-up, highlighted whenever the bar is down: OK skips the break.
+                if (skipPopup != null && controlFocus == null && browseKey == null && !bannerVisible && isOk) {
+                    if (e.type == KeyEventType.KeyUp && !e.nativeKeyEvent.isCanceled) skipCommercial()
+                    return@onPreviewKeyEvent true
+                }
+                // ---- the goal pop-up: OK opens the game panel on the live table (or the events);
+                // any other button puts it away and does what it always does.
+                val note = goalNote
+                if (note != null && !panelFull && controlFocus == null && browseKey == null) {
+                    if (isOk) {
+                        if (e.type == KeyEventType.KeyUp) {
+                            goalNote = null
+                            if (gameButton) openGamePanel(if (note.table != null) com.nuvio.tv.livetv.sports.GamePanelTab.TABLE else com.nuvio.tv.livetv.sports.GamePanelTab.EVENTS)
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                    if (e.type == KeyEventType.KeyDown) goalNote = null
                 }
                 // ---- channel surfing: OK watches the channel on the bar, Back stays put
                 if (swallowOkUp && isOk) {
@@ -648,7 +903,7 @@ fun LiveTvPlayerScreen(
                         if (isOk && guideOnOkUp) {
                             guideOnOkUp = false
                             closeFull()
-                            onBack()
+                            onOpenGuide()
                             return@onPreviewKeyEvent true
                         }
                         return@onPreviewKeyEvent isOk || e.key == Key.Back
@@ -688,8 +943,9 @@ fun LiveTvPlayerScreen(
                             // Games: the one you're watching opens its game page; another, its channels.
                             rowIsGames -> rowGames.getOrNull(rf - 1)?.let { g ->
                                 if (g.watching) {
-                                    closeFull(); bannerVisible = false
-                                    onOpenSportsGame(g.event.id)
+                                    // The game panel over the video (its full page is a button in it).
+                                    if (gameButton) openGamePanel(null)
+                                    else { closeFull(); bannerVisible = false; onOpenSportsGame(g.event.id) }
                                 } else {
                                     val pick = gamesNow.firstOrNull { it.event.id == g.event.id }
                                     if (pick == null) toast = SportsText.get(R.string.livetv_m_none_show_game, g.event.title)
@@ -729,7 +985,7 @@ fun LiveTvPlayerScreen(
                         else if (shiftStartedAt != null || (ownTimeline && viewModel.playback.shiftIsBehind())) PanelMode.SHIFT
                         else PanelMode.LIVE
                     val paused = playback.userPaused
-                    val list = panelControls(mode, paused, canSkip = archive || viewModel.playback.shiftCanSeek(), bell = bellInBar, pin = pinGame != null, backups = anyBackups, sports = multiviewEligible)
+                    val list = panelControls(mode, paused, canSkip = archive || viewModel.playback.shiftCanSeek(), bell = bellInBar, pin = pinGame != null, backups = anyBackups, sports = multiviewEligible, game = gameButton)
                     if (e.type == KeyEventType.KeyUp) return@onPreviewKeyEvent isOk || e.key == Key.Back
                     showBanner()
                     val buttons = list.filter { it != PanelControl.TIMELINE }
@@ -801,6 +1057,7 @@ fun LiveTvPlayerScreen(
                                 PanelControl.SIZE -> openGear("size")
                                 PanelControl.SLEEP -> openGear("sleep")
                                 PanelControl.BELL -> liveBell?.toggle?.invoke()
+                                PanelControl.GAME -> openGamePanel(null)
                                 PanelControl.PIN -> pinGame?.let { g ->
                                     val pinned = com.nuvio.tv.livetv.sports.SportsLive.togglePin(g.id)
                                     com.nuvio.tv.livetv.record.LiveTvNotice.show(if (pinned) SportsText.get(R.string.livetv_m_pin_on) else SportsText.get(R.string.livetv_m_pin_off))
@@ -836,12 +1093,14 @@ fun LiveTvPlayerScreen(
                     if (e.type == KeyEventType.KeyUp) {
                         okHoldJob?.cancel()
                         val heldMs = e.nativeKeyEvent.eventTime - e.nativeKeyEvent.downTime
-                        if (longPressFired) {
+                        if (longPressFired || e.nativeKeyEvent.isCanceled) {
                             longPressFired = false
                         } else if (heldMs >= LONG_PRESS_MS) {
                             openGear()
                         } else when {
-                            playback.error != null && playback.reconnectAttempt > 8 -> viewModel.playback.retry()
+                            playback.error != null && (playback.reconnectAttempt > 8 || playingRecording) -> viewModel.playback.retry()
+                            RemoteHostDefaults.liveOkAction(settings, recentChannelsAvailable()) == RemoteAction.OPEN_RECENT_CHANNELS ->
+                                openRecentChannels()
                             // OK: the full panel (timeline, buttons, options), on Play/Pause.
                             current != null -> { panelFull = true; controlFocus = PanelControl.PLAY; showBanner() }
                             else -> showBanner()
@@ -876,7 +1135,7 @@ fun LiveTvPlayerScreen(
                             shifting && viewModel.playback.shiftCanSeek() && (bannerVisible || viewModel.playback.shiftIsBehind()) -> {
                                 viewModel.playback.shiftSeekBy(-10_000L * (1 + minOf(e.nativeKeyEvent.repeatCount, 11))); showBanner()
                             }
-                            settings.overlayMode -> listVisible = true
+                            settings.overlayMode -> channelOverlay = ChannelOverlay.BROWSER
                             else -> { viewModel.requestGroupsOnReturn(); onBackToGroups() }
                         }
                         true
@@ -954,6 +1213,7 @@ fun LiveTvPlayerScreen(
     ) {
         if (!embedded) LivePlayerSurface(
             player = viewModel.playback.player,
+            subtitleAppearance = settings.subtitleAppearance,
             modifier = Modifier.fillMaxSize(),
             useSurfaceView = true,
             onAttached = { viewModel.playback.onSurfaceAttached() },
@@ -974,8 +1234,9 @@ fun LiveTvPlayerScreen(
         // A problem: what's happening, and why underneath (wrapped, so it isn't cut off).
         playback.error?.let { reason ->
             PlayerStatusMessage(
-                title = if (playback.reconnectAttempt > 8) SportsText.get(R.string.livetv_m_stream_unavailable)
-                    else SportsText.get(R.string.livetv_m_reconnecting_n, playback.reconnectAttempt),
+                title = if (playingRecording) "Couldn't play this recording · press OK to try again"
+                    else if (playback.reconnectAttempt > 8) SportsText.get(R.string.livetv_m_stream_unavailable)
+                    else "Reconnecting… (attempt ${playback.reconnectAttempt})",
                 detail = reason,
                 modifier = Modifier.align(Alignment.Center)
             )
@@ -1005,14 +1266,14 @@ fun LiveTvPlayerScreen(
         // The always-on corner clock, out of the way while the panel, channel list or a menu is
         // up (the panel shows the time itself).
         // Pinned scoreboards share the corner rules: out of the way while those are up.
-        val pinsCovered = panelFull || listVisible || sportsGamesOpen || dialog != PlayerDialog.NONE
+        val pinsCovered = panelFull || overlayOpen || sportsGamesOpen || dialog != PlayerDialog.NONE
         DisposableEffect(pinsCovered) {
             com.nuvio.tv.livetv.sports.SportsLive.pinsHidden.value = pinsCovered
             onDispose { com.nuvio.tv.livetv.sports.SportsLive.pinsHidden.value = false }
         }
         OnScreenClock(
             settings = settings,
-            visible = current != null && !(bannerVisible || panelFull || pausedNow) && !listVisible && !sportsGamesOpen &&
+            visible = current != null && !(bannerVisible || panelFull || pausedNow) && !overlayOpen && !sportsGamesOpen &&
                 dialog == PlayerDialog.NONE
         )
         // ---- channel surfing: the bar for the channel being looked at
@@ -1110,7 +1371,7 @@ fun LiveTvPlayerScreen(
         }
         // Sports: the game card in the top right corner while the full panel is up (OK).
         AnimatedVisibility(
-            visible = panelFull && current != null && playback.catchupTitle == null && !listVisible,
+            visible = panelFull && current != null && playback.catchupTitle == null && !overlayOpen,
             enter = slideInHorizontally { it } + fadeIn(),
             exit = slideOutHorizontally { it } + fadeOut(),
             modifier = Modifier.align(Alignment.TopEnd)
@@ -1122,7 +1383,7 @@ fun LiveTvPlayerScreen(
             )
         }
         AnimatedVisibility(
-            visible = (bannerVisible || panelFull || pausedNow) && current != null && (browseKey == null || panelFull),
+            visible = !simpleOverlay && (bannerVisible || panelFull || pausedNow) && current != null && (browseKey == null || panelFull),
             enter = slideInVertically { it } + fadeIn(),
             exit = slideOutVertically { it } + fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -1176,7 +1437,10 @@ fun LiveTvPlayerScreen(
                             rightLabel = formatClock(session.program.stopMs, use24h),
                             status = formatDuration(pos) + " / " + formatDuration(len) +
                                 (if (behind < 12 * 3_600_000L) "  ·  " + formatDuration(behind) + SportsText.get(R.string.livetv_behind_live) else ""),
-                            statusLive = stillOn
+                            statusLive = stillOn,
+                            breaks = if (session.recordingId != null && session.recordingId == recordingId)
+                                commercialBreaks.map { (session.program.startMs + it.startMs) to (session.program.startMs + it.endMs) }
+                            else emptyList()
                         )
                     }
                     PanelMode.SHIFT -> if (ownTimeline) viewModel.playback.ownTimelineNow()?.let { o ->
@@ -1271,7 +1535,7 @@ fun LiveTvPlayerScreen(
                     showPosters = settings.showPosters,
                     timeline = timeline,
                     paused = paused,
-                    controls = panelControls(mode, paused, canSkip = archive || viewModel.playback.shiftCanSeek(), bell = bellInBar, pin = pinGame != null, backups = anyBackups, sports = multiviewEligible),
+                    controls = panelControls(mode, paused, canSkip = archive || viewModel.playback.shiftCanSeek(), bell = bellInBar, pin = pinGame != null, backups = anyBackups, sports = multiviewEligible, game = gameButton),
                     focused = controlFocus,
                     captionsOn = captionsOn,
                     audioLabel = remember(playback.channelKey, bannerVisible) { viewModel.playback.audioLabel() },
@@ -1331,6 +1595,7 @@ fun LiveTvPlayerScreen(
                 onLongPress = { ch -> if (ch.sourceId != com.nuvio.tv.livetv.sports.SportsAddonSource.SOURCE_ID) backupMenuFor = ch },
                 menuOpen = backupMenuFor != null,
                 onPick = { ch ->
+                    if (keepBackupsOpen(ch)) return@LiveTvBackupFlyout
                     dialog = PlayerDialog.NONE
                     if (ch.key != playback.channelKey) {
                         viewModel.preview(ch)
@@ -1342,15 +1607,43 @@ fun LiveTvPlayerScreen(
             )
         }
 
-        // Overlay mode (TiviMate style): channels, groups and each channel's schedule over the video.
+        if (channelOverlay == ChannelOverlay.RECENT_CHANNELS) {
+            val channels = remember(user, settings, displayList, playback.channelKey) {
+                viewModel.recentForPanel(playback.channelKey)
+            }
+            val programmeTitles = remember(channels, programs, now) {
+                buildMap {
+                    channels.forEach { channel ->
+                        programs[channel.key]?.firstOrNull { now >= it.startMs && now < it.stopMs }
+                            ?.title?.takeUnless { LiveTvRepository.isPlaceholderTitle(it) }
+                            ?.let { put(channel.key, titleMarks(it).title) }
+                    }
+                }
+            }
+            SimpleLiveTvPanel(
+                channels = channels,
+                currentProgrammeTitles = programmeTitles,
+                onOpenGuide = { channelOverlay = ChannelOverlay.SIMPLE_GUIDE },
+                onChannel = { channel ->
+                    channelOverlay = ChannelOverlay.NONE
+                    viewModel.preview(channel)
+                },
+                onClose = { channelOverlay = ChannelOverlay.NONE }
+            )
+        }
+
+        // Channels, groups and each channel's schedule over the existing video surface.
         if (listVisible) {
             LiveTvOverlayMode(
                 viewModel = viewModel,
-                onClose = { listVisible = false },
-                onFindInNuvio = { title ->
-                    listVisible = false
-                    LiveTvSearchBridge.request(title)
-                    onFindInNuvio()
+                simpleControls = channelOverlay == ChannelOverlay.SIMPLE_GUIDE,
+                onClose = { channelOverlay = ChannelOverlay.NONE },
+                onFindInNuvio = { p, c ->
+                    channelOverlay = ChannelOverlay.NONE
+                    viewModel.findInNuvio(p, c, onTitle = onOpenNuvioTitle) { title ->
+                        LiveTvSearchBridge.request(title)
+                        onFindInNuvio()
+                    }
                 }
             )
         }
@@ -1366,6 +1659,14 @@ fun LiveTvPlayerScreen(
                     .padding(horizontal = 22.dp, vertical = 10.dp),
                 size = 40.sp,
                 weight = FontWeight.Bold
+            )
+        }
+        skipPopup?.let {
+            SkipCommercialsPopup(
+                visible = !bannerVisible,
+                highlighted = controlFocus == null && browseKey == null,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 48.dp, bottom = 56.dp),
+                onClick = ::skipCommercial
             )
         }
         upNext?.let { n ->
@@ -1403,6 +1704,8 @@ fun LiveTvPlayerScreen(
                 game = pick,
                 now = now,
                 use24h = settings.use24HourClock,
+                settings = settings,
+                playlistNames = playlistNamesForBackups,
                 onNow = { key -> viewModel.currentProgram(key) },
                 onWatch = { m ->
                     gamePick = null
@@ -1460,6 +1763,26 @@ fun LiveTvPlayerScreen(
                 panelBackground = settings.panelBackground,
             )
         }
+        // The game panel over the video (play bar's Game button, the goal pop-up, the Games list).
+        val panelGame = liveGameHere
+        if (gamePanelOpen && panelGame != null) {
+            DisposableEffect(sports) {
+                val lease = sports.acquireViewing()
+                onDispose { lease.close() }
+            }
+            com.nuvio.tv.livetv.sports.LiveGamePanel(
+                game = panelGame,
+                vm = sports,
+                startTab = gamePanelTab,
+                background = glassColor(settings.panelBackground),
+                onOpenGamePage = { gamePanelOpen = false; onOpenSportsGame(panelGame.id) },
+                onClose = { gamePanelOpen = false },
+                modifier = Modifier.align(Alignment.CenterEnd)
+            )
+        }
+        goalNote?.let { n ->
+            com.nuvio.tv.livetv.sports.GoalPopup(n.event, n.team, n.table, modifier = Modifier.align(Alignment.TopEnd))
+        }
         if (playback.channelKey != null && recordings.any { it.channelKey == playback.channelKey && it.isRecording }) {
             LiveText(
                 "● REC",
@@ -1497,6 +1820,8 @@ fun LiveTvPlayerScreen(
                 moreSubtitleOptions = viewModel.playback.moreCaptionTracks(),
                 subtitleNote = viewModel.playback.captionsNote(),
                 onPickAudio = { o -> viewModel.playback.pickAudio(o); dialog = PlayerDialog.NONE },
+                audioSyncMs = audioSync[ch.key] ?: 0,
+                onAudioSync = { ms -> com.nuvio.tv.livetv.player.ChannelAudioSync.set(ch.key, ms) },
                 onPickSubtitle = { o ->
                     viewModel.playback.pickSubtitle(o)
                     captionsOn = viewModel.playback.captionsOn()
@@ -1532,6 +1857,8 @@ fun LiveTvPlayerScreen(
                 quickSettings = settings,
                 quickGroups = { viewModel.rowGroupOptions() },
                 onQuickUpdate = { t -> viewModel.updateSettings(t) },
+                backupPlaylists = playlistNamesForBackups,
+                backupAddons = { sports.liveStreamAddonNames() },
                 onBackground = {
                     viewModel.updateSettings {
                         it.copy(panelBackground = when (it.panelBackground) { "standard" -> "darker"; "darker" -> "solid"; else -> "standard" })
@@ -1545,10 +1872,10 @@ fun LiveTvPlayerScreen(
                 onReset = { viewModel.updateSettings { it.copy(barHidden = "") } },
                 onRecord = if (archive) null else {
                     {
-                        toast = viewModel.toggleRecording(ch)
+                        viewModel.toggleRecording(ch) { toast = it }
                     }
                 },
-                onStartRecording = { stopAt -> toast = viewModel.startRecording(ch, stopAt) },
+                onStartRecording = { stopAt -> viewModel.startRecording(ch, stopAt) { toast = it } },
                 showEndStopMs = if (archive) null else viewModel.showEndStopMs(ch),
                 onFavorite = { viewModel.toggleFavorite(ch) },
                 onTimeAction = {
@@ -1566,12 +1893,13 @@ fun LiveTvPlayerScreen(
                 },
                 bell = liveBell?.let { b -> Triple(if (b.isMovie) SportsText.get(R.string.livetv_calendar) else SportsText.get(R.string.livetv_bell), if (b.isMovie) (if (b.on) SportsText.get(R.string.livetv_on_it) else SportsText.get(R.string.livetv_add)) else b.value, b.toggle) },
                 onSearch = viewModel.currentProgram(ch.key)
-                    ?.let { com.nuvio.tv.livetv.data.LiveTvPosterResolver.searchTitleFor(it, ch) }
-                    ?.let { title ->
+                    ?.let { p ->
                         {
                             dialog = PlayerDialog.NONE
-                            LiveTvSearchBridge.request(title)
-                            onFindInNuvio()
+                            viewModel.findInNuvio(p, ch, onTitle = onOpenNuvioTitle) { title ->
+                                LiveTvSearchBridge.request(title)
+                                onFindInNuvio()
+                            }
                         }
                     },
                 onReload = { dialog = PlayerDialog.NONE; viewModel.playback.retry() },
@@ -1627,6 +1955,7 @@ fun LiveTvPlayerScreen(
         )
         // Hidden while a copy's long-press menu is up; it comes back on that copy afterwards.
         PlayerDialog.BACKUPS -> if (!anyBackups) dialog = PlayerDialog.NONE else if (backupMenuFor == null) BackupChannelsDialog(
+            viewModel = viewModel,
             anchor = backupsAnchor,
             channels = backups,
             gameTitle = gameBackups?.title.orEmpty(),
@@ -1635,8 +1964,11 @@ fun LiveTvPlayerScreen(
             playingKey = playback.channelKey,
             startKey = backupMenuLastKey,
             onLongPress = { ch -> if (ch.sourceId != com.nuvio.tv.livetv.sports.SportsAddonSource.SOURCE_ID) { backupMenuFor = ch; backupMenuLastKey = ch.key } },
+            settings = settings,
+            playlistNames = playlistNamesForBackups,
             nowTitle = { key -> viewModel.currentProgram(key)?.title },
             onPick = { ch ->
+                if (keepBackupsOpen(ch)) return@BackupChannelsDialog
                 dialog = PlayerDialog.NONE
                 backupMenuLastKey = null
                 if (ch.key != playback.channelKey) {
@@ -1770,6 +2102,7 @@ private fun TrackDialog(
  */
 @Composable
 private fun BackupChannelsDialog(
+    viewModel: LiveTvViewModel,
     channels: List<LiveChannel>,
     playingKey: String?,
     gameTitle: String = "",
@@ -1782,33 +2115,44 @@ private fun BackupChannelsDialog(
     anchor: androidx.compose.ui.geometry.Rect? = null,
     onLongPress: (LiveChannel) -> Unit = {},
     startKey: String? = null,
-    showGroup: Boolean = true
+    showGroup: Boolean = true,
+    settings: com.nuvio.tv.livetv.model.LiveTvSettings,
+    playlistNames: Map<String, String>
 ) {
     val first = remember { FocusRequester() }
     val colors = NuvioTheme.colors
-    // Watching a game: the other channels showing it first, then this channel's own copies, each
-    // under a heading. Otherwise just the copies.
+    // A game's other channels and this channel's copies together, under the headings chosen in
+    // Channel Order (playlist / add-on, quality or none).
+    val checks = if (settings.groupDuplicateChannels) stationChecks(viewModel, playingKey, channels, showResults = true) else emptyMap()
     val copies = channels
-    val all = gameChannels + copies
-    val headed = gameChannels.isNotEmpty()
+    val sections = rememberBackupSections(copies, gameChannels, settings, playlistNames)
+    val all = remember(sections) { sections.flatMap { it.channels } }
+    val headed = sections.any { it.title.isNotBlank() }
+    val gameKeys = remember(gameChannels) { gameChannels.mapTo(HashSet()) { it.key } }
+    val sameKeys = remember(copies, gameChannels, playingKey) { sameChannelKeys(copies, gameChannels, playingKey) }
+    val firstOfSection = remember(sections) {
+        var i = 0
+        sections.associate { sec -> (i to sec).also { i += sec.channels.size } }
+    }
     val focusKey = startKey?.takeIf { k -> all.any { it.key == k } }
         ?: all.firstOrNull { it.key != playingKey }?.key ?: all.first().key
     // A small flyout above the button (a centered panel if the button's spot isn't known yet).
     LiveDialog(onDismiss = onDismiss, width = 260.dp, anchor = anchor, minWidth = 240.dp, corner = 12.dp, pad = 10.dp) {
         LiveText(SportsText.get(R.string.livetv_backups), size = 13.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 4.dp))
+        if (gameTitle.isNotBlank() && gameChannels.isNotEmpty()) LiveText(
+            androidx.compose.ui.res.stringResource(com.nuvio.tv.R.string.livetv_backups_also_showing, gameTitle),
+            size = 10.sp, color = colors.TextSecondary, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp)
+        )
         Spacer(Modifier.height(6.dp))
         androidx.compose.foundation.lazy.LazyColumn(
             Modifier.fillMaxWidth().heightIn(max = 190.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            if (headed) item(key = "head:game") {
-                BackupsHeading(androidx.compose.ui.res.stringResource(com.nuvio.tv.R.string.livetv_backups_also_showing, gameTitle))
-            }
-            items(all.size, key = { (if (it < gameChannels.size) "game:" else "") + all[it].key }) { i ->
+            items(all.size, key = { all[it].key }) { i ->
                 Column(Modifier.fillMaxWidth()) {
-                    if (headed && copies.isNotEmpty() && i == gameChannels.size) BackupsHeading(androidx.compose.ui.res.stringResource(com.nuvio.tv.R.string.livetv_backups_other_copies, copies.firstOrNull { it.key == playingKey }?.name ?: copies.first().name))
+                    if (headed) firstOfSection[i]?.let { sec -> BackupsHeading(sec.title, sec.addon, sec.channels.size) }
                     val ch = all[i]
-                    val guide = if (i < gameChannels.size) gameGuide(ch) else null
+                    val guide = if (ch.key in gameKeys) gameGuide(ch) else null
                     val playing = ch.key == playingKey
                     LiveFocusRow(
                         modifier = Modifier.fillMaxWidth().then(if (ch.key == focusKey) Modifier.focusRequester(first) else Modifier),
@@ -1829,8 +2173,13 @@ private fun BackupChannelsDialog(
                                     Spacer(Modifier.width(6.dp))
                                     LiveText(SportsText.get(R.string.livetv_watching), size = 9.sp, color = focusedTextColor(f))
                                 }
+                                if (ch.key in sameKeys) {
+                                    Spacer(Modifier.width(6.dp))
+                                    LiveText(androidx.compose.ui.res.stringResource(com.nuvio.tv.R.string.livetv_backups_same_channel), size = 9.sp, color = focusedTextColor(f))
+                                }
                             }
                             // A game channel: what its guide says about the game, coloured.
+                            checks[ch.key]?.let { com.nuvio.tv.livetv.sports.probe.SportsProbeStatusLine(it, System.currentTimeMillis()) }
                             if (guide != null) {
                                 val gc = if (f) focusedTextColor(f) else com.nuvio.tv.livetv.sports.guideColor(guide.kind, colors.Secondary)
                                 LiveText("● " + guide.text, size = 9.sp, color = gc, weight = FontWeight.Bold, maxLines = 1)
@@ -1850,13 +2199,22 @@ private fun BackupChannelsDialog(
     LaunchedEffect(Unit) { delay(60); runCatching { first.requestFocus() } }
 }
 
-/** A heading in the bar's backups list. */
+/** A heading in the bar's backups list: a playlist, an add-on ([addon]) or a quality, and how many. */
 @Composable
-private fun BackupsHeading(text: String) {
-    LiveText(
-        text, size = 10.sp, weight = FontWeight.SemiBold, color = NuvioTheme.colors.TextSecondary, maxLines = 1,
-        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 2.dp)
-    )
+private fun BackupsHeading(text: String, addon: Boolean, count: Int) {
+    val dim = NuvioTheme.colors.TextSecondary
+    Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        LiveText(text.uppercase(), size = 10.sp, weight = FontWeight.SemiBold, color = dim, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+        if (addon) {
+            Spacer(Modifier.width(5.dp))
+            LiveText(
+                androidx.compose.ui.res.stringResource(com.nuvio.tv.R.string.livetv_backups_addon_tag), size = 8.sp, weight = FontWeight.Bold, color = dim,
+                modifier = Modifier.border(1.dp, dim.copy(alpha = 0.4f), androidx.compose.foundation.shape.RoundedCornerShape(3.dp)).padding(horizontal = 4.dp)
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        LiveText("$count", size = 10.sp, color = dim)
+    }
 }
 
 /** Picture size, with the same choices as Nuvio's movie player (Fit, Crop, Stretch, Cinema Zoom, …). */
@@ -2117,3 +2475,10 @@ private fun MatchFrameRate(
 
 /** The Channel Row's Games list (only while the channel is showing a game). */
 private const val GAMES_ROW = "sports:games"
+
+/** The goal pop-up's contents: the game, who scored, and the live table then (null: no table). */
+private class GoalNote(
+    val event: com.nuvio.tv.livetv.sports.SportsEvent,
+    val team: com.nuvio.tv.livetv.sports.TeamInfo,
+    val table: com.nuvio.tv.livetv.sports.LiveTable?
+)

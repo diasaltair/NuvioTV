@@ -15,6 +15,7 @@ import java.io.File
 import java.security.KeyStore
 import java.util.concurrent.Executors
 import javax.crypto.AEADBadTagException
+import java.util.concurrent.CopyOnWriteArrayList
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -56,9 +57,10 @@ object BuiltInUsenet {
 
 /** Profile-local credentials. Keystore ciphertext is never part of profile/cloud sync. */
 @Singleton
-class UsenetSourceSettings @Inject constructor(
-    @ApplicationContext context: Context,
-    private val profiles: Lazy<ProfileManager>
+class UsenetSourceSettings internal constructor(
+    context: Context,
+    private val profiles: Lazy<ProfileManager>,
+    private val keyAlias: String
 ) : ProfileScopedCredentialStore {
     private val preferences by lazy { context.getSharedPreferences("usenet_sources", Context.MODE_PRIVATE) }
     /** Told every provider list read or saved, so a provider's statistics follow it through edits. */
@@ -79,6 +81,31 @@ class UsenetSourceSettings @Inject constructor(
 
     /** False in a build without the engine: nothing is read, saved or searched. */
     val available: Boolean get() = BuiltInUsenet.available
+
+    @Synchronized
+    fun hasSavedConfiguration(profileId: Int): Boolean = preferences.contains("profile_$profileId")
+
+    /**
+     * Only explicitly saved profiles travel in a portable backup. A profile this TV can't open
+     * (its device key was lost) is left out rather than stopping the whole Live TV sync: the
+     * combine step keeps the copy other devices and the cloud have, and that copy then comes
+     * back and repairs this TV.
+     */
+    @Synchronized
+    fun savedConfigurations(): Map<Int, UsenetSourceConfiguration> = preferences.all.keys
+        .mapNotNull { PROFILE_KEY.matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() }
+        .filter { it in 1..ProfileManager.MAX_PROFILES }
+        .sorted()
+        .mapNotNull { id -> runCatching { id to read(id).also(UsenetSourceConfiguration::validate) }.getOrNull() }
+        .toMap()
+
+    /** Source edits only, after the encrypted store and its in-memory copy agree. */
+    fun observeChanges(onChange: () -> Unit): AutoCloseable {
+        backupListeners += onChange
+        return AutoCloseable { backupListeners -= onChange }
+    }
+
+    private fun backupChanged() { backupListeners.forEach { runCatching { it() } } }
 
     @Synchronized
     fun read(profileId: Int = profiles.get().activeProfileId.value): UsenetSourceConfiguration {
@@ -182,5 +209,8 @@ class UsenetSourceSettings @Inject constructor(
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
         }.generateKey()
 
-    private companion object { const val KEY_ALIAS = "nuvio_usenet_sources_v1" }
+    private companion object {
+        const val KEY_ALIAS = "nuvio_usenet_sources_v1"
+        val PROFILE_KEY = Regex("""profile_([1-9]\d*)""")
+    }
 }

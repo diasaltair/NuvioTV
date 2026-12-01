@@ -110,7 +110,7 @@ internal fun PlayerRuntimeController.releaseMediaSession() {
 internal fun PlayerRuntimeController.installExoMediaSession(player: ExoPlayer) {
     releaseMediaSession()
     if (player.canAdvertiseSession()) {
-        currentMediaSession = MediaSession.Builder(context, SafeMediaSessionPlayer(player, onSessionPlayPause)).build()
+        currentMediaSession = MediaSession.Builder(context, SafeMediaSessionPlayer(player, onSessionPlayPause, movieStartupAttempt)).build()
         updateMediaSessionMetadata()
     }
 }

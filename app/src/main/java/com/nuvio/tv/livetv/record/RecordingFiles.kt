@@ -12,6 +12,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
+import java.io.ByteArrayOutputStream
 import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
 
@@ -35,6 +36,10 @@ internal class RecordingFiles(
     private val scope: CoroutineScope,
     /** Recording folders were added or removed here (another TV's recordings came or went). */
     private val onLibraryChanged: () -> Unit,
+    /** Nothing left to join or copy (the recorder can let its background service go). */
+    private val onIdle: () -> Unit = {},
+    /** Android uses same-directory POSIX replacement; host tests supply their platform's commit. */
+    private val replaceTitle: (File, String, () -> Unit) -> Unit = RecordingTitles::replaceLocal,
 ) {
     /** Recording folders with work left. */
     private val pending = ConcurrentHashMap.newKeySet<String>()
@@ -60,6 +65,13 @@ internal class RecordingFiles(
 
     fun untrack(dir: File) { pending -= dir.absolutePath; made.remove(dir.name) }
 
+    /**
+     * Something still has to go across to the network folder (and the folder can be reached).
+     * Keeps the recording service going after a recording ends, so a tablet or phone that
+     * downloaded faster than it could copy doesn't leave the other TVs with half a recording.
+     */
+    fun hasNetworkWork(): Boolean = problem == null && pending.any { NetworkFolderStore.isNetworkDir(File(it)) }
+
     /** At start: a recording folder with work left over (the app closed part way). */
     fun needsWork(dir: File): Boolean {
         if (NetworkMarker.isMirror(dir)) return false
@@ -67,7 +79,7 @@ internal class RecordingFiles(
         if (NetworkFolderStore.isNetworkDir(dir)) {
             if (waitingBytes(dir) > 0) return true
             val metaAt = metaFiles(dir).maxOfOrNull { it.lastModified() } ?: 0L
-            if (metaAt > NetworkMarker.metaAt(dir)) return true
+            if (metaAt > NetworkMarker.metaAt(dir) || detailsUnsent(dir)) return true
         }
         return false
     }
@@ -77,13 +89,22 @@ internal class RecordingFiles(
         loop = scope.launch {
             var idle = 0
             while (isActive) {
-                val more = runCatching { pass() }.getOrDefault(true)
+                // Copying runs at low priority so watching and browsing always come first.
+                val more = lowPriority { runCatching { pass() }.getOrDefault(true) }
                 if (!more) { if (++idle >= 3) break } else idle = 0
                 // Small allowance: each piece goes across as soon as it's done.
                 val fast = NetworkFolderStore.bufferMb(context) <= 100
                 delay(if (problem != null) 10_000L else if (fast) 1_500L else 4_000L)
             }
+            runCatching { onIdle() }
         }
+    }
+
+    private inline fun <T> lowPriority(block: () -> T): T {
+        val tid = android.os.Process.myTid()
+        val was = runCatching { android.os.Process.getThreadPriority(tid) }.getOrDefault(android.os.Process.THREAD_PRIORITY_DEFAULT)
+        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
+        try { return block() } finally { runCatching { android.os.Process.setThreadPriority(was) } }
     }
 
     /** One round over the folders with work. True while there's more to do. */
@@ -140,9 +161,20 @@ internal class RecordingFiles(
         if (NetworkFolderStore.isNetworkDir(dir)) {
             if (waitingBytes(dir) > 0) return true
             val metaAt = metaFiles(dir).maxOfOrNull { it.lastModified() } ?: 0L
-            if (metaAt > NetworkMarker.metaAt(dir)) return true
+            if (metaAt > NetworkMarker.metaAt(dir) || detailsUnsent(dir)) return true
         }
         return false
+    }
+
+    /**
+     * info.json differs from what was last sent. File times alone can miss the last change: a
+     * catch-up download rewrites it many times a second, and some storage keeps times to the
+     * second, so "finished" could look no newer than the last "still recording" that went across.
+     * Recordings sent before this check existed have nothing to compare with and count as sent.
+     */
+    private fun detailsUnsent(dir: File): Boolean {
+        val sent = NetworkMarker.infoCrc(dir)
+        return sent >= 0 && sent != infoCrc(dir)
     }
 
     // ---------------------------------------------------------------- joining
@@ -169,8 +201,12 @@ internal class RecordingFiles(
             val show = RecordingNames.showFolder(rec)
             folder.mkdirs(show)
             var n = 1
-            while (folder.fileExists("$show/" + RecordingNames.fileName(if (n == 1) base else "$base ($n)", 1)) ||
-                folder.fileExists("$show/" + RecordingNames.fileName(if (n == 1) base else "$base ($n)", 1) + RecordingNames.IN_PROGRESS)) n++
+            fun nameTaken(n: Int): Boolean {
+                val name = "$show/" + RecordingNames.fileName(if (n == 1) base else "$base ($n)", 1)
+                return folder.fileExists(name) || folder.fileExists(name + RecordingNames.IN_PROGRESS) ||
+                    folder.fileExists(RecordingCommercials.sidecarName(name))
+            }
+            while (nameTaken(n)) n++
             if (n > 1) base = "$base ($n)"
             path = "$show/" + RecordingNames.fileName(base, 1) + RecordingNames.IN_PROGRESS
         } else {
@@ -223,11 +259,12 @@ internal class RecordingFiles(
         RandomAccessFile(File(dir, f.path), "rw").use { raf ->
             raf.seek(offset)
             piece.inputStream().use { input ->
-                val buf = ByteArray(BUFFER)
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    raf.write(buf, 0, n)
+                SmbFolder.withBuffer { buf ->
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        raf.write(buf, 0, n)
+                    }
                 }
             }
             if (raf.length() < offset + piece.length()) throw java.io.IOException("the joined file came out short")
@@ -276,7 +313,11 @@ internal class RecordingFiles(
     /** "Show - S01E02.ts" from "Show - S01E02.ts.part" (with " (2)" if that's taken). */
     private fun finalName(dir: File, f: JoinIndex.JoinFile, folder: SmbFolder?): String {
         val wanted = f.path.removeSuffix(RecordingNames.IN_PROGRESS)
-        fun taken(p: String) = if (f.onNetwork) folder!!.fileExists(p) else File(dir, p).exists()
+        fun taken(p: String): Boolean {
+            val edl = RecordingCommercials.sidecarName(p)
+            return if (f.onNetwork) folder!!.fileExists(p) || folder.fileExists(edl)
+            else File(dir, p).exists() || File(dir, edl).exists()
+        }
         if (!taken(wanted)) return wanted
         val stem = wanted.removeSuffix(".ts")
         var n = 2
@@ -287,6 +328,90 @@ internal class RecordingFiles(
     // ---------------------------------------------------------------- network folder
 
     private fun remoteDir(id: String) = NetworkFolderStore.META_DIR + "/" + id
+
+    /** A finished recording's title only: media paths and its series rule remain unchanged. */
+    fun rename(rec: LiveTvRecording, title: String, stillCurrent: () -> Boolean): String {
+        val dir = File(rec.dir)
+        check(dir.name == rec.id && !isBusy(dir)) { "Wait until this recording has finished saving" }
+        val local = File(dir, "info.json")
+        if (!NetworkFolderStore.isNetworkDir(dir)) {
+            return RecordingTitles.rename(rec, title, { local.readText() },
+                { text, guard -> replaceTitle(dir, text, guard) }, stillCurrent)
+        }
+        val config = NetworkFolderStore.config(context) ?: error("The network folder is not set up")
+        check(NetworkMarker.folder(dir) == config.label) { "This recording belongs to a different network folder" }
+        // Own connection: changing Settings must not redirect an edit onto a different share.
+        SmbFolder(config).use { folder ->
+            fun current() = stillCurrent() && NetworkFolderStore.config(context) == config && !isBusy(dir)
+            val beforeLocal = local.readText()
+            val changed = RecordingTitles.rename(rec, title, { readRemoteInfo(folder, rec.id) }, { text, guard ->
+                replaceRemoteInfo(folder, rec.id, text, guard)
+            }, ::current)
+            try {
+                replaceTitle(dir, changed) {
+                    check(current() && local.readText() == beforeLocal) { "This recording changed. Reopen Recordings" }
+                }
+            } catch (e: Exception) {
+                throw java.io.IOException("The name was saved on the network folder, but could not be updated here. Reopen Recordings", e)
+            }
+            NetworkMarker.setMetaAt(dir, metaFiles(dir).maxOfOrNull { it.lastModified() } ?: 0L, config.label, infoCrc(dir))
+            return changed
+        }
+    }
+
+    /** Read names changed by another device when Recordings opens, rather than during playback. */
+    fun refreshTitles(
+        publish: (LiveTvRecording, String, () -> Unit) -> Unit = { _, _, commit -> commit() },
+        stillVisible: () -> Boolean,
+    ): Boolean {
+        val config = NetworkFolderStore.config(context) ?: return false
+        val root = NetworkFolderStore.root(context)
+        var changed = false
+        SmbFolder(config).use { folder ->
+            for (dir in root.listFiles().orEmpty().filter { it.isDirectory }) {
+                if (!stillVisible()) break
+                if (isBusy(dir) || NetworkMarker.folder(dir) != config.label) continue
+                val local = File(dir, "info.json")
+                val before = runCatching { local.readText() }.getOrNull() ?: continue
+                val rec = LiveTvRecording.fromJson(runCatching { JSONObject(before) }.getOrNull() ?: continue, dir.absolutePath) ?: continue
+                if (rec.isRecording || rec.id != dir.name) continue
+                val remote = JSONObject(readRemoteInfo(folder, rec.id))
+                if (remote.optString("id") != rec.id || remote.optLong("startedAtMs") != rec.startedAtMs ||
+                    remote.optString("status") != rec.status.name) continue
+                val title = runCatching { RecordingTitles.normalized(remote.getString("title")) }.getOrNull() ?: continue
+                if (title == rec.title) continue
+                // SMB reads stay outside the recorder lock. Only this local commit and its
+                // in-memory publication are serialized with queued keep saves and library loads.
+                publish(rec, title) {
+                    RecordingTitles.rename(rec, title, { local.readText() },
+                        { text, guard -> replaceTitle(dir, text, guard) },
+                        { stillVisible() && NetworkFolderStore.config(context) == config && !isBusy(dir) })
+                    NetworkMarker.setMetaAt(dir, metaFiles(dir).maxOfOrNull { it.lastModified() } ?: 0L, config.label, infoCrc(dir))
+                }
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    private fun readRemoteInfo(folder: SmbFolder, id: String): String {
+        val out = ByteArrayOutputStream()
+        folder.read(remoteDir(id) + "/info.json", 0, MAX_INFO_BYTES + 1L, out)
+        check(out.size() <= MAX_INFO_BYTES) { "The recording details are too large" }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
+    private fun replaceRemoteInfo(folder: SmbFolder, id: String, text: String, beforeCommit: () -> Unit) {
+        val target = remoteDir(id) + "/info.json"
+        val temp = remoteDir(id) + "/.info-rename-" + java.util.UUID.randomUUID() + ".tmp"
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        try {
+            folder.writeBytes(temp, bytes)
+            check(folder.size(temp) == bytes.size.toLong()) { "The network folder did not keep the complete name" }
+            beforeCommit()
+            folder.rename(temp, target, replaceExisting = true)
+        } finally { runCatching { folder.delete(temp) } }
+    }
 
     private fun ensureRemoteDir(folder: SmbFolder, id: String) {
         if (made.add(id)) runCatching { folder.mkdirs(remoteDir(id)) }.onFailure { made.remove(id); throw it }
@@ -312,10 +437,12 @@ internal class RecordingFiles(
     private fun sendDetails(dir: File, folder: SmbFolder) {
         val meta = metaFiles(dir)
         val at = meta.maxOfOrNull { it.lastModified() } ?: return
-        if (at <= NetworkMarker.metaAt(dir)) return
+        val crc = infoCrc(dir)
+        val sentCrc = NetworkMarker.infoCrc(dir)
+        if (at <= NetworkMarker.metaAt(dir) && (sentCrc < 0 || sentCrc == crc)) return
         ensureRemoteDir(folder, dir.name)
         sendMeta(dir, dir.name, meta, folder)
-        NetworkMarker.setMetaAt(dir, at, folder.config.label)
+        NetworkMarker.setMetaAt(dir, at, folder.config.label, crc)
     }
 
     private fun sendMeta(dir: File, id: String, meta: List<File>, folder: SmbFolder) {
@@ -366,6 +493,30 @@ internal class RecordingFiles(
         return SportsText.get(R.string.livetv_m_net_stopped, why)
     }
 
+    /**
+     * A catch-up download to the network folder should wait for the copy to catch up. Catch-up
+     * comes in far faster than it can go across, and everything not sent yet sits on this device:
+     * left alone it piled up gigabytes, and writing that much that fast slowed the whole box down.
+     */
+    fun shouldHold(dir: File): Boolean {
+        if (!NetworkFolderStore.isNetworkDir(dir)) return false
+        val waiting = waitingBytes(dir)
+        if (waiting > minOf(NetworkFolderStore.bufferBytes(context), MAX_AHEAD_BYTES)) return true
+        // Low on room here: keep what's waiting small whatever the setting says.
+        if (waiting <= LOW_ROOM_MIN_WAITING) return false
+        val total = runCatching { dir.totalSpace }.getOrDefault(0L)
+        val free = if (total > 0) runCatching { dir.usableSpace }.getOrDefault(Long.MAX_VALUE) else Long.MAX_VALUE
+        return free < LOW_ROOM
+    }
+
+    /** Held downloads: why to stop, when the network folder hasn't taken anything for a minute. */
+    fun heldStopReason(): String? {
+        val lastOk = NetworkFolderStore.folder(context)?.lastOkAtMs ?: 0L
+        if (System.currentTimeMillis() - maxOf(lastOk, startedAtMs) <= 60_000L) return null
+        val why = problem ?: "copying to it couldn't keep up"
+        return "Stopped early: the network folder couldn't take it ($why). What was recorded is kept"
+    }
+
     /** Bytes of a network recording still on this device waiting to go across. */
     fun waitingBytes(dir: File): Long = runCatching {
         dir.listFiles()?.filter { it.isFile && !isMeta(it) }?.sumOf { it.length() } ?: 0L
@@ -385,6 +536,7 @@ internal class RecordingFiles(
             files.forEach { p ->
                 folder.delete(p)
                 folder.delete(p + RecordingNames.IN_PROGRESS)
+                if (p.endsWith(".ts", ignoreCase = true)) folder.delete(RecordingCommercials.sidecarName(p))
                 p.substringBeforeLast('/', "").takeIf { it.isNotEmpty() }?.let { runCatching { folder.deleteFolderIfEmpty(it) } }
             }
             folder.deleteFolder(remoteDir(id))
@@ -418,8 +570,16 @@ internal class RecordingFiles(
                 val local = File(src, f.path)
                 var name = "$show/" + f.path
                 var n = 2
-                while (folder.fileExists(name)) { name = "$show/" + f.path.removeSuffix(".ts") + " ($n).ts"; n++ }
+                while (folder.fileExists(name) || folder.fileExists(RecordingCommercials.sidecarName(name))) {
+                    name = "$show/" + f.path.removeSuffix(".ts") + " ($n).ts"; n++
+                }
                 val got = folder.upload(local, name)
+                val edl = File(src, RecordingCommercials.sidecarName(f.path))
+                if (edl.isFile) {
+                    check(folder.upload(edl, RecordingCommercials.sidecarName(name)) == edl.length()) {
+                        "The commercial markers could not be copied to the network folder"
+                    }
+                }
                 copied += got; bytes += got
                 onCopied(copied)
                 f.copy(onNetwork = true, path = name)
@@ -449,7 +609,7 @@ internal class RecordingFiles(
         ensureRemoteDir(folder, src.name)
         val meta = metaFiles(tmp)
         sendMeta(tmp, src.name, meta, folder)
-        NetworkMarker.setMetaAt(tmp, meta.maxOfOrNull { it.lastModified() } ?: 0L, folder.config.label)
+        NetworkMarker.setMetaAt(tmp, meta.maxOfOrNull { it.lastModified() } ?: 0L, folder.config.label, infoCrc(tmp))
         if (!tmp.renameTo(dst)) { tmp.deleteRecursively(); throw IllegalStateException("couldn't finish setting it up") }
         return dst
     }
@@ -479,6 +639,12 @@ internal class RecordingFiles(
                     val expected = folder.size(f.path) ?: throw IllegalStateException("its file is missing from the network folder (${f.path})")
                     val got = folder.download(f.path, File(tmp, name))
                     if (got != expected) throw IllegalStateException("the copy came out the wrong size")
+                    val edlPath = RecordingCommercials.sidecarName(f.path)
+                    folder.size(edlPath)?.let { size ->
+                        check(folder.download(edlPath, File(tmp, RecordingCommercials.sidecarName(name))) == size) {
+                            "The commercial markers could not be copied from the network folder"
+                        }
+                    }
                     copied += got; onCopied(copied)
                     f.copy(onNetwork = false, path = name)
                 }
@@ -520,7 +686,9 @@ internal class RecordingFiles(
      * nothing when there's no network folder or it can't be reached.
      */
     fun syncLibrary() {
-        val folder = NetworkFolderStore.folder(context) ?: return
+        // No network folder any more: other TVs' recordings go from the list (they come back,
+        // as they are now, if the folder is set up again).
+        val folder = NetworkFolderStore.folder(context) ?: run { dropMirrors(); return }
         val label = folder.config.label
         val remote = runCatching { folder.listFolders(NetworkFolderStore.META_DIR).filter { !it.startsWith(".") }.toSet() }.getOrNull() ?: return
         val root = NetworkFolderStore.root(context).apply { mkdirs() }
@@ -533,6 +701,7 @@ internal class RecordingFiles(
                 tmp.deleteRecursively(); tmp.mkdirs()
                 if (!fetchDetails(folder, id, tmp)) { tmp.deleteRecursively(); return@runCatching }
                 NetworkMarker.setMirror(tmp, label)
+                NetworkMarker.mirrorChecked(tmp, changed = true)
                 File(tmp, JoinIndex.DONE_NAME).writeText("")
                 if (tmp.renameTo(File(root, id))) changed = true else tmp.deleteRecursively()
             }.onFailure { tmp.deleteRecursively() }
@@ -556,7 +725,8 @@ internal class RecordingFiles(
 
     /**
      * Another TV's recording that's still being made: its playlists and join index again, at most
-     * every few seconds (unless [force]). True if its details changed (it finished, say).
+     * every few seconds (unless [force]). True if its details changed (it finished, say) or it
+     * has just stopped changing for long enough to count as given up on ([mirrorStalled]).
      */
     fun refreshMirror(dir: File, force: Boolean = false): Boolean {
         if (!NetworkMarker.isMirror(dir)) return false
@@ -565,9 +735,41 @@ internal class RecordingFiles(
         mirrorFetchedAt[dir.name] = now
         val folder = NetworkFolderStore.folder(context) ?: return false
         val before = runCatching { File(dir, "info.json").readText() }.getOrNull()
-        runCatching { fetchDetails(folder, dir.name, dir) }
+        val sigBefore = mirrorSig(dir)
+        val stalledBefore = mirrorStalled(dir)
+        val fetched = runCatching { fetchDetails(folder, dir.name, dir) }.getOrDefault(false)
         val after = runCatching { File(dir, "info.json").readText() }.getOrNull()
-        return before != after
+        // Only a look that worked counts: not reaching the folder isn't the other TV going quiet.
+        if (fetched) NetworkMarker.mirrorChecked(dir, changed = mirrorSig(dir) != sigBefore)
+        return before != after || mirrorStalled(dir) != stalledBefore
+    }
+
+    /**
+     * Another TV's recording that still says "recording", but whose details on the network folder
+     * haven't changed for [MIRROR_STALL_MS] while this TV kept looking. A recording sends new
+     * details every few seconds, so that TV stopped (closed, asleep, off the network) before it
+     * finished: it's shown as ended, so it can be watched as far as it got, or deleted. If that TV
+     * carries on later, the new details bring it back as recording.
+     */
+    fun mirrorStalled(dir: File): Boolean {
+        if (!NetworkMarker.isMirror(dir) || info(dir)?.isRecording != true) return false
+        val changedAt = NetworkMarker.mirrorChangedAt(dir)
+        return changedAt > 0 && NetworkMarker.mirrorCheckedAt(dir) - changedAt >= MIRROR_STALL_MS
+    }
+
+    /** What another TV's recording looks like here: its details and the size of its playlists and join index. */
+    private fun mirrorSig(dir: File): String =
+        (runCatching { File(dir, "info.json").readText() }.getOrDefault("")) + "|" +
+            (dir.listFiles()?.filter { it.name == JoinIndex.NAME || it.name.endsWith(".m3u8") }
+                ?.sortedBy { it.name }?.joinToString(",") { "${it.name}:${it.length()}" } ?: "")
+
+    /** Other TVs' recordings are only copies of their details: gone when there's no network folder. */
+    private fun dropMirrors() {
+        val root = NetworkFolderStore.root(context)
+        val mirrors = root.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") && NetworkMarker.isMirror(it) }.orEmpty()
+        if (mirrors.isEmpty()) return
+        mirrors.forEach { it.deleteRecursively() }
+        onLibraryChanged()
     }
 
     /** Copies a recording's details (info.json, playlists, join index) from the network folder into [into]. */
@@ -585,20 +787,34 @@ internal class RecordingFiles(
 
     // ---------------------------------------------------------------- helpers
 
+    private fun infoCrc(dir: File): Long = runCatching {
+        java.util.zip.CRC32().apply { update(File(dir, "info.json").readBytes()) }.value
+    }.getOrDefault(0L)
+
     private fun info(dir: File): LiveTvRecording? =
         runCatching { LiveTvRecording.fromJson(JSONObject(File(dir, "info.json").readText()), dir.absolutePath) }.getOrNull()
 
     companion object {
+        private const val MAX_INFO_BYTES = 1024 * 1024
         /** The running one (the recordings server asks it for another TV's newest details). */
         @Volatile var current: RecordingFiles? = null
             private set
 
-        private const val BUFFER = 1 shl 20
         /** The largest file a FAT32 drive can hold. */
         private const val FOUR_GB = 0xFFFFFFFFL
 
+        /** Most a catch-up download gets ahead of the network folder copy. */
+        private const val MAX_AHEAD_BYTES = 192L * 1024 * 1024
+        /** Below this much free here, a catch-up download waits for anything over [LOW_ROOM_MIN_WAITING]. */
+        private const val LOW_ROOM = 400L * 1024 * 1024
+        private const val LOW_ROOM_MIN_WAITING = 16L * 1024 * 1024
+
+        /** Another TV's recording whose details haven't changed this long is taken as given up on. */
+        const val MIRROR_STALL_MS = 10L * 60_000
+
         fun isMeta(f: File): Boolean =
             f.name == "info.json" || f.name == NetworkMarker.NAME || f.name == JoinIndex.NAME || f.name == JoinIndex.DONE_NAME ||
+                f.name == RecordingHevcQueue.PENDING || f.name == "hevc-transaction.json" || f.name.endsWith(".hevc-tmp") ||
                 f.name.endsWith(".m3u8") || f.name.endsWith(".tmp") || f.name.endsWith(".part")
 
         /** Join index, then playlists, then info.json (it says the rest is complete). */

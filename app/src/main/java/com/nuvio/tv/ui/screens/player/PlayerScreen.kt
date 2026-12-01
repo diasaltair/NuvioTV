@@ -8,11 +8,8 @@ package com.nuvio.tv.ui.screens.player
 import com.nuvio.tv.core.player.thumbnail.handsPlayerBackOnRestart
 import com.nuvio.tv.core.player.thumbnail.isThumbnailSource
 import com.nuvio.tv.ui.v2.components.GlassRole
-
 import com.nuvio.tv.ui.v2.components.nuvioGlass
-
 import com.nuvio.tv.ui.v2.components.nuvioV2Focus
-
 import com.nuvio.tv.ui.v2.appearance.LocalV2Appearance
 import com.nuvio.tv.ui.v2.player.V2PlayerActions
 import com.nuvio.tv.ui.v2.player.V2PlayerControls
@@ -21,6 +18,12 @@ import com.nuvio.tv.ui.v2.player.V2PlayerFocusState
 import com.nuvio.tv.ui.v2.components.nuvioControlSurface
 import com.nuvio.tv.ui.v2.components.NuvioSideSheet
 import androidx.compose.runtime.withFrameNanos
+import com.nuvio.tv.remote.RemoteAction
+import com.nuvio.tv.remote.RemoteScreen
+import com.nuvio.tv.remote.host.RemoteActionHost
+import com.nuvio.tv.remote.host.RemoteHostDefaults
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.layout.boundsInWindow
 import android.graphics.RectF
 import com.nuvio.tv.ui.theme.NuvioMotion
 import kotlinx.coroutines.delay
@@ -508,6 +511,54 @@ fun PlayerScreen(
             viewModel.hideControls()
         } else {
             exitPlayer()
+        }
+    }
+
+    RemoteActionHost(
+        screen = RemoteScreen.MOVIE,
+        enabled = !exitDispatched && !externalHandoffInProgress && !uiState.playbackEnded &&
+            uiState.error == null &&
+            !postPlayRecommendationState.isVisible && !postPlayRecommendationState.isLoadingRecommendation &&
+            !shouldConfirmNextEpisodeOnEnd && uiState.postPlayMode == null &&
+            !uiState.showEpisodesPanel && !uiState.showSourcesPanel && !uiState.showPartyPanel &&
+            !uiState.showChaptersPanel && !uiState.showAudioOverlay && !uiState.showSubtitleOverlay &&
+            !uiState.showSubtitleStylePanel && !uiState.showSpeedDialog && !uiState.showDiscTitlesDialog &&
+            !uiState.showSubtitleDelayOverlay && !uiState.showSubtitleTimingDialog &&
+            !uiState.showMoreDialog && !uiState.showStreamInfoOverlay,
+        defaults = { RemoteHostDefaults.movie(hasChapters = uiState.chapters.isNotEmpty(), isLive = uiState.isLive) },
+        onNativeCancel = viewModel::cancelRemoteNativeGesture,
+        canRemapButton = {
+            RemoteHostDefaults.canRemapMovieButton(it, controlsOwnNavigation = uiState.showControls || skipButtonActuallyVisible)
+        }
+    ) { action ->
+        fun unavailable() = android.widget.Toast.makeText(
+            context, com.nuvio.tv.R.string.remote_action_unavailable, android.widget.Toast.LENGTH_SHORT).show()
+        when (action) {
+            RemoteAction.PLAY_PAUSE -> { viewModel.onEvent(PlayerEvent.OnPlayPause); true }
+            RemoteAction.PLAY -> { viewModel.setRemotePaused(false); true }
+            RemoteAction.PAUSE -> { viewModel.setRemotePaused(true); true }
+            RemoteAction.SEEK_BACK, RemoteAction.SEEK_FORWARD -> {
+                if (uiState.isLive) unavailable()
+                else viewModel.onEvent(PlayerEvent.OnSeekBy(if (action == RemoteAction.SEEK_FORWARD) 10_000L else -10_000L))
+                true
+            }
+            RemoteAction.NEXT_CHAPTER, RemoteAction.PREVIOUS_CHAPTER -> {
+                if (uiState.chapters.isEmpty()) unavailable()
+                else viewModel.onEvent(PlayerEvent.OnSkipChapter(action == RemoteAction.NEXT_CHAPTER))
+                true
+            }
+            RemoteAction.SHOW_CONTROLS -> { viewModel.onEvent(PlayerEvent.OnToggleControls); true }
+            RemoteAction.SHOW_INFO -> {
+                hideControlsAfterStreamInfo = !uiState.showControls
+                viewModel.onEvent(PlayerEvent.OnShowStreamInfo)
+                true
+            }
+            RemoteAction.OPTIONS -> { viewModel.onEvent(PlayerEvent.OnShowMoreDialog); true }
+            RemoteAction.AUDIO -> { viewModel.onEvent(PlayerEvent.OnShowAudioOverlay); true }
+            RemoteAction.SUBTITLES -> { viewModel.onEvent(PlayerEvent.OnShowSubtitleOverlay); true }
+            RemoteAction.RETURN -> { handleBackPress(); true }
+            RemoteAction.NONE -> true
+            else -> false
         }
     }
 
@@ -1474,8 +1525,7 @@ fun PlayerScreen(
                             KeyEvent.KEYCODE_DPAD_CENTER,
                             KeyEvent.KEYCODE_ENTER,
                             KeyEvent.KEYCODE_NUMPAD_ENTER,
-                            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
-                            KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
                                 // Resume directly from pause overlay in one click.
                                 if (firstPress) {
                                     val code = keyEvent.nativeKeyEvent.keyCode
@@ -1483,7 +1533,8 @@ fun PlayerScreen(
                                     viewModel.onEvent(PlayerEvent.OnPlayPause)
                                 }
                             }
-                            KeyEvent.KEYCODE_MEDIA_PAUSE,
+                            KeyEvent.KEYCODE_MEDIA_PLAY -> viewModel.setRemotePaused(false)
+                            KeyEvent.KEYCODE_MEDIA_PAUSE -> viewModel.setRemotePaused(true)
                             KeyEvent.KEYCODE_MEDIA_STOP -> {
                             }
                             else -> {

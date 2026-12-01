@@ -1,12 +1,14 @@
 package com.nuvio.tv.core.player
 
 import androidx.media3.common.C
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.analytics.PlayerId
+import androidx.media3.exoplayer.source.TrackGroupArray
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
-import androidx.media3.exoplayer.upstream.Allocator
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 import com.nuvio.tv.core.player.thumbnail.PlaybackBufferReserve
 
@@ -28,7 +30,6 @@ class BitrateAwareLoadControl(
     maxBufferMs: Int,
     bufferForPlaybackMs: Int,
     bufferForPlaybackAfterRebufferMs: Int,
-    prioritizeTimeOverSizeThresholds: Boolean,
     backBufferDurationMs: Int,
     retainBackBufferFromKeyframe: Boolean,
     /** Memory ceiling in bytes. */
@@ -42,7 +43,9 @@ class BitrateAwareLoadControl(
     bufferForPlaybackMs,
     bufferForPlaybackAfterRebufferMs,
     /* targetBufferBytes= */ C.LENGTH_UNSET,
-    prioritizeTimeOverSizeThresholds,
+    // Size priority both stops loading at the budget and allows playback to start there,
+    // even when a high-bitrate stream reaches it before the duration thresholds.
+    /* prioritizeTimeOverSizeThresholds= */ false,
     backBufferDurationMs,
     retainBackBufferFromKeyframe
 ), PlaybackBufferReserve, BufferBudgetControl, StartCushionControl {
@@ -81,7 +84,9 @@ class BitrateAwareLoadControl(
 
     private val budgetBytes: Long = budgetBytes.coerceAtMost(MAX_BUDGET_BYTES)
 
-    override fun calculateTargetBufferBytes(
+    override fun onTracksSelected(
+        parameters: LoadControl.Parameters,
+        trackGroups: TrackGroupArray,
         trackSelectionArray: Array<out ExoTrackSelection?>
     ): Int {
         // Target = the memory budget. Time (Max Buffer Duration) is the real limit; this is

@@ -14,7 +14,14 @@ data class VodHomeState(
     val rows: List<CatalogRow> = emptyList(),
     /** Every group, for Manage VOD Groups (including hidden ones). */
     val groups: List<VodGroupEntry> = emptyList(),
-    val loading: Boolean = true
+    val loading: Boolean = true,
+    /** A tab with no row yet is still being read; do not temporarily switch to the other tab. */
+    val pendingKinds: Set<VodKind> = emptySet(),
+    /** Tidy View is on: Trending rows plus these collections (Genres, Directors). */
+    val tidy: Boolean = false,
+    val collections: List<com.nuvio.tv.domain.model.Collection> = emptyList(),
+    /** Tidy View folders that turned out to have nothing in them. */
+    val emptyFolders: Set<String> = emptySet()
 )
 
 /** One group as Manage VOD Groups shows it. */
@@ -25,8 +32,13 @@ data class VodGroupEntry(
     val visible: Boolean,
     val kind: VodKind,
     /** The sort picked for this group (VodSort name), or null to follow the default sort. */
-    val sort: String? = null
-)
+    val sort: String? = null,
+    /** Automatic display only; [name] and [defaultName] stay raw for saving manual renames. */
+    val cleanedDefaultName: String = defaultName,
+    val manuallyNamed: Boolean = false
+) {
+    val displayName: String get() = if (manuallyNamed || name != defaultName) name else cleanedDefaultName
+}
 
 /** Ids and markers that tie Nuvio's rows and cards back to On Demand. */
 object VodHomeIds {
@@ -81,6 +93,11 @@ object VodHomeIds {
     /** For Home's details look-ups in your addons: the matched title's id (not a TMDB-only match). */
     fun addonId(cardId: String): String? =
         uidOf(cardId)?.let { realIds[it] }?.match?.takeIf { !it.startsWith("tmdb:") }
+
+    /** Lightweight card anchors retain this identity when optional full details are evicted. */
+    internal fun matchId(cardId: String): String? = uidOf(cardId)?.let { realIds[it] }?.match
+
+    internal fun forgetMatch(item: VodItem) { realIds.remove(item.uid); rememberReal(item, null) }
 
     /** The real id a title's custom poster is made from: its match's id, else the provider's TMDB id. */
     fun posterId(item: VodItem, matched: MetaPreview?): String? =

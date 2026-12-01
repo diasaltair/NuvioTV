@@ -10,11 +10,16 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import com.nuvio.tv.domain.model.isSeriesLikeType
+import com.nuvio.tv.ui.screens.home.LocalHomeContinueWatchingDownload
+import com.nuvio.tv.ui.screens.home.contentType
 import com.nuvio.tv.ui.screens.home.continueWatchingItemKey
 
 import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -1231,6 +1236,7 @@ fun ContinueWatchingOptionsDialog(
     onMarkWatched: (() -> Unit)? = null
 ) {
     val isPlayEnabled = LocalPlaybackAvailability.current.canStream(item)
+    val download = LocalHomeContinueWatchingDownload.current(item)
     val title = when (item) {
         is ContinueWatchingItem.InProgress -> item.progress.name
         is ContinueWatchingItem.NextUp -> item.info.name
@@ -1252,6 +1258,19 @@ fun ContinueWatchingOptionsDialog(
             onClick = onDetails,
             focusRequester = detailsFocusRequester
         )
+
+        download?.let { action ->
+            PanelActionRow(
+                label = stringResource(
+                    if (isSeriesLikeType(item.contentType())) R.string.home_action_download_episode
+                    else R.string.home_action_download_movie
+                ),
+                onClick = {
+                    onDismiss()
+                    action()
+                }
+            )
+        }
 
         // Live TV fork: a Calendar "new episode" card can be put off until tomorrow.
         if (item is ContinueWatchingItem.NextUp && item.info.fromCalendar && item.info.isReleaseAlert) {

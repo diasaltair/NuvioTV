@@ -21,10 +21,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,6 +47,11 @@ import com.nuvio.tv.domain.model.LibrarySourceMode
 import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.domain.model.WatchedTitlesMode
 import com.nuvio.tv.domain.model.isSeriesLikeType
+import com.nuvio.tv.data.mediaserver.ServerCatalog
+import com.nuvio.tv.livetv.home.HomeVodPosterActions
+import com.nuvio.tv.livetv.ondemand.PlaylistDownloadPick
+import com.nuvio.tv.livetv.ondemand.VodHomeIds
+import com.nuvio.tv.livetv.ondemand.rememberPlaylistDownloadAction
 import com.nuvio.tv.ui.components.ErrorState
 import com.nuvio.tv.ui.components.LoadingIndicator
 import com.nuvio.tv.ui.components.LocalDimWatchedPosters
@@ -69,8 +76,11 @@ import kotlinx.coroutines.launch
 
 private data class HomePosterOptionsTarget(
     val item: MetaPreview,
-    val addonBaseUrl: String
+    val addonBaseUrl: String,
+    val playlist: HomeVodPosterActions? = null,
 )
+
+internal val LocalHomeContinueWatchingDownload = compositionLocalOf<(ContinueWatchingItem) -> (() -> Unit)?> { { null } }
 
 private const val HOME_STABLE_GATE_TIMEOUT_MS = 5_000L
 internal const val HOME_EMPTY_RETRY_MS = 20_000L
@@ -101,7 +111,10 @@ fun HomeScreen(
     onContinueWatchingPlayManually: (ContinueWatchingItem) -> Unit = onContinueWatchingClick,
     onNavigateToCatalogSeeAll: (String, String, String) -> Unit = { _, _, _ -> },
     onNavigateToFolderDetail: (String, String) -> Unit = { _, _ -> },
-    onNavigateToAddons: () -> Unit = {}
+    onNavigateToAddons: () -> Unit = {},
+    onDownloadCatalogMovie: ((MetaPreview) -> Unit)? = null,
+    onDownloadContinueWatching: ((ContinueWatchingItem) -> Unit)? = null,
+    onDownloadCatalogSeries: ((MetaPreview, String) -> Unit)? = null,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     HeavySetupNoticeHost(
@@ -186,13 +199,43 @@ fun HomeScreen(
     val vodActions = com.nuvio.tv.livetv.home.LocalHomeVodActions.current
     val onCatalogItemLongPress: (MetaPreview, String) -> Unit = remember(vodActions) {
         { item, addonBaseUrl ->
-            val handled = vodActions.longPress(item) { meta, base ->
-                posterOptionsTarget = HomePosterOptionsTarget(meta, base)
+            val handled = vodActions.longPress(item) { meta, base, playlist ->
+                posterOptionsTarget = HomePosterOptionsTarget(meta, base, playlist)
                 viewModel.refreshPosterLibraryStatus(meta, base)
             }
             if (!handled) {
                 posterOptionsTarget = HomePosterOptionsTarget(item, addonBaseUrl)
                 viewModel.refreshPosterLibraryStatus(item, addonBaseUrl)
+            }
+        }
+    }
+
+    // The confirmation, version and folder dialogs outlive a poster or Continue Watching menu.
+    val playlistDownload = rememberPlaylistDownloadAction(scopeKey = "home")
+    val latestPlaylistDownload by rememberUpdatedState(playlistDownload)
+    val latestDownloadContinueWatching by rememberUpdatedState(onDownloadContinueWatching)
+    val continueWatchingDownload: (ContinueWatchingItem) -> (() -> Unit)? = remember {
+        download@{ item ->
+            val id = item.contentId()
+            val type = item.contentType()
+            val season = item.season()
+            val episode = item.episode()
+            if (id.isBlank() || item.shufflePlayback || (item is ContinueWatchingItem.NextUp && !item.info.hasAired)) {
+                return@download null
+            }
+            if (!type.trim().equals("movie", ignoreCase = true) &&
+                !(isSeriesLikeType(type) && season != null && episode != null)
+            ) return@download null
+            val uid = VodHomeIds.uidOf(id)
+            if (uid != null) {
+                { latestPlaylistDownload(PlaylistDownloadPick(uid, season, episode, chooseVersion = true)) }
+            } else {
+                val videoId = when (item) {
+                    is ContinueWatchingItem.InProgress -> item.progress.videoId
+                    is ContinueWatchingItem.NextUp -> item.info.videoId
+                }
+                if (isSeriesLikeType(type) && videoId.isBlank()) return@download null
+                latestDownloadContinueWatching?.let { download -> { download(item) } }
             }
         }
     }
@@ -445,6 +488,7 @@ fun HomeScreen(
                         CompositionLocalProvider(
                             LocalLandscapePosterMode provides
                                 (LocalLandscapePosterMode.current || uiState.modernLandscapePostersEnabled),
+                            LocalHomeContinueWatchingDownload provides continueWatchingDownload,
                             LocalDimWatchedPosters provides
                                 (uiState.watchedTitlesMode != WatchedTitlesMode.SHOW)
                         ) {
@@ -464,20 +508,20 @@ fun HomeScreen(
                                 onCatalogItemLongPress = onCatalogItemLongPress
                             )
 
-                            HomeLayout.GRID -> GridHomeRoute(
-                                viewModel = viewModel,
-                                uiState = uiState,
-                                posterCardStyle = posterCardStyle,
-                                onNavigateToDetail = onNavigateToDetailStable,
-                                onContinueWatchingClick = onContinueWatchingClickStable,
-                                onContinueWatchingStartFromBeginning = onContinueWatchingStartFromBeginningStable,
-                                onContinueWatchingPlayManually = onContinueWatchingPlayManuallyStable,
-                                showContinueWatchingManualPlayOption = effectiveAutoplayEnabled,
-                                onNavigateToCatalogSeeAll = onNavigateToCatalogSeeAllStable,
-                                onNavigateToFolderDetail = onNavigateToFolderDetailStable,
-                                isCatalogItemWatched = isCatalogItemWatched,
-                                onCatalogItemLongPress = onCatalogItemLongPress
-                            )
+                                HomeLayout.GRID -> GridHomeRoute(
+                                    viewModel = viewModel,
+                                    uiState = uiState,
+                                    posterCardStyle = posterCardStyle,
+                                    onNavigateToDetail = onNavigateToDetailStable,
+                                    onContinueWatchingClick = onContinueWatchingClickStable,
+                                    onContinueWatchingStartFromBeginning = onContinueWatchingStartFromBeginningStable,
+                                    onContinueWatchingPlayManually = onContinueWatchingPlayManuallyStable,
+                                    showContinueWatchingManualPlayOption = effectiveAutoplayEnabled,
+                                    onNavigateToCatalogSeeAll = onNavigateToCatalogSeeAllStable,
+                                    onNavigateToFolderDetail = onNavigateToFolderDetailStable,
+                                    isCatalogItemWatched = isCatalogItemWatched,
+                                    onCatalogItemLongPress = onCatalogItemLongPress
+                                )
 
                             HomeLayout.MODERN -> ModernHomeRoute(
                                 viewModel = viewModel,
@@ -559,6 +603,20 @@ fun HomeScreen(
         val item = selectedPoster.item
         val statusKey = homeItemStatusKey(item.id, item.apiType)
         val isSeries = isSeriesLikeType(item.apiType)
+        val isMovie = item.apiType.trim().equals("movie", ignoreCase = true)
+        val playlist = selectedPoster.playlist
+        val download: (() -> Unit)? = when {
+            playlist != null -> when {
+                !playlist.canDownload -> null
+                isSeries -> playlist.openDownloadEpisodes
+                isMovie -> { { playlistDownload(PlaylistDownloadPick(playlist.uid, chooseVersion = true)) } }
+                else -> null
+            }
+            item.id.isBlank() || VodHomeIds.uidOf(item.id) != null || ServerCatalog.isCollection(item.id, item.apiType) -> null
+            isSeries -> onDownloadCatalogSeries?.let { action -> { action(item, selectedPoster.addonBaseUrl) } }
+            isMovie -> onDownloadCatalogMovie?.let { action -> { action(item) } }
+            else -> null
+        }
         HomePosterOptionsDialog(
             title = item.name,
             isInLibrary = uiState.posterLibraryMembership[statusKey] == true,
@@ -571,9 +629,12 @@ fun HomeScreen(
             mixItem = item,
             onDismiss = { posterOptionsTarget = null },
             onDetails = {
-                onNavigateToDetail(item.id, item.apiType, selectedPoster.addonBaseUrl)
                 posterOptionsTarget = null
+                if (playlist != null) playlist.openDetails()
+                else onNavigateToDetail(item.id, item.apiType, selectedPoster.addonBaseUrl)
             },
+            downloadLabel = if (isSeries) R.string.home_action_download_episodes else R.string.home_action_download_movie,
+            onDownload = download?.let { action -> { posterOptionsTarget = null; action() } },
             onToggleLibrary = {
                 viewModel.togglePosterLibrary(item, selectedPoster.addonBaseUrl)
                 posterOptionsTarget = null
@@ -873,6 +934,8 @@ private fun HomePosterOptionsDialog(
     isWatchedPending: Boolean,
     onDismiss: () -> Unit,
     onDetails: () -> Unit,
+    downloadLabel: Int,
+    onDownload: (() -> Unit)?,
     onToggleLibrary: () -> Unit,
     onManageLists: () -> Unit,
     onToggleWatched: () -> Unit,
@@ -896,6 +959,10 @@ private fun HomePosterOptionsDialog(
             onClick = onDetails,
             focusRequester = primaryFocusRequester
         )
+
+        onDownload?.let { action ->
+            PanelActionRow(label = stringResource(downloadLabel), onClick = action)
+        }
 
         PanelActionRow(
             label = if (isInLibrary) {

@@ -19,6 +19,8 @@ internal fun PlayerRuntimeController.attachMpvView(view: NuvioMpvSurfaceView?) {
     // A view that leaves the screen is never shown again. Released here, or its libmpv instance with
     // the demuxer cache, decoders and threads outlives the player when the screen goes first.
     if (mpvView != null) releaseMpvPlayer()
+    pauseWatchStatsPlayback()
+    watchStatsMpvMediaRequested = false
     mpvView = view
 
     if (view == null) return
@@ -57,6 +59,7 @@ private fun PlayerRuntimeController.startMpvOnAttachedView(view: NuvioMpvSurface
                 "playbackSpeed=${_uiState.value.playbackSpeed} surface=attached"
         playbackAnalyticsDiagnostics.recordRawEventLine(playerInitLine)
         TtffTrace.mirror(playerInitLine)
+        watchStatsMpvMediaRequested = true
         view.setPlaybackSpeed(_uiState.value.playbackSpeed)
         view.applyAudioAmplificationDb(_uiState.value.audioAmplificationDb, _uiState.value.nightMode)
         view.applyDialogueBoostDb(_uiState.value.centerMixLevelDb)
@@ -130,6 +133,8 @@ internal fun PlayerRuntimeController.initializeMpvPlayer(
     headers: Map<String, String>,
     allowEngineFailover: Boolean = true
 ) {
+    pauseWatchStatsPlayback()
+    watchStatsMpvMediaRequested = false
     mpvMediaLoadPrepared = true
     prefetchAutoSyncIndex(url, headers) // AutoSync hook
     // Reads the Exo player's session, so it goes before the player is released.
@@ -197,6 +202,7 @@ private fun PlayerRuntimeController.startMpvPlayback(
         playbackAnalyticsDiagnostics.setStartupStartPosition(initialResumePosition)
         view.applyClearKeys(currentClearKeys)
         view.setMedia(url, headers, initialResumePosition)
+        watchStatsMpvMediaRequested = true
         com.nuvio.tv.core.player.PlaybackMemoryFacts.onMpvStarted(mpvHardwareDecodeModeSetting.name.lowercase())
         val playerInitLine =
             "PLAYER_INIT: engine=MPV host=${url.safeMpvTraceHost()} " +
@@ -382,6 +388,7 @@ internal fun PlayerRuntimeController.pauseForLifecycle() {
     }
     // Mark we're in background so onPlayerError can defer recovery to onResume.
     isInBackground = true
+    pauseWatchStatsPlayback()
 
     // Release the session while backgrounded so Bluetooth controls cannot resume playback.
     releaseMediaSession()
@@ -941,6 +948,7 @@ internal fun PlayerRuntimeController.setPlaybackSpeedInternal(speed: Float) {
 
 internal fun PlayerRuntimeController.setPlaybackPaused(paused: Boolean) {
     if (isUsingMpvEngine()) {
+        if (paused) pauseWatchStatsPlayback()
         mpvView?.setPaused(paused)
         _uiState.update { it.copy(isPlaying = !paused) }
         refreshMpvMediaSession()

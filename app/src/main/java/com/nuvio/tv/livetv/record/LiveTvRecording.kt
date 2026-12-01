@@ -39,7 +39,16 @@ data class LiveTvRecording(
     /** Catch-up: how long the whole download should be (show plus extra time), in seconds; 0 = not known. */
     val expectedSec: Double = 0.0,
     /** Recorded by another TV that uses the same network folder (shown here, not saved by this TV). */
-    val fromOtherTv: Boolean = false
+    val fromOtherTv: Boolean = false,
+    /** Kept for good: "Delete recordings after" never removes it. */
+    val keepForever: Boolean = false,
+    val commercialScanPending: Boolean = false,
+    /** Verified Comskip EDL for this recording's playback timeline. Empty means no usable breaks. */
+    val detectedCommercials: String? = null,
+    /** Breaks the last commercial check found (-1: never checked, or checked before this was kept). */
+    val commercialBreakCount: Int = -1,
+    /** The last commercial check couldn't finish (the detector failed every try). */
+    val commercialScanFailed: Boolean = false
 ) {
     val isRecording: Boolean get() = status == RecordingStatus.RECORDING
 
@@ -55,6 +64,11 @@ data class LiveTvRecording(
         put("seriesId", seriesId ?: "")
         put("fromCatchup", fromCatchup)
         put("expectedSec", expectedSec)
+        put("keepForever", keepForever)
+        if (commercialScanPending) put("commercialScanPending", true)
+        detectedCommercials?.let { put("detectedCommercials", it) }
+        if (commercialBreakCount >= 0) put("commercialBreakCount", commercialBreakCount)
+        if (commercialScanFailed) put("commercialScanFailed", true)
     }
 
     companion object {
@@ -79,7 +93,13 @@ data class LiveTvRecording(
                 dir = dir,
                 seriesId = o.optString("seriesId").ifBlank { null },
                 fromCatchup = o.optBoolean("fromCatchup", false),
-                expectedSec = o.optDouble("expectedSec", 0.0).takeIf { !it.isNaN() } ?: 0.0
+                expectedSec = o.optDouble("expectedSec", 0.0).takeIf { !it.isNaN() } ?: 0.0,
+                keepForever = o.optBoolean("keepForever", false),
+                commercialScanPending = o.optBoolean("commercialScanPending", false),
+                detectedCommercials = if (o.isNull("detectedCommercials")) null else
+                    o.optString("detectedCommercials").takeIf { it.length <= RecordingCommercials.MAX_EDL_BYTES },
+                commercialBreakCount = o.optInt("commercialBreakCount", -1).coerceAtLeast(-1),
+                commercialScanFailed = o.optBoolean("commercialScanFailed", false)
             )
         }.getOrNull()
     }

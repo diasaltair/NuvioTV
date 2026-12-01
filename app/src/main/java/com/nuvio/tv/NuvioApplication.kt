@@ -10,6 +10,7 @@ import coil3.SingletonImageLoader
 import coil3.imageLoader
 import com.nuvio.tv.core.image.CustomPosterFallbackInterceptor
 import com.nuvio.tv.core.image.PlaybackImageCache
+import com.nuvio.tv.core.image.HardwareBitmapSettingInterceptor
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.gif.GifDecoder
@@ -30,6 +31,10 @@ import com.nuvio.tv.core.network.NoDelaySocketFactory
 import com.nuvio.tv.core.network.ServerTrust
 import com.nuvio.tv.core.network.imageNetworkFetcherFactory
 import com.nuvio.tv.core.network.withServerTrust
+import com.nuvio.tv.core.network.imageConnectivityChecker
+import com.nuvio.tv.core.player.LibassWorkerPolicy
+import com.nuvio.tv.data.local.ImagePerformancePreferences
+import com.nuvio.tv.data.local.SentrySettingsDataStore
 import com.nuvio.tv.data.mediaserver.ServerUserStateProjection
 import com.nuvio.tv.data.simkl.SimklAnimeIdPreferenceHolder
 import dagger.hilt.android.HiltAndroidApp
@@ -60,6 +65,7 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
     @Inject lateinit var reportOutbox: com.nuvio.tv.data.repository.ReportOutbox
     @Inject lateinit var reportStatusChecker: com.nuvio.tv.data.repository.ReportStatusChecker
     @Inject lateinit var screensaverController: com.nuvio.tv.core.player.ScreensaverController
+    @Inject lateinit var onDemandAdultGuard: com.nuvio.tv.livetv.ondemand.OnDemandAdultGuard
 
     companion object {
         private const val CACHE_TAG = "NuvioCache"
@@ -124,6 +130,7 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
     override fun attachBaseContext(base: Context) {
         com.nuvio.tv.core.util.ArcDispatchers.configure(base)
         super.attachBaseContext(base)
+        LibassWorkerPolicy.apply(base)
     }
 
     // Files read on the screen thread while the app is set up: opened here first so they load in parallel.
@@ -162,6 +169,8 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
             java.util.function.Consumer { line -> com.nuvio.tv.livetv.model.LiveTvLoadReport.add(line) }
         // ...and whether it's on and which profile (at start and whenever it changes).
         com.nuvio.tv.livetv.data.VpnReportLines.start()
+        // ...and whether video is playing (the VPN only checks for a stall while something plays).
+        com.nuvio.tv.livetv.data.VpnPlaybackSignal.start()
         // The DNS setting (Live TV settings), before any Live TV or player request.
         com.nuvio.tv.livetv.data.ForkDns.init(this)
         androidTvChannelSyncService.start()
@@ -171,6 +180,8 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
         serverUserStateProjection.start()
         reportOutbox.start()
         reportStatusChecker.start()
+        // Live TV fork: adult On Demand titles never stay in Continue watching.
+        onDemandAdultGuard.start()
         // Load locale synchronously so it's available before Activity.attachBaseContext.
         // SharedPreferences reads are fast (cached in memory after first access).
         val tag = getSharedPreferences("app_locale", Context.MODE_PRIVATE)
@@ -281,6 +292,13 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
                         if (::plexArtworkSigner.isInitialized) plexArtworkSigner else null
                     }
                 )
+                // Live TV fork: pictures asked for in the app's name. Some sites (Wikimedia, where many
+                // playlists and guides take channel logos) answer 403 to OkHttp's own user agent.
+                .addInterceptor { chain ->
+                    val request = chain.request()
+                    if (request.header("User-Agent") != null) chain.proceed(request)
+                    else chain.proceed(request.newBuilder().header("User-Agent", "Nuvio/${BuildConfig.VERSION_NAME}").build())
+                }
                 .addInterceptor { chain ->
                     try {
                         chain.proceed(chain.request())

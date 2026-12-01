@@ -899,6 +899,8 @@ internal fun ModernRowSection(
     onLoadMoreCatalog: (String, String, String) -> Unit,
     onBackdropInteraction: () -> Unit,
     onExpandedCatalogFocusKeyChange: (String?) -> Unit,
+    /** Holding OK on a collection folder (null = nothing happens, as on Home). */
+    onFolderLongPress: ((String, String) -> Unit)? = null,
     sharedPlaceholderShimmerOffsetState: State<Float>?,
     itemFocusRequesters: StableRef<MutableMap<Int, FocusRequester>> = StableRef(mutableMapOf())
 ) {
@@ -1738,7 +1740,10 @@ private fun ModernCarouselCard(
     val useLandscapeAsExpanded = focusedPosterBackdropExpandEnabled && isBackdropExpanded &&
         !alwaysShowLandscapeClearlogo &&
         !item.metaPreview?.landscapePoster.isNullOrBlank()
-    val baseImageUrl = if (focusedPosterBackdropExpandEnabled && isBackdropExpanded) {
+    val baseImageUrl = if (payload?.textCardTint != null) {
+        // A name-only card (Tidy View's genres): no picture, the hero keeps its own.
+        null
+    } else if (focusedPosterBackdropExpandEnabled && isBackdropExpanded) {
         if (useLandscapeOverlayTreatment) {
             if (effectiveIgnoreLandscapePoster) {
                 effectiveBackdropUrl ?: item.heroPreview.backdrop ?: item.imageUrl ?: item.heroPreview.poster
@@ -2053,6 +2058,8 @@ private fun ModernCarouselCard(
                             requestWidthPx = requestWidthPx,
                             requestHeightPx = requestHeightPx
                         )
+                    } else if (payload?.textCardTint != null) {
+                        com.nuvio.tv.ui.components.TextFolderCardFace(title = item.title, tint = payload.textCardTint, locked = payload.textCardLocked)
                     } else if (hasImage && !posterFailed) {
                         val watchedDim = watchedPosterDim(isWatched, focusedState)
                         WatchedPosterTint(watchedDim) { watchedFilter ->

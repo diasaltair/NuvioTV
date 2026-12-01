@@ -1057,19 +1057,35 @@ private fun PlayerRuntimeController.openExternalStreamInBrowser(
 internal fun PlayerRuntimeController.switchToSourceStream(
     stream: Stream,
     /** Dead-source failover rather than the user's pick; keeps an autoplayed episode marked as autoplayed. */
-    automatic: Boolean = false
+    automatic: Boolean = false,
+    recoveringPlayback: Boolean = false
 ) {
     if (!automatic) {
         deadSourceFailoverCount = 0
         serverDeadAnswerRetried.clear()
     }
-    if (resolveUsenetForSwitch(stream, fromEpisodePanel = false)) return
+    if (resolveUsenetForSwitch(stream, fromEpisodePanel = false, recoveringPlayback = recoveringPlayback)) return
     liveWindowRecovery.reset()
     sourceStreamsScope?.cancel()
     sourceStreamsScope = null
     sourceStreamsJob = null
     streamRepository.setLocalPluginSearchPaused(true)
     if (openExternalStreamInBrowser(stream = stream, fromEpisodePanel = false)) {
+        return
+    }
+
+    if (stream.serverTarget != null && stream.getStreamUrl().isNullOrBlank()) {
+        debridResolveJob?.cancel()
+        _uiState.update { it.copy(isLoadingSourceStreams = true, sourceStreamsError = null) }
+        debridResolveJob = scope.launch {
+            val prepared = prepareServerStream(stream)
+            debridResolveJob = null
+            if (prepared != null) {
+                switchToSourceStream(prepared, recoveringPlayback)
+            } else {
+                _uiState.update { it.copy(isLoadingSourceStreams = false) }
+            }
+        }
         return
     }
 
@@ -1080,7 +1096,7 @@ internal fun PlayerRuntimeController.switchToSourceStream(
             val resolved = resolveYouTubeStream(stream)
             debridResolveJob = null
             if (resolved != null) {
-                switchToSourceStream(resolved)
+                switchToSourceStream(resolved, recoveringPlayback)
             } else {
                 _uiState.update {
                     it.copy(
@@ -1116,9 +1132,9 @@ internal fun PlayerRuntimeController.switchToSourceStream(
             val resolved = resolveDirectDebridStreamIfNeeded(stream, currentSeason, currentEpisode)
             debridResolveJob = null
             if (resolved != null && !resolved.getStreamUrl().isNullOrBlank()) {
-                switchToSourceStream(resolved, automatic)
+                switchToSourceStream(resolved, automatic, recoveringPlayback)
             } else if (resolved != null) {
-                switchToTorrentSourceStream(resolved)
+                switchToTorrentSourceStream(resolved, recoveringPlayback)
             } else {
                 _uiState.update {
                     it.copy(
@@ -1140,7 +1156,7 @@ internal fun PlayerRuntimeController.switchToSourceStream(
                 val resolved = resolveDirectDebridStreamIfNeeded(stream, currentSeason, currentEpisode)
                 if (resolved != null && !resolved.getStreamUrl().isNullOrBlank()) {
                     debridResolveJob = null
-                    switchToSourceStream(resolved, automatic)
+                    switchToSourceStream(resolved, automatic, recoveringPlayback)
                 } else if (automatic) {
                     debridResolveJob = null
                     _uiState.update { it.copy(isLoadingSourceStreams = false) }
@@ -1178,6 +1194,7 @@ internal fun PlayerRuntimeController.switchToSourceStream(
 
     resetLoadingOverlayForNewStream()
     releasePlayer(flushPlaybackState = false)
+    if (!recoveringPlayback) resetWatchStatsPlayback()
 
     val wasAutoPlayed = currentEpisodeAutoPlayed
     applySelectedStreamState(
@@ -1372,7 +1389,8 @@ internal fun PlayerRuntimeController.selectEpisodesSeason(season: Int) {
 
 @androidx.annotation.OptIn(UnstableApi::class)
 private fun PlayerRuntimeController.switchToTorrentSourceStream(
-    stream: Stream
+    stream: Stream,
+    recoveringPlayback: Boolean
 ) {
     val infoHash = stream.getEffectiveInfoHash() ?: return
     sourceStreamsScope?.cancel()
@@ -1384,6 +1402,7 @@ private fun PlayerRuntimeController.switchToTorrentSourceStream(
     flushPlaybackSnapshotForSwitchOrExit()
     resetLoadingOverlayForNewStream()
     releasePlayer(flushPlaybackState = false)
+    if (!recoveringPlayback) resetWatchStatsPlayback()
     hasRetriedCurrentStreamAfter416 = false
     errorRetryCount = 0
     subtitleDisabledByPersistedPreference = false
@@ -1962,6 +1981,8 @@ internal fun PlayerRuntimeController.switchToEpisodeStream(
     // Pause current playback immediately so the old stream doesn't continue
     // playing audio/video in the background while the new episode is being prepared.
     _exoPlayer?.stop()
+    resetWatchStatsPlayback()
+    cancelAfrPreflight()
 
     val newHeaders = PlayerMediaSourceFactory.sanitizeHeaders(
         stream.behaviorHints?.proxyHeaders?.request
@@ -2156,6 +2177,7 @@ private fun PlayerRuntimeController.switchToEpisodeStreamCommon(
 
     resetLoadingOverlayForNewStream()
     releasePlayer(flushPlaybackState = false)
+    resetWatchStatsPlayback()
 
     applyStreamMetadata(stream)
     currentFilename = stream.behaviorHints?.filename
@@ -2657,20 +2679,26 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
                 // scrape, so the timeout/auto-select machinery below is
                 // untouched. A miss, an expired entry or a join timeout falls
                 // through to the live flow.
-                //
-                // The win is not only the scrape: with a hit, searchSettled
-                // completes almost immediately and the bounded
-                // streamAutoPlayTimeoutSeconds wait is skipped rather than served.
-                com.nuvio.tv.core.stream.StreamPrefetchCache.streamsFor(
-                    repository = streamRepository,
+                com.nuvio.tv.livetv.ondemand.OnDemandStreams.withOnDemand(
+                    // Live TV fork: your provider's next episode (📡 On Demand) is a candidate too.
+                    context = context,
+                    source = com.nuvio.tv.core.stream.StreamPrefetchCache.streamsFor(
+                        repository = streamRepository,
+                        type = type,
+                        videoId = nextVideo.id,
+                        season = nextVideo.season,
+                        episode = nextVideo.episode,
+                        priorityBingeGroup = currentStreamBingeGroup,
+                        preferredPluginOnly = continuingPlugin,
+                        continuePluginOnly = continuingPlugin,
+                        contentId = contentId
+                    ),
                     type = type,
                     videoId = nextVideo.id,
                     season = nextVideo.season,
                     episode = nextVideo.episode,
-                    priorityBingeGroup = currentStreamBingeGroup,
-                    preferredPluginOnly = continuingPlugin,
-                    continuePluginOnly = continuingPlugin,
-                    contentId = contentId
+                    title = navigationArgs.contentName ?: navigationArgs.title,
+                    year = navigationArgs.year
                 ).collect { result ->
                     when (result) {
                         is NetworkResult.Success -> {

@@ -104,7 +104,7 @@ internal fun PlayerRuntimeController.tryRefreshExpiredLinkAfterError(
         val wasAutoSelected = failedUrl == autoSelectedSourceUrl
         if (savedPosition > 0L) _uiState.update { it.copy(pendingSeekPosition = savedPosition) }
         // Saves the fresh link for reuse and resumes from the saved position.
-        switchToSourceStream(refreshed, automatic = true)
+        switchToSourceStream(refreshed, automatic = true, recoveringPlayback = true)
         if (wasAutoSelected) autoSelectedSourceUrl = currentStreamUrl
     }
     return true

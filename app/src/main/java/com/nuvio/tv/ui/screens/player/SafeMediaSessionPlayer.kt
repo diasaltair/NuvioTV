@@ -2,6 +2,7 @@ package com.nuvio.tv.ui.screens.player
 
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
+import com.nuvio.tv.core.player.MovieStartupTrace
 
 /**
  * Wraps a [Player] so that [getBufferedPercentage] never throws when
@@ -11,7 +12,14 @@ import androidx.media3.common.Player
 internal class SafeMediaSessionPlayer(
     player: Player,
     private val onSessionPlayPause: (playing: Boolean) -> Unit = {},
+    private val startup: MovieStartupTrace.Attempt? = null
 ) : ForwardingPlayer(player) {
+
+    override fun addListener(listener: Player.Listener) =
+        super.addListener(startup?.let { PlaybackStateTimingListener(listener, it) } ?: listener)
+
+    override fun removeListener(listener: Player.Listener) =
+        super.removeListener(startup?.let { PlaybackStateTimingListener(listener, it) } ?: listener)
 
     override fun play() {
         onSessionPlayPause(true)

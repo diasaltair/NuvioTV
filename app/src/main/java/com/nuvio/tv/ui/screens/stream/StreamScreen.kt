@@ -95,6 +95,8 @@ import com.nuvio.tv.core.streams.StreamBadgePlacement
 import com.nuvio.tv.core.streams.StreamBadgeSettings
 import com.nuvio.tv.data.local.PlayerPreference
 import com.nuvio.tv.domain.model.Stream
+import com.nuvio.tv.livetv.ondemand.rememberCatalogDownloadAction
+import com.nuvio.tv.livetv.ondemand.rememberPlaylistDownloadAction
 import com.nuvio.tv.ui.components.SourceChipItem
 import com.nuvio.tv.ui.components.SourceChipStatus
 import com.nuvio.tv.ui.components.P2pConsentDialog
@@ -151,6 +153,9 @@ fun StreamScreen(
     val pluginNames by viewModel.pluginNames.collectAsStateWithLifecycle()
     var showPluginBreakdown by remember { mutableStateOf(false) }
     val watchProgress by viewModel.watchProgress.collectAsStateWithLifecycle()
+    val downloadMode = viewModel.downloadMode
+    val downloadAction = if (downloadMode) rememberCatalogDownloadAction() else null
+    val onDemandDownloadAction = if (downloadMode) rememberPlaylistDownloadAction("stream-list") else null
     val resumeProgress = streamResumeProgress(watchProgress, startFromBeginning)
     val resumePositionMs = resumeProgress?.position?.takeIf { it > 0L }
     val resumePercent = resumeProgress?.progressPercentage?.takeIf { it > 0f }
@@ -162,6 +167,8 @@ fun StreamScreen(
         resumePercent != null -> stringResource(R.string.stream_resume_from_percent, (resumePercent * 100).toInt())
         else -> null
     }
+    val sharedStream = if (downloadMode) null else viewModel.sharedStream.collectAsStateWithLifecycle().value
+    val partySource = if (downloadMode) null else viewModel.partySource.collectAsStateWithLifecycle().value
     val playerPreference by viewModel.playerPreference.collectAsStateWithLifecycle(
         initialValue = null
     )
@@ -319,6 +326,7 @@ fun StreamScreen(
     }
 
     LaunchedEffect(uiState.autoPlayStream) {
+        if (downloadMode) return@LaunchedEffect
         val stream = uiState.autoPlayStream ?: return@LaunchedEffect
         // User aborted the auto-next chain that navigated here — don't auto-launch; show the list.
         if (viewModel.isAutoNextContinuationAborted()) {
@@ -354,7 +362,7 @@ fun StreamScreen(
     // Once streams are resolved, release the MainActivity auto-next loader so it doesn't
     // mask this screen (whether it auto-launches a player or shows the manual list).
     LaunchedEffect(uiState.isLoading) {
-        if (!uiState.isLoading) {
+        if (!downloadMode && !uiState.isLoading) {
             viewModel.dismissExternalAutoNextOverlay(
                 forceRelease = !uiState.isDirectAutoPlayFlow ||
                     playerPreference != PlayerPreference.EXTERNAL
@@ -363,6 +371,7 @@ fun StreamScreen(
     }
 
     LaunchedEffect(uiState.autoPlayPlaybackInfo) {
+        if (downloadMode) return@LaunchedEffect
         val playbackInfo = uiState.autoPlayPlaybackInfo ?: return@LaunchedEffect
         // User aborted the auto-next chain that navigated here — don't auto-launch; show the list.
         if (viewModel.isAutoNextContinuationAborted()) {
@@ -423,12 +432,12 @@ fun StreamScreen(
         }
     }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 // Always dismiss overlay and stop tracking on resume
                 // covers both ActivityResult path and fire-and-forget path.
-                viewModel.stopExternalPlayerTracking()
+                if (!downloadMode) viewModel.stopExternalPlayerTracking()
                 viewModel.onEvent(StreamScreenEvent.OnResume)
                 if (pendingRestoreOnResume) {
                     restoreFocusedStream = true
@@ -443,7 +452,7 @@ fun StreamScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            viewModel.abandonPendingUsenetPlayback()
+            if (!downloadMode) viewModel.abandonPendingUsenetPlayback()
         }
     }
 
@@ -573,6 +582,7 @@ fun StreamScreen(
                     pluginFooter = pluginSearchSummary?.takeIf { it.total > 0 }?.let { summary ->
                         { PluginSearchSummaryRow(summary = summary, onClick = { showPluginBreakdown = true }) }
                     },
+                    downloadMode = downloadMode,
                     isLoading = uiState.isLoading,
                     resumeText = resumeText,
                     error = uiState.error,
@@ -600,18 +610,24 @@ fun StreamScreen(
                         if (currentIndex >= 0) {
                             focusedStreamIndex = currentIndex
                         }
-                        streamSelectJob = scope.coroutineLaunch {
-                            val playbackInfo = viewModel.resolveStreamForPlayback(
-                                stream = stream,
-                                progressPercent = (resumePercent?.toDouble() ?: 0.0) * 100.0
-                            )
-                            if (playbackInfo != null) {
-                                viewModel.persistBingeGroupForStream(stream)
-                                // Warm the connection while the player is built.
-                                viewModel.prewarmSelectedPlayback(playbackInfo)
-                                pendingRestoreOnResume = true
-                                routePlayback(playbackInfo)
-                                viewModel.onEvent(StreamScreenEvent.OnAutoPlayConsumed)
+                        if (downloadAction != null) {
+                            val onDemandPick = viewModel.onDemandDownloadPick(stream)
+                            if (onDemandPick != null) onDemandDownloadAction?.invoke(onDemandPick)
+                            else viewModel.catalogDownloadPick(stream)?.let(downloadAction)
+                        } else {
+                            streamSelectJob = scope.coroutineLaunch {
+                                val playbackInfo = viewModel.resolveStreamForPlayback(
+                                    stream = stream,
+                                    progressPercent = (resumePercent?.toDouble() ?: 0.0) * 100.0
+                                )
+                                if (playbackInfo != null) {
+                                    viewModel.persistBingeGroupForStream(stream)
+                                    // Warm the connection while the player is built.
+                                    viewModel.prewarmSelectedPlayback(playbackInfo)
+                                    pendingRestoreOnResume = true
+                                    routePlayback(playbackInfo)
+                                    viewModel.onEvent(StreamScreenEvent.OnAutoPlayConsumed)
+                                }
                             }
                         }
                     },
@@ -635,10 +651,12 @@ fun StreamScreen(
             }
         }
 
-        RewatchPromptOverlay(
-            repository = viewModel.rewatchConsentRepository,
-            isLocalHost = true
-        )
+        if (!downloadMode) {
+            RewatchPromptOverlay(
+                repository = viewModel.rewatchConsentRepository,
+                isLocalHost = true
+            )
+        }
 
         // Player choice dialog for "Ask every time" preference
         if (showPlayerChoiceDialog && pendingPlaybackInfo != null) {
@@ -892,6 +910,7 @@ private const val FOCUS_WARM_SETTLE_MS = 500L
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun RightStreamSection(
+    downloadMode: Boolean,
     isLoading: Boolean,
     resumeText: String?,
     error: String?,
@@ -1091,7 +1110,7 @@ private fun RightStreamSection(
                     }
                     streams.isEmpty() -> {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            EmptyState()
+                            EmptyState(downloadMode)
                             if (pluginFooter != null) {
                                 Box(modifier = Modifier.widthIn(max = 640.dp).padding(horizontal = NuvioTheme.spacing.lg)) {
                                     pluginFooter()
@@ -1235,14 +1254,16 @@ private fun ErrorState(
 }
 
 @Composable
-private fun EmptyState() {
+private fun EmptyState(downloadMode: Boolean) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
         modifier = Modifier.padding(NuvioTheme.spacing.xxl)
     ) {
         Text(
-            text = stringResource(R.string.stream_no_streams),
+            text = stringResource(
+                if (downloadMode) R.string.catalog_download_no_sources else R.string.stream_no_streams
+            ),
             style = MaterialTheme.typography.bodyLarge,
             color = NuvioTheme.extendedColors.textSecondary,
             textAlign = TextAlign.Center
@@ -1251,7 +1272,9 @@ private fun EmptyState() {
         Spacer(modifier = Modifier.height(NuvioTheme.spacing.md))
 
         Text(
-            text = stringResource(R.string.stream_no_streams_hint),
+            text = stringResource(
+                if (downloadMode) R.string.catalog_download_no_sources_hint else R.string.stream_no_streams_hint
+            ),
             style = MaterialTheme.typography.bodyMedium,
             color = NuvioTheme.extendedColors.textSecondary,
             textAlign = TextAlign.Center

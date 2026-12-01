@@ -55,6 +55,8 @@ import kotlinx.coroutines.yield
 import com.nuvio.tv.core.network.IPv4FirstDns
 import com.nuvio.tv.core.network.NoDelaySocketFactory
 import com.nuvio.tv.core.player.VodCacheSizing
+import com.nuvio.tv.core.player.MovieStartupStep
+import com.nuvio.tv.core.player.MovieStartupTrace
 import com.nuvio.tv.data.local.PlayerSettings
 import com.nuvio.tv.data.local.VodCacheSizeMode
 import com.nuvio.tv.ui.screens.player.RedirectHeaders.keepHeadersOnRedirect
@@ -411,7 +413,8 @@ internal class PlayerMediaSourceFactory(
         mediaMetadata: androidx.media3.common.MediaMetadata? = null,
         cacheKey: String? = null,
         bluray: BlurayPlaylistResolver.RemoteLayout? = null,
-        clearKeys: String? = null
+        clearKeys: String? = null,
+        startupTrace: MovieStartupTrace.Attempt? = null
     ): MediaSource {
         notePlaybackStart(url)
         val sanitizedHeaders = sanitizeHeaders(headers)
@@ -580,7 +583,10 @@ internal class PlayerMediaSourceFactory(
             else -> PlaybackLanes.clear()
         }
         val progressiveUpstreamFactory: DataSource.Factory =
-            RedirectReportingDataSource.Factory(networkProgressiveFactory, url) { resolvedUrl ->
+            RedirectReportingDataSource.Factory(
+                networkProgressiveFactory, url,
+                startupTrace = if (isHls || isDash) null else startupTrace
+            ) { resolvedUrl ->
                 onStreamRedirected?.invoke(url, resolvedUrl)
             }
 
@@ -935,6 +941,7 @@ internal class PlayerMediaSourceFactory(
             .setEventListener(object : CacheDataSource.EventListener {
                 override fun onCachedBytesRead(cacheSizeBytes: Long, cachedBytesRead: Long) {
                     vodCacheBytesReadFromCache.addAndGet(cachedBytesRead)
+                    if (cachedBytesRead > 0) startupTrace?.mark(MovieStartupStep.CACHE_READ)
                 }
 
                 override fun onCacheIgnored(reason: Int) {

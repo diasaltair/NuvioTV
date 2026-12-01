@@ -450,6 +450,7 @@ data class PlayerSettings(
 
     // Networking
     val bufferEngineEnabled: Boolean = false,
+    val adaptiveVodBufferEnabled: Boolean = false,
     val parallelNetworkEnabled: Boolean = false,
     val autoSpeedupEnabled: Boolean = true,
     /** When true the device memory budget caps the buffer; when false Target Buffer Size drives it. */
@@ -980,6 +981,7 @@ class PlayerSettingsDataStore @Inject constructor(
     private val vodCacheSizeMbKey = intPreferencesKey("vod_cache_size_mb")
     private val useParallelConnectionsKey = booleanPreferencesKey("use_parallel_connections")
     private val bufferEngineEnabledKey = booleanPreferencesKey("buffer_engine_enabled")
+    private val adaptiveVodBufferEnabledKey = booleanPreferencesKey("adaptive_vod_buffer_enabled")
     private val parallelNetworkEnabledKey = booleanPreferencesKey("parallel_network_enabled")
     private val autoSpeedupEnabledKey = booleanPreferencesKey("auto_speedup_enabled")
     private val allowLargeTargetBufferKey = booleanPreferencesKey("allow_large_target_buffer")
@@ -1068,7 +1070,7 @@ class PlayerSettingsDataStore @Inject constructor(
         }
     }
 
-    private suspend fun migrateProfile(profileId: Int) {
+    internal suspend fun migrateProfile(profileId: Int) {
         factory.get(profileId, FEATURE).edit { prefs ->
                 val loadControlMigrated = prefs.typed(migrationLoadControlDefaultsAlignedDoneKey) ?: false
                 if (!loadControlMigrated) {
@@ -1557,6 +1559,7 @@ class PlayerSettingsDataStore @Inject constructor(
                 vodCacheSizeMb = (prefs.typed(vodCacheSizeMbKey) ?: PlayerSettings.DEFAULT_VOD_CACHE_SIZE_MB).coerceIn(PlayerSettings.MIN_VOD_CACHE_SIZE_MB, PlayerSettings.MAX_VOD_CACHE_SIZE_MB),
                 useParallelConnections = prefs.typed(useParallelConnectionsKey) ?: PlayerSettings.DEFAULT_USE_PARALLEL_CONNECTIONS,
                 bufferEngineEnabled = prefs.typed(bufferEngineEnabledKey) ?: false,
+                adaptiveVodBufferEnabled = prefs.typed(adaptiveVodBufferEnabledKey) ?: false,
                 parallelNetworkEnabled = prefs.typed(parallelNetworkEnabledKey) ?: false,
                 autoSpeedupEnabled = prefs.typed(autoSpeedupEnabledKey) ?: true,
                 allowLargeTargetBuffer = prefs.typed(allowLargeTargetBufferKey) ?: PlayerSettings.DEFAULT_ALLOW_LARGE_TARGET_BUFFER,
@@ -2826,6 +2829,7 @@ class PlayerSettingsDataStore @Inject constructor(
 
     suspend fun resetBufferSettingsToDefaults() {
         store().edit { prefs ->
+            prefs.remove(adaptiveVodBufferEnabledKey)
             // Native exo installs its own buffer profile when it is turned on, so resetting to the
             // exo custom values here would leave the mode running on settings it never chose.
             val nativeEnabled = prefs.typed(nuvioPerformanceModeEnabledKey) ?: false
@@ -2879,6 +2883,10 @@ class PlayerSettingsDataStore @Inject constructor(
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     internal suspend fun setBufferEngineEnabled(enabled: Boolean, profileId: Int) {
         store(profileId).edit { it[bufferEngineEnabledKey] = enabled }
+    }
+
+    suspend fun setAdaptiveVodBufferEnabled(enabled: Boolean) {
+        store().edit { it[adaptiveVodBufferEnabledKey] = enabled }
     }
 
     suspend fun setParallelNetworkEnabled(enabled: Boolean) = setParallelNetworkEnabled(enabled, profileManager.activeProfileId.value)

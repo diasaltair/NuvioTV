@@ -60,6 +60,8 @@ import com.nuvio.tv.domain.repository.MetaRepository
 import com.nuvio.tv.domain.repository.StreamRepository
 import com.nuvio.tv.domain.repository.WatchProgressRepository
 import androidx.media3.session.MediaSession
+import com.nuvio.tv.core.player.MovieStartupStep
+import com.nuvio.tv.core.player.MovieStartupTrace
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -73,6 +75,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.nuvio.tv.core.util.withAppLocale
+import com.nuvio.tv.data.watchstats.WatchActivity
+import com.nuvio.tv.data.watchstats.WatchStatsRepository
+import com.nuvio.tv.data.watchstats.WatchStatsSession
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -120,6 +125,8 @@ class PlayerRuntimeController(
     internal val serverPlayback: ServerPlayback,
     internal val serverStreams: ServerStreams,
     internal val usenetSourceSettings: com.nuvio.tv.core.usenet.UsenetSourceSettings,
+    internal val party: com.nuvio.tv.core.party.PartyRepository,
+    internal val watchStatsRepository: WatchStatsRepository,
     internal val profileId: Int,
     internal val savedStateHandle: SavedStateHandle,
     internal val scope: CoroutineScope
@@ -127,6 +134,10 @@ class PlayerRuntimeController(
 
     /** Resolved once so every `context.getString(...)` here follows the app language. */
     internal val context: Context = context.withAppLocale()
+    internal val watchStatsSession = WatchStatsSession(watchStatsRepository, scope)
+    internal var watchStatsActivity: WatchActivity? = null
+    // MPV keeps reporting the previous file while a replacement is being resolved.
+    internal var watchStatsMpvMediaRequested = false
 
     companion object {
         private val CONVERTIBLE_DV_PROFILES = setOf("5", "7")
@@ -361,6 +372,7 @@ class PlayerRuntimeController(
     internal var currentVideoCodecClose: com.nuvio.tv.core.player.VideoCodecClose? = null
 
     fun stopAndRelease() {
+        movieStartupAttempt?.mark(MovieStartupStep.STOP)
         val timing = com.nuvio.tv.core.player.PlayerTeardownTiming(
             com.nuvio.tv.core.player.PlayerTeardownTiming.SITE_EXIT
         )
@@ -417,6 +429,7 @@ class PlayerRuntimeController(
         teardownTiming = timing
         try {
             releasePlayer(flushPlaybackState = true, trimBufferInBackground = true)
+            resetWatchStatsPlayback()
         } finally {
             teardownTiming = null
         }
@@ -430,18 +443,12 @@ class PlayerRuntimeController(
         if (!handedOff || stillOut.decrementAndGet() == 0) noteTeardownTiming(timing)
     }
 
-    // These are process wide, so without this the exited player stays reachable until the next one
-    // replaces them; the identity checks keep a player that has already started from losing its own.
     private fun releaseProcessWideReferences() {
         if (PlayerMemoryReporter.bufferedAheadProvider === bufferedAheadProvider) {
             PlayerMemoryReporter.bufferedAheadProvider = null
         }
         if (PlayerMediaSourceFactory.vodCachePlayheadBytesProvider === vodCachePlayheadBytesProvider) {
             PlayerMediaSourceFactory.vodCachePlayheadBytesProvider = null
-        }
-        val ownAllocator = _loadControl?.allocator
-        if (ownAllocator != null && NuvioExoPlayerPerformanceHelper.liveAllocator === ownAllocator) {
-            NuvioExoPlayerPerformanceHelper.liveAllocator = null
         }
     }
 
@@ -662,7 +669,7 @@ class PlayerRuntimeController(
     internal val playbackIssueReportRequestVersion = AtomicLong(0L)
     internal var reportPanelResumeOnClose = false
     internal var frameListenerPlayer: Any? = null
-    internal val playbackAnalyticsDiagnostics = PlayerPlaybackAnalyticsDiagnostics()
+    internal val playbackAnalyticsDiagnostics = PlayerPlaybackAnalyticsDiagnostics(memorySnapshotProvider = this::captureOnDemandPlaybackMemorySnapshot)
     internal val skippedFrameTally = PlaybackSkippedFrameTally()
     internal val loadingDiagnosticEvents: ArrayDeque<PlayerLoadingDiagnosticEvent> = ArrayDeque()
     internal val loadingDiagnosticRawEventLines: ArrayDeque<String> = ArrayDeque()
@@ -900,10 +907,11 @@ class PlayerRuntimeController(
     }
     internal var loudnessEnhancer: LoudnessEnhancer? = null
     internal var trackSelector: DefaultTrackSelector? = null
+    @Volatile internal var movieStartupAttempt: MovieStartupTrace.Attempt? = null
     internal var currentMediaSession: MediaSession? = null
     internal var mpvMediaSessionPlayer: MpvMediaSessionPlayer? = null
     internal var ffmpegAudioRenderer: FfmpegAudioRenderer? = null
-    private val vpnSettingsSubscription = com.nuvio.vpn.android.VpnPlaybackProtection.observeSettings {
+    private var vpnSettingsSubscription: AutoCloseable? = com.nuvio.vpn.android.VpnPlaybackProtection.observeSettings {
         if (currentStreamUrl.isNotBlank()) {
             val wasPaused = !_uiState.value.isPlaying
             _exoPlayer?.stop()
@@ -1290,6 +1298,7 @@ class PlayerRuntimeController(
         cancelStreamFallback()
         com.nuvio.tv.core.usenet.UsenetSidecar.peek()?.release(currentStreamUrl)
         releasePlayer(flushPlaybackState = true, trimBufferInBackground = true)
+        resetWatchStatsPlayback()
         PlaybackByteCounter.firstLengthListener = null
         stopTorrentStream()
         torrentService.shutdown()

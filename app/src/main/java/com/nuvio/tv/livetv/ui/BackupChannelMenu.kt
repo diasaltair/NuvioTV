@@ -93,6 +93,7 @@ internal fun BackupChannelMenu(
                 LiveTvNotice.show(viewModel.scheduler.addManual(channel, title, start, stop, days))
                 onDismiss()
             },
+            onKeyword = { keyword -> viewModel.scheduler.addKeyword(channel, keyword) },
             onDismiss = onDismiss
         )
         else -> {
@@ -107,7 +108,7 @@ internal fun BackupChannelMenu(
             }
             val seriesLabel = program?.let { p ->
                 val n = com.nuvio.tv.livetv.data.LiveTvRepository.normalize(titleMarks(p.title).title)
-                if (series.any { it.channel.key == channel.key && it.norm == n }) SportsText.get(R.string.livetv_stop_series) else SportsText.get(R.string.livetv_record_series)
+                if (series.any { !it.matchKeyword && it.channel.key == channel.key && it.norm == n }) SportsText.get(R.string.livetv_stop_series) else SportsText.get(R.string.livetv_record_series)
             }
             val canRestart = viewModel.canWatchFromStart(channel)
             val bell = com.nuvio.tv.livetv.calendar.rememberLiveBell(program, channel)
@@ -136,13 +137,12 @@ internal fun BackupChannelMenu(
                     item { MenuHeader(SportsText.get(R.string.livetv_record), first = playing && !canRestart) }
                     item {
                         MenuItem(recordLabel, if (playing && !canRestart) Modifier.focusRequester(first) else Modifier) {
-                            val msg = when {
+                            when {
                                 recordingNow -> viewModel.toggleRecording(channel)
                                 program != null -> viewModel.toggleScheduled(channel, program)
                                 // No listings: record from now (an hour, as the play bar's Record does).
                                 else -> viewModel.toggleRecording(channel)
                             }
-                            LiveTvNotice.show(msg)
                             onDismiss()
                         }
                     }

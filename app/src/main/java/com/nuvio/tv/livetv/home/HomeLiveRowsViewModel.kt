@@ -317,6 +317,7 @@ class HomeLiveRowsViewModel @Inject constructor(
             while (true) {
                 com.nuvio.tv.livetv.data.BackgroundWork.awaitIdle()
                 _now.value = System.currentTimeMillis()
+                repository.loadChannelsNow(selections.value.values.flatten().map { it.key }.distinct())
                 repository.ensureRange(_now.value - 3 * 3_600_000L, _now.value + 12 * 3_600_000L)
                 delay(30_000)
             }
@@ -353,6 +354,8 @@ class HomeLiveRowsViewModel @Inject constructor(
 
     /** Home's On Demand rows, as Nuvio catalog rows (by row id). */
     fun setVodRows(rows: Map<String, com.nuvio.tv.domain.model.CatalogRow>) = homeRows.setVodRows(rows)
+
+    fun setSavedRows(rows: Map<String, com.nuvio.tv.domain.model.CatalogRow>) = homeRows.setSavedRows(rows)
 
     fun markFullscreenOpened() {
         session.returningFromFullscreen = true

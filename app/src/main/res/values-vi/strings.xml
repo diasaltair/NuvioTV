@@ -4729,4 +4729,10 @@
     <string name="player_chapter_remaining">Còn lại %1$s</string>
     <string name="settings_home_screen_rows">Hàng trên màn hình chính</string>
     <string name="settings_home_screen_rows_subtitle">Chọn thứ tự các hàng trên màn hình chính</string>
+    <string name="advanced_hardware_bitmaps">Giải mã hình ảnh bằng phần cứng</string>
+    <string name="advanced_hardware_bitmaps_subtitle">Chỉ giữ hình ảnh đã giải mã trong bộ nhớ đồ họa. Giảm dung lượng RAM sử dụng, nhưng việc tải hình ảnh mới có thể bị giật trên GPU yếu.</string>
+    <string name="sub_outline_width">Độ rộng viền</string>
+    <string name="layout_trailer_continue_in_details">Tiếp tục trailer trong Chi tiết</string>
+    <string name="layout_trailer_continue_in_details_sub">Tiếp tục phát trailer khi bạn mở trang chi tiết.</string>
+    <string name="layout_trailer_hero_media_no_expand">Khu vực Nổi bật (Không Mở rộng)</string>
 </resources>

@@ -127,6 +127,8 @@ val releaseKeyPasswordValue = env("NUVIO_RELEASE_KEY_PASSWORD")
 val releaseStorePasswordValue = env("NUVIO_RELEASE_STORE_PASSWORD")
     ?: localProperties.getProperty("NUVIO_RELEASE_STORE_PASSWORD", "815787")
 
+val dvrMpvVersion = "0.2.2" // Arc ships mpv-android-lib 0.2.2; Comskip links its FFmpeg
+
 android {
     namespace = "com.nuvio.tv"
     compileSdk = 36
@@ -144,6 +146,10 @@ android {
             applicationIdSuffix = it
         }
         buildConfigField("boolean", "BUILT_IN_USENET", arcBuiltInUsenet.toString())
+        // Faster Rewind Anytime start (picture first, rewind history saved alongside): on in every
+        // build; -PfastTsRewind=false turns it off.
+        buildConfigField("boolean", "FAST_TS_REWIND",
+            (providers.gradleProperty("fastTsRewind").orNull?.toBoolean() ?: true).toString())
 
         val gitCommit = providers.gradleProperty("arcGitCommit").orNull ?: runCatching {
             providers.exec { commandLine("git", "rev-parse", "--short=9", "HEAD") }.standardOutput.asText.get().trim()
@@ -360,6 +366,8 @@ android {
                 jniLibs.srcDir(layout.buildDirectory.dir("generated/usenet/jniLibs"))
                 assets.srcDir(rootProject.file("native/usenet/licenses"))
             }
+            jniLibs.srcDir(layout.buildDirectory.dir("generated/dvr/jniLibs"))
+            assets.srcDir(rootProject.file("native/dvr/licenses"))
         }
     }
 
@@ -499,6 +507,12 @@ configurations.all {
     exclude(group = "androidx.media3", module = "media3-extractor")
 }
 
+// Host tests need Robolectric's OpenJDK Conscrypt provider. The full app's Android
+// provider has the same class names but requires an Android-only JNI library.
+configurations.matching { it.name.contains("UnitTest") }.configureEach {
+    exclude(group = "org.conscrypt", module = "conscrypt-android")
+}
+
 baselineProfile {
     automaticGenerationDuringBuild = false
     dexLayoutOptimization = true
@@ -596,6 +610,12 @@ dependencies {
     implementation(libs.okhttp.dnsoverhttps)
     // Live TV: recording to a network folder (NAS / shared folder on a computer)
     implementation(libs.smbj)
+    constraints {
+        // smbj pulls in BouncyCastle 1.85, whose Java 25 classes break the release build's Compose mapping step
+        implementation(libs.bouncycastle.bcprov) {
+            version { strictly(libs.versions.bouncycastle.get()) }
+        }
+    }
     implementation(libs.moshi)
     ksp(libs.moshi.codegen)
 
@@ -628,6 +648,7 @@ dependencies {
     implementation(libs.media3.session)
     implementation(libs.media3.container)
     implementation("androidx.media3:media3-effect:1.8.0")
+    implementation("androidx.media3:media3-transformer:1.8.0")
 
     // Transitive dependencies required by forked local AARs (not bundled in AARs):
     // - Guava: needed by lib-common (ImmutableList/ImmutableSet in Tracks, Player API)
@@ -741,3 +762,8 @@ if (arcBuiltInUsenet) {
     extra["usenetNdkVersion"] = android.ndkVersion
     apply(from = rootProject.file("native/usenet/android.gradle.kts"))
 }
+
+extra["dvrSdk"] = android.sdkDirectory.absolutePath
+extra["dvrNdk"] = android.ndkVersion
+extra["dvrMpvVersion"] = dvrMpvVersion
+apply(from = rootProject.file("native/dvr/android.gradle.kts"))

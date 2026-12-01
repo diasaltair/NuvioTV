@@ -57,7 +57,10 @@ fun PosterOptionsDialog(
     mixItem: com.nuvio.tv.domain.model.MetaPreview? = null,
     /** Live TV fork: the Calendar's bell for a show ("Ring the bell…"), when offered. */
     bellLabel: String? = null,
-    onBell: () -> Unit = {}
+    onBell: () -> Unit = {},
+    /** Live TV fork: one more option (On Demand's "Fix Match"), when offered. */
+    extraLabel: String? = null,
+    onExtra: () -> Unit = {}
 ) {
     val primaryFocusRequester = remember { FocusRequester() }
 
@@ -105,6 +108,10 @@ fun PosterOptionsDialog(
             ) {
                 Text(bellLabel)
             }
+        }
+
+        if (extraLabel != null) {
+            PanelActionRow(label = extraLabel, onClick = onExtra)
         }
 
         PanelActionRow(
@@ -197,7 +204,10 @@ fun PosterOptionsHost(
     onNavigateToDetail: (id: String, type: String, addonBaseUrl: String) -> Unit,
     onMoreLike: ((com.nuvio.tv.domain.model.MetaPreview) -> Unit)? = null,
     /** Live TV fork: offer the Calendar's bell for shows (Search). */
-    calendarBell: Boolean = false
+    calendarBell: Boolean = false,
+    /** Live TV fork: one more option at the end (On Demand's "Fix Match"). */
+    extraLabel: String? = null,
+    onExtra: () -> Unit = {}
 ) {
     val target = state.target
     if (target != null) {
@@ -241,6 +251,11 @@ fun PosterOptionsHost(
             onBell = {
                 bell?.toggle?.invoke()
                 controller.dismiss()
+            },
+            extraLabel = extraLabel,
+            onExtra = {
+                controller.dismiss()
+                onExtra()
             }
         )
     }

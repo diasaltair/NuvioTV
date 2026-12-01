@@ -35,7 +35,11 @@ final class HttpStreamTunnel implements TunnelEngine {
     }
 
     private volatile boolean configured;
+    private final HandshakeHealth health = new HandshakeHealth();
     boolean isConfigured() { return configured; }
+    String diagnosticEngine() {
+        return openVpn == null ? "wireguard" : openVpn instanceof OpenVpn2Session ? "openvpn2" : "openvpn3";
+    }
     void configure(Config config) throws IOException {
         if (handle == 0 || !configureNative(handle, input(config))) throw new IOException("HTTP-only WireGuard could not start.");
         configured = true;
@@ -66,9 +70,15 @@ final class HttpStreamTunnel implements TunnelEngine {
                     .put("token", token).put("tunnelHttps", tunnelHttps).toString();
         } catch (JSONException failure) { throw new IOException("WireGuard configuration could not be prepared."); }
     }
-    private static boolean preparePlayback(String address, long request) {
-        try { VpnPlaybackProtection.beforeRequest(address, () -> requestCancelledNative(request)); return true; }
-        catch (IOException | RuntimeException failure) { return false; }
+    // Native playbackPreparation: 0 blocks, 1 keeps the proxy's scope, 2 permits this LAN target.
+    private static int preparePlayback(String address, long request) {
+        try {
+            VpnPlaybackProtection.beforeRequest(address, () -> requestCancelledNative(request));
+            java.net.URI uri = java.net.URI.create(address);
+            return VpnPlaybackProtection.isLanDestination(uri) ? 2 : 1;
+        } catch (IOException | RuntimeException failure) {
+            return 0;
+        }
     }
 
     @Override public boolean isUp() { return handle != 0 && (openVpn == null || openVpn.isUp()); }
@@ -78,9 +88,16 @@ final class HttpStreamTunnel implements TunnelEngine {
         if (openVpn != null) return openVpn.statistics();
         long[] stats = statsNative(handle);
         if (stats == null || stats.length != 3) throw new IOException("WireGuard statistics are unavailable.");
-        return new TunnelTraffic(stats[0], stats[1], stats[2]);
+        return new TunnelTraffic(stats[0], stats[1], stats[2], health);
     }
-    @Override public boolean probe() { return handle != 0 && probeNative(handle); }
+    private volatile String lastProbeDetail = "unavailable";
+    String lastProbeDetail() { return handle == 0 ? "unavailable" : lastProbeDetail; }
+    @Override public boolean probe() {
+        long current = handle;
+        String detail = current == 0 ? "unavailable" : probeDetailNative(current);
+        lastProbeDetail = detail;
+        return "ok".equals(detail);
+    }
     @Override public String egress() { return handle == 0 ? null : egressNative(handle); }
     @Override public void close() {
         if (openVpn != null) { openVpn.close(); openVpn = null; }
@@ -94,7 +111,7 @@ final class HttpStreamTunnel implements TunnelEngine {
     private static native boolean configureNative(long handle, String configuration);
     private static native int portNative(long handle);
     private static native long[] statsNative(long handle);
-    private static native boolean probeNative(long handle);
+    private static native String probeDetailNative(long handle);
     private static native String egressNative(long handle);
     private static native boolean requestCancelledNative(long request);
 }

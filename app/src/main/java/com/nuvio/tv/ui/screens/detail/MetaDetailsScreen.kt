@@ -139,6 +139,7 @@ import com.nuvio.tv.domain.model.MetaCastMember
 import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.domain.model.MetaTrailer
 import com.nuvio.tv.domain.model.resolveContentLanguage
+import com.nuvio.tv.domain.model.isSeriesLikeType
 import com.nuvio.tv.domain.model.MDBListRatings
 import com.nuvio.tv.domain.model.NextToWatch
 import com.nuvio.tv.domain.model.TraktCommentReview
@@ -468,6 +469,7 @@ fun MetaDetailsScreen(
     heroLogoUrl: String? = null,
     playOnLoad: Boolean = false,
     playOnLoadManually: Boolean = false,
+    onDownload: ((Meta, Video?) -> Unit)? = null,
     onBackPress: () -> Unit,
     onReturnFocusConsumed: () -> Unit = {},
     onNavigateToCastDetail: (personId: Int, personName: String, preferCrew: Boolean) -> Unit = { _, _, _ -> },
@@ -1110,6 +1112,9 @@ fun MetaDetailsScreen(
                     onEpisodeClick = playEpisode,
                     onEpisodeManualPlayClick = playEpisodeManually,
                     onPlayClick = playTitle,
+                    onDownload = onDownload?.takeIf {
+                        meta.apiType.equals("movie", ignoreCase = true) || isSeriesLikeType(meta.apiType)
+                    }?.let { download -> { video -> download(meta, video) } },
                     onPlayManuallyClick = playTitleManually,
                     onEpisodeStartFromBeginningClick = onEpisodeStartFromBeginningClick@{ video ->
                         if (!playbackAvailability.canStream(meta.apiType, video.id, meta.id, video)) {
@@ -1477,6 +1482,7 @@ private fun MetaDetailsContent(
     onEpisodeManualPlayClick: (Video) -> Unit,
     onEpisodeStartFromBeginningClick: (Video) -> Unit = {},
     onPlayClick: (String) -> Unit,
+    onDownload: ((Video?) -> Unit)?,
     onPlayManuallyClick: (String) -> Unit,
     onPlayStartFromBeginningClick: (String) -> Unit = {},
     showManualPlayOption: Boolean,
@@ -2812,6 +2818,7 @@ private fun MetaDetailsContent(
                         heroLogoUrl = heroLogoUrl,
                         nextEpisode = nextEpisode,
                         nextToWatch = nextToWatch,
+                        onDownloadMovie = if (isSeries) null else onDownload?.let { { it(null) } },
                         onPlayClick = { if (shufflePoolEmpty) showRandomEpisodeOverlay = true else heroPlayClick() },
                         isPlayEnabled = shufflePoolEmpty || isPlayEnabled,
                         onPlayLongPress = if (!shufflePoolEmpty && isPlayEnabled && (showManualPlayOption || nextToWatch?.isResume == true)) {
@@ -2955,6 +2962,12 @@ private fun MetaDetailsContent(
                                 onSynopsisBlockHeightChanged = { episodeSynopsisBlockPx.intValue = it },
                                 posterCardCornerRadiusDp = posterCardCornerRadiusDp,
                                 onEpisodeClick = episodeClick,
+                                onDownload = onDownload?.let { download ->
+                                    { video ->
+                                        markEpisodeRestore(video.id)
+                                        download(video)
+                                    }
+                                },
                                 canPlayEpisode = canPlayEpisode,
                                 onEpisodeManualPlayClick = episodeManualClick,
                                 onEpisodeStartFromBeginningClick = { video ->

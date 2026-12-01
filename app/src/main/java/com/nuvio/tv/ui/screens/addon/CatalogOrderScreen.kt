@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
@@ -102,6 +103,18 @@ fun CatalogOrderScreen(
         val row = liveRows.firstOrNull { it.id == id }
         if (row == null) editingRowId = null
         else com.nuvio.tv.livetv.home.HomeRowOptionsDialog(row = row, viewModel = rowsSetup, onDismiss = { editingRowId = null })
+    }
+    // Live TV fork: Add a row, and naming rows with their playlist, under the header.
+    val liveRowHeaderExtras: @Composable () -> Unit = {
+        AddLiveRowCard(onClick = { addingRow = true })
+        Spacer(modifier = Modifier.height(NuvioTheme.spacing.sm))
+        com.nuvio.tv.ui.screens.settings.SettingsToggleRow(
+            title = stringResource(R.string.home_rows_playlist_names),
+            subtitle = stringResource(R.string.home_rows_playlist_names_hint),
+            checked = playlistNames,
+            onToggle = { rowsSetup.setPlaylistNames(!playlistNames) }
+        )
+        Spacer(modifier = Modifier.height(NuvioTheme.spacing.lg))
     }
     val pinToMoveNotice = stringResource(R.string.catalog_order_pin_to_move_toast)
     var pinnedNoticeMessage by remember { mutableStateOf<String?>(null) }

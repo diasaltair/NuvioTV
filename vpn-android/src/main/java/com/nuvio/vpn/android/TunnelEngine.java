@@ -14,18 +14,26 @@ final class TunnelTraffic {
     final long received, sent, handshakeMillis;
     final boolean authenticated;
     final long session;
-    TunnelTraffic(long received, long sent, long handshakeMillis) {
+    /** Last allowlisted OpenVPN 2 management milestone, independent of tunnel verification. */
+    final String openVpnState;
+    /** WireGuard: usable unless something was sent after the keys ran out and no new handshake came (HandshakeHealth). */
+    TunnelTraffic(long received, long sent, long handshakeMillis, HandshakeHealth health) {
         this.received = received;
         this.sent = sent;
         this.handshakeMillis = handshakeMillis;
-        authenticated = handshakeMillis > 0 && System.currentTimeMillis() - handshakeMillis <= 180000;
+        authenticated = health.usable(sent, handshakeMillis);
         session = 0;
+        openVpnState = null;
     }
     TunnelTraffic(long received, long sent, boolean authenticated, long session) {
+        this(received, sent, authenticated, session, null);
+    }
+    TunnelTraffic(long received, long sent, boolean authenticated, long session, String openVpnState) {
         this.received = received;
         this.sent = sent;
         this.handshakeMillis = 0;
         this.authenticated = authenticated;
         this.session = session;
+        this.openVpnState = openVpnState;
     }
 }

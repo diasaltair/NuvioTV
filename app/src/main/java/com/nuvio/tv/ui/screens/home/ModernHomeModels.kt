@@ -126,7 +126,9 @@ sealed class ModernPayload {
         val heroVideoUrl: String?,
         val titleLogoUrl: String?,
         val coverEmoji: String? = null,
-        val scoutMix: com.nuvio.tv.domain.model.ScoutMixTile? = null
+        val scoutMix: com.nuvio.tv.domain.model.ScoutMixTile? = null,
+        val textCardTint: Long? = null,
+        val textCardLocked: Boolean = false
     ) : ModernPayload()
 }
 
@@ -619,11 +621,12 @@ internal fun buildCollectionFolderItem(
         heroPreview = HeroPreview(
             title = if (folder.hideTitle) "" else title,
             logo = folder.titleLogoUrl,
-            description = mix?.about?.takeIf(String::isNotBlank),
-            contentTypeText = mix?.kind,
-            yearText = null,
+            description = mix?.about?.takeIf(String::isNotBlank) ?: folder.heroDescription,
+            contentTypeText = mix?.kind ?: folder.heroTypeText,
+            yearText = folder.heroYearText,
             runtimeText = mix?.shows,
             imdbText = null,
+            countryText = folder.heroPlaceText,
             genres = listOfNotNull(mix?.genre).asStable(),
             poster = imageUrl,
             backdrop = heroBackdrop,
@@ -643,7 +646,9 @@ internal fun buildCollectionFolderItem(
             heroVideoUrl = folder.heroVideoUrl,
             titleLogoUrl = folder.titleLogoUrl,
             coverEmoji = folder.coverEmoji,
-            scoutMix = mix
+            scoutMix = mix,
+            textCardTint = folder.textCardTint,
+            textCardLocked = folder.textCardLocked
         )
     )
 }

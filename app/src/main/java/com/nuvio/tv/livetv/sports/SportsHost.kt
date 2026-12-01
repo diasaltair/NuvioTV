@@ -148,7 +148,7 @@ fun SportsHost(navController: NavController) {
             if (next != null) {
                 shown += next.id
                 // Switches by itself (this game's choice, or the setting) to a channel we're sure of.
-                val best = repo.bestChannel(next.id)?.takeIf { it.sure }
+                val best = repo.bestChannel(next.id, requireSure = true)
                 if (best != null && repo.switchesFor(next)) armed = next to best
                 val mins = ((next.startMs - now) / 60_000L).toInt()
                 due = next to when {
@@ -303,8 +303,8 @@ private fun ScoringAlertCard(a: SportsAlert) {
             .sportsFrame(focused = false, playing = true, accent = SportsLook.Flash)
     ) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (a.final) SportsBadge(if (a.league.sport == Sport.FOOTBALL) SportsText.get(R.string.sports_badge_full_time) else SportsText.get(R.string.sports_badge_final), Color.White, SportsLook.Ink)
-            else SportsBadge(SportsText.get(R.string.sports_team_scores, a.team.name.uppercase()), SportsLook.Flash, SportsLook.Ink)
+            if (a.final) SportsBadge(if (a.league.sport == Sport.FOOTBALL || a.league.sport == Sport.HANDBALL) SportsText.get(R.string.sports_badge_full_time) else SportsText.get(R.string.sports_badge_final), Color.White, SportsLook.Ink)
+            else SportsBadge("${a.team.name.uppercase()} SCORE!", SportsLook.Flash, SportsLook.Ink)
             Spacer(Modifier.weight(1f))
             if (!a.final) ev.status?.let { LiveText(it, color = Color.White, size = 11.sp, weight = FontWeight.Black) }
         }
@@ -312,7 +312,7 @@ private fun ScoringAlertCard(a: SportsAlert) {
             val lead = sides.maxByOrNull { it.score?.toDoubleOrNull() ?: 0.0 }
             val tied = sides[0].score == sides[1].score
             sides.forEach { s ->
-                TeamBand(s, showScore = true, dim = !tied && s != lead, followed = false, modifier = Modifier.height(40.dp), logo = 28.dp, name = 13.sp, score = 20.sp)
+                TeamBand(ev.id, s, showScore = true, dim = !tied && s != lead, followed = false, modifier = Modifier.height(40.dp), logo = 28.dp, name = 13.sp, score = 20.sp)
             }
         }
     }
@@ -348,7 +348,7 @@ fun SportsScoreTag(channelKey: String?) {
             ) {
                 LiveText(s.team.abbr.ifBlank { s.team.name }, color = Color.White, size = 10.sp, weight = FontWeight.Black)
                 Spacer(Modifier.width(4.dp))
-                ScoreLabel(s.score.orEmpty(), dim = false, size = 11.sp)
+                ScoreLabel(ev.id, s.score.orEmpty(), dim = false, size = 11.sp, teamId = s.team.id)
             }
             if (i == 0) Box(Modifier.width(1.dp).height(14.dp).background(SportsLook.Divider))
         }
@@ -388,7 +388,7 @@ fun SportsCornerCard(channelKey: String?, use24h: Boolean, modifier: Modifier = 
                 val lead = if (showScore) sides.maxByOrNull { it.score?.toDoubleOrNull() ?: 0.0 } else null
                 val tied = showScore && sides[0].score == sides[1].score
                 sides.forEach { s ->
-                    TeamBand(s, showScore, showScore && !tied && s != lead, followed = false, modifier = Modifier.weight(1f), logo = 26.dp, name = 12.sp, score = 19.sp)
+                    TeamBand(ev.id, s, showScore, showScore && !tied && s != lead, followed = false, modifier = Modifier.weight(1f), logo = 26.dp, name = 12.sp, score = 19.sp)
                 }
             } else {
                 EventBand(ev, league, league.sport, Modifier.fillMaxSize())
