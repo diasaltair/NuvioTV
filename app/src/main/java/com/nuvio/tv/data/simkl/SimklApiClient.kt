@@ -21,6 +21,9 @@ enum class SimklHttpMethod {
 enum class SimklRetryPolicy {
     TRANSIENT_FAILURES,
     SYNC_WRITE,
+
+    /** A write someone is waiting on: one retry, so a dead network is reported in seconds. */
+    INTERACTIVE,
     NEVER
 }
 
@@ -112,7 +115,11 @@ class SimklApiClient(
                 null
             }
             val token = requestAuthorization?.accessToken
-            val maxAttempts = if (request.retryPolicy == SimklRetryPolicy.NEVER) 1 else MAX_ATTEMPTS
+            val maxAttempts = when (request.retryPolicy) {
+                SimklRetryPolicy.NEVER -> 1
+                SimklRetryPolicy.INTERACTIVE -> INTERACTIVE_ATTEMPTS
+                else -> MAX_ATTEMPTS
+            }
             var syncWriteLockRetried = false
             repeat(maxAttempts) { attempt ->
                 val response = try {
@@ -146,7 +153,8 @@ class SimklApiClient(
                     )
                 }
                 if (
-                    request.retryPolicy == SimklRetryPolicy.SYNC_WRITE &&
+                    (request.retryPolicy == SimklRetryPolicy.SYNC_WRITE ||
+                        request.retryPolicy == SimklRetryPolicy.INTERACTIVE) &&
                     response.status == 400 &&
                     !syncWriteLockRetried &&
                     response.errorCode(json) == "rate_limit" &&
@@ -166,7 +174,11 @@ class SimklApiClient(
                     }
                     SimklResponseAction.FAIL -> throw response.toApiException(json)
                     SimklResponseAction.RETRY -> {
-                        if (attempt == maxAttempts - 1) throw response.toApiException(json)
+                        // A 429 that names the daily allowance is not a burst that clears in a second:
+                        // retrying spends the attempts and hides the reset the user should see.
+                        if (attempt == maxAttempts - 1 || response.isDailyQuotaExceeded(json)) {
+                            throw response.toApiException(json)
+                        }
                         sleep(
                             retryDelayMs(
                                 attempt,
@@ -224,6 +236,7 @@ class SimklApiClient(
         const val GET_INTERVAL_MS = 100L
         const val POST_INTERVAL_MS = 1_000L
         const val MAX_ATTEMPTS = 5
+        const val INTERACTIVE_ATTEMPTS = 2
         const val SYNC_WRITE_LOCK_RETRY_DELAY_MS = 3_000L
         const val RETRY_JITTER_BOUND_MS = 1_000L
     }
@@ -289,6 +302,12 @@ private fun SimklRawHttpResponse.toApiException(json: Json): SimklApiException {
 }
 
 private fun SimklRawHttpResponse.errorCode(json: Json): String? = errorEnvelope(json)?.error
+
+/** The two 429 bodies that mean the daily quota is spent rather than a burst that clears at once. */
+private fun SimklRawHttpResponse.isDailyQuotaExceeded(json: Json): Boolean =
+    status == 429 && errorCode(json) in DailyQuotaExceededErrorCodes
+
+private val DailyQuotaExceededErrorCodes = setOf("user_limit_exceeded", "app_limit_exceeded")
 
 private fun SimklRawHttpResponse.errorEnvelope(json: Json): SimklErrorEnvelope? = body
     .takeIf(String::isNotBlank)

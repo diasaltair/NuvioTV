@@ -317,7 +317,7 @@ internal fun LazyListScope.diagnosticsCardItems(
 }
 
 @Composable
-private fun DiagnosticsSectionCard(
+internal fun DiagnosticsSectionCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     Card(
@@ -366,7 +366,7 @@ private fun SectionHeader(label: String, subtitle: String? = null) {
 }
 
 @Composable
-private fun DiagnosticRow(
+internal fun DiagnosticRow(
     label: String,
     value: String,
     valueColor: Color = NuvioTheme.colors.TextPrimary
@@ -408,8 +408,15 @@ private fun deviceName(unknownLabel: String): String {
     }.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }
 }
 
-private fun findAnyDvDecoderName(): String? {
-    return runCatching {
+private fun findAnyDvDecoderName(): String? = anyDvDecoderName
+
+internal fun warmDvDecoderLookup() {
+    anyDvDecoderName
+}
+
+// The codec list does not change while the app runs; walking it on every compose was a main-thread scan.
+private val anyDvDecoderName: String? by lazy {
+    runCatching {
         val list = android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS)
         list.codecInfos
             .filter { !it.isEncoder }

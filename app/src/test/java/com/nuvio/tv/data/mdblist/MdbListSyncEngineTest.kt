@@ -102,6 +102,33 @@ class MdbListSyncEngineTest {
     }
 
     @Test
+    fun `ratings that could not be read are asked for again on the next check`() = runTest {
+        val known = listOf(MdbListRatingRecord(MdbListItemType.MOVIE, movie().media, 7.0, TIME))
+        val newer = listOf(MdbListRatingRecord(MdbListItemType.MOVIE, movie().media, 9.0, TIME))
+        val remote = Remote().apply {
+            activities = activities.copy(values = activities.values + ("rated_at" to TIME))
+            ratings = newer
+            failRatings = true
+        }
+
+        val failed = MdbListSyncEngine(remote).synchronize(snapshot().copy(ratings = known), includeRatings = true)
+
+        assertEquals(listOf("activities", "ratings"), remote.calls)
+        assertSame(known, failed.ratings)
+
+        remote.calls.clear()
+        remote.failRatings = false
+        val retried = MdbListSyncEngine(remote).synchronize(failed, includeRatings = true)
+
+        assertEquals(listOf("activities", "ratings"), remote.calls)
+        assertEquals(newer, retried.ratings)
+
+        remote.calls.clear()
+        MdbListSyncEngine(remote).synchronize(retried, includeRatings = true)
+        assertEquals(listOf("activities"), remote.calls)
+    }
+
+    @Test
     fun `journal aliases retain titles and episode metadata across identifier changes`() {
         val known = movie().copy(type = MdbListItemType.EPISODE, season = 1, episode = 2, episodeTitle = "Second", episodeTmdbId = 200)
         val snapshot = snapshot().copy(watched = listOf(known))
@@ -142,6 +169,7 @@ class MdbListSyncEngineTest {
         var activities = MdbListActivities(mapOf("watched_at" to null, "journal_at" to null), TIME)
         var watched = emptyList<MdbListWatchedRecord>()
         var journal = MdbListPage<MdbListJournalRecord>(emptyList())
+        var ratings = emptyList<MdbListRatingRecord>()
         var failPlayback = false
 
         override suspend fun activities() = activities.also { calls += "activities" }
@@ -153,6 +181,12 @@ class MdbListSyncEngineTest {
             return emptyList()
         }
         override suspend fun dropped() = emptyList<MdbListDroppedRecord>().also { calls += "dropped" }
+        var failRatings = false
+        override suspend fun ratings(): List<MdbListRatingRecord> {
+            calls += "ratings"
+            if (failRatings) throw IOException("Offline")
+            return ratings
+        }
     }
 
     private fun movie(id: Long = 1) = MdbListWatchedRecord(

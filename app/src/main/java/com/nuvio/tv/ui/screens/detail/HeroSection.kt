@@ -90,11 +90,13 @@ import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import android.util.Log
 import com.nuvio.tv.R
+import com.nuvio.tv.core.tracking.TrackingRatingState
 import com.nuvio.tv.domain.model.ContentType
 import com.nuvio.tv.domain.model.Meta
 import com.nuvio.tv.domain.model.MDBListRatings
 import com.nuvio.tv.domain.model.Video
 import com.nuvio.tv.domain.model.NextToWatch
+import com.nuvio.tv.domain.model.isSeriesWithWatchableEpisodes
 import com.nuvio.tv.domain.model.isWatchedAsOneItem
 import com.nuvio.tv.ui.components.ImdbRatingSourceLabel
 import com.nuvio.tv.ui.components.LoadingIndicator
@@ -243,6 +245,8 @@ fun HeroContentSection(
     isMovieWatched: Boolean,
     isMovieWatchedPending: Boolean,
     onToggleMovieWatched: () -> Unit,
+    ratingState: TrackingRatingState = TrackingRatingState(),
+    onRateClick: () -> Unit = {},
     trailerAvailable: Boolean = false,
     onTrailerClick: () -> Unit = {},
     showRandomEpisodeButton: Boolean = false,
@@ -274,6 +278,9 @@ fun HeroContentSection(
     val v2Hero = com.nuvio.tv.ui.v2.appearance.LocalV2Appearance.current != null
     val isSeriesApi = remember(meta.apiType) {
         meta.apiType.equals("series", ignoreCase = true) || meta.apiType.equals("tv", ignoreCase = true)
+    }
+    val canToggleWatched = remember(meta.apiType, meta.videos) {
+        meta.isWatchedAsOneItem() || meta.isSeriesWithWatchableEpisodes()
     }
     var failedLogoUrls by remember(meta.id, meta.apiType) { mutableStateOf(emptySet<String>()) }
     // Keep the Home title artwork stable while Details receives staged metadata.
@@ -488,7 +495,7 @@ fun HeroContentSection(
                             )
                         }
 
-                        if (meta.isWatchedAsOneItem()) {
+                        if (canToggleWatched) {
                             ActionIconButton(
                                 icon = if (isMovieWatched) {
                                     Icons.Default.Visibility
@@ -506,6 +513,14 @@ fun HeroContentSection(
                                 toggleable = true,
                                 selectedContainerColor = NuvioTheme.colors.Secondary,
                                 selectedContentColor = NuvioTheme.colors.OnSecondary,
+                                onFocused = onHeroActionFocused
+                            )
+                        }
+
+                        if (ratingState.isAvailable) {
+                            RatingActionButton(
+                                rating = ratingState.rating,
+                                onClick = onRateClick,
                                 onFocused = onHeroActionFocused
                             )
                         }

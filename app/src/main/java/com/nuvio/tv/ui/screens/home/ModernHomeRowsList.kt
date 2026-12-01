@@ -192,6 +192,9 @@ internal fun ModernHomeRowsList(
     var verticalFocusJob by remember { mutableStateOf<Job?>(null) }
     val stableItemFocusRequestersByRow = remember { mutableMapOf<String, StableRef<MutableMap<Int, FocusRequester>>>() }
     val verticalHeading = remember { VerticalHeading() }
+    val rowPinGates = remember { HashMap<String, RowPinGate>() }
+    val rowKeySet = remember(carouselRows) { carouselRows.list.mapTo(HashSet()) { it.key } }
+    androidx.compose.runtime.SideEffect { syncRowPinGates(rowPinGates, rowKeySet) }
     val rowsMovingState = remember(isVerticalRowsScrollingState) {
         derivedStateOf { homeRowsMoving(isVerticalRowsScrollingState.value, verticalMoveInFlight) }
     }
@@ -536,6 +539,8 @@ internal fun ModernHomeRowsList(
                             verticalHeading.column = column
                             verticalHeading.atMs = android.os.SystemClock.uptimeMillis()
                             val moveToken = verticalMoveInFlight.begin()
+                            // The viewer has taken over: a card saved from before must not pull focus back mid-move.
+                            if (pendingRowFocusKey.value != null) onPendingRowFocusCleared()
                             verticalFocusJob?.cancel()
                             verticalFocusJob = navigationScope.launch {
                                 try {
@@ -727,6 +732,7 @@ internal fun ModernHomeRowsList(
                     com.nuvio.tv.livetv.home.LiveTvHomeRow(hideUnlessFocused = true, above = liveTvRowAbove == true, startPadding = 52.dp, titleStyle = androidx.tv.material3.MaterialTheme.typography.titleMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
                 }
                 androidx.compose.runtime.CompositionLocalProvider(com.nuvio.tv.livetv.home.LocalLiveTvHintHere provides (liveTvHere && liveTvRowAbove == true)) {
+                HomeRowPinScope(row.key, rowIndex, rowPinGates) {
                 // Live TV fork: a Live TV or Sports row, sized like this layout's cards.
                 if (com.nuvio.tv.livetv.home.isLiveHomeRowKey(row.key)) {
                     com.nuvio.tv.livetv.home.HomeLiveRowSection(
@@ -813,6 +819,7 @@ internal fun ModernHomeRowsList(
                         StableRef(mutableMapOf())
                     }
                 )
+                }
                 }
                 }
                 if (liveTvHere && liveTvRowAbove == false && hasContinueWatching) {

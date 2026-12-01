@@ -82,6 +82,9 @@ interface ServerProvider {
 
     suspend fun externalIds(session: ServerSession, itemId: String): TrackingExternalIds = unsupported()
 
+    /** The provider ids of the title [itemId] belongs to: the show for an episode, the item itself otherwise. */
+    suspend fun titleExternalIds(session: ServerSession, itemId: String): TrackingExternalIds = externalIds(session, itemId)
+
     suspend fun setPlayed(session: ServerSession, itemId: String, played: Boolean): Unit = unsupported()
 
     suspend fun externalIdIndex(

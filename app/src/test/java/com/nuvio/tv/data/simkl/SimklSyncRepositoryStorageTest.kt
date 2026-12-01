@@ -4,8 +4,10 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.nuvio.tv.TestPreferencesStore
 import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.data.local.ProfileDataStoreFactory
+import com.nuvio.tv.data.local.TraktSettingsDataStore
 import java.io.IOException
 import io.mockk.every
 import io.mockk.mockk
@@ -26,6 +28,23 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 class SimklSyncRepositoryStorageTest {
+
+    /**
+     * The projection reads the watched threshold and the rewatch mode, so the store has to answer.
+     * A real store over in-memory preferences gives the documented defaults, the same as the
+     * scrobbler test's fixture.
+     */
+    private fun settingsStore(): TraktSettingsDataStore {
+        val preferences = TestPreferencesStore()
+        return TraktSettingsDataStore(
+            mockk<ProfileDataStoreFactory>().also { factory ->
+                every { factory.get(any(), any()) } returns preferences
+            },
+            mockk<ProfileManager>().also { manager ->
+                every { manager.activeProfileId } returns MutableStateFlow(1)
+            }
+        )
+    }
 
     private class FakeSimklSyncStorage : SimklSyncStorage {
         val snapshots = mutableMapOf<Int, String>()
@@ -98,7 +117,8 @@ class SimklSyncRepositoryStorageTest {
             storage = storage,
             authRepository = authRepo,
             authStorage = authStorage,
-            profileManager = profileManager
+            profileManager = profileManager,
+            settingsDataStore = settingsStore()
         )
         repository.ensureLoaded()
 
@@ -171,7 +191,8 @@ class SimklSyncRepositoryStorageTest {
             storage = storage,
             authRepository = authRepo,
             authStorage = authStorage,
-            profileManager = profileManager
+            profileManager = profileManager,
+            settingsDataStore = settingsStore()
         )
         repository.ensureLoaded()
 
@@ -218,7 +239,8 @@ class SimklSyncRepositoryStorageTest {
             storage = storage,
             authRepository = authRepo,
             authStorage = authStorage,
-            profileManager = profileManager
+            profileManager = profileManager,
+            settingsDataStore = settingsStore()
         )
         repository.ensureLoaded()
 
@@ -324,6 +346,8 @@ class SimklSyncRepositoryStorageTest {
         }
         val authStorage = mockk<SimklAuthStorage>(relaxed = true) {
             every { state } returns MutableStateFlow(SimklAuthState(isAuthenticated = true))
+            every { currentScope() } returns SimklAuthScope(profileId = 1, generation = 0L)
+            every { isCurrent(any()) } returns true
         }
         val entries = (1..300).map { i ->
             SimklLibraryEntry(
@@ -340,7 +364,8 @@ class SimklSyncRepositoryStorageTest {
             storage = storage,
             authRepository = mockk(relaxed = true),
             authStorage = authStorage,
-            profileManager = profileManager
+            profileManager = profileManager,
+            settingsDataStore = settingsStore()
         )
         repository().also { it.refresh(com.nuvio.tv.core.tracking.TrackingRefreshIntent.USER_INITIATED) }
 
@@ -410,7 +435,8 @@ class SimklSyncRepositoryStorageTest {
             storage = storage,
             authRepository = mockk(relaxed = true),
             authStorage = authStorage,
-            profileManager = profileManager
+            profileManager = profileManager,
+            settingsDataStore = settingsStore()
         )
 
         repository.ensureLoaded()
@@ -442,11 +468,59 @@ class SimklSyncRepositoryStorageTest {
             storage = storage,
             authRepository = mockk(relaxed = true),
             authStorage = authStorage,
-            profileManager = profileManager
+            profileManager = profileManager,
+            settingsDataStore = settingsStore()
         )
 
         repository.ensureLoaded()
 
         assertEquals("w2", repository.state.value.snapshot.watermark)
+    }
+
+    @Test
+    fun `a sync right after a profile switch waits for that profile's sign-in and never saves another account's history`() = runTest {
+        val storage = FakeSimklSyncStorage()
+        storage.snapshots[2] = json.encodeToString(SimklSyncSnapshot(isInitialized = true, watermark = "mine"))
+        val activeProfile = MutableStateFlow(2)
+        val profileManager = mockk<ProfileManager> { every { activeProfileId } returns activeProfile }
+        var scope = SimklAuthScope(profileId = 1, generation = 0L)
+        val authStorage = mockk<SimklAuthStorage>(relaxed = true) {
+            every { state } returns MutableStateFlow(SimklAuthState(isAuthenticated = true))
+            every { currentScope() } answers { scope }
+            every { isCurrent(any()) } answers { firstArg<SimklAuthScope>() == scope }
+        }
+        val engine = mockk<SimklSyncEngine>()
+        io.mockk.coEvery { engine.synchronize(any()) } answers {
+            firstArg<SimklSyncSnapshot>().copy(watermark = "other account", lastCheckedAtEpochMs = 1L)
+        }
+        val repository = SimklSyncRepository(
+            engine = engine,
+            storage = storage,
+            authRepository = mockk(relaxed = true),
+            authStorage = authStorage,
+            profileManager = profileManager,
+            settingsDataStore = settingsStore()
+        )
+        repository.ensureLoaded()
+
+        repository.refresh(com.nuvio.tv.core.tracking.TrackingRefreshIntent.USER_INITIATED)
+        io.mockk.coVerify(exactly = 0) { engine.synchronize(any()) }
+        assertEquals(0, storage.saveSnapshotCalls + storage.savePlaybackCalls)
+
+        io.mockk.coEvery { engine.synchronize(any()) } answers {
+            scope = SimklAuthScope(profileId = 1, generation = 1L)
+            firstArg<SimklSyncSnapshot>().copy(watermark = "other account", lastCheckedAtEpochMs = 1L)
+        }
+        scope = SimklAuthScope(profileId = 2, generation = 0L)
+        repository.refresh(com.nuvio.tv.core.tracking.TrackingRefreshIntent.USER_INITIATED)
+        assertEquals(0, storage.saveSnapshotCalls + storage.savePlaybackCalls)
+        assertEquals("mine", repository.state.value.snapshot.watermark)
+
+        io.mockk.coEvery { engine.synchronize(any()) } answers {
+            firstArg<SimklSyncSnapshot>().copy(watermark = "w3", lastCheckedAtEpochMs = 2L)
+        }
+        scope = SimklAuthScope(profileId = 2, generation = 0L)
+        repository.refresh(com.nuvio.tv.core.tracking.TrackingRefreshIntent.USER_INITIATED)
+        assertEquals("w3", repository.state.value.snapshot.watermark)
     }
 }

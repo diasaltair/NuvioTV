@@ -88,6 +88,7 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -184,6 +185,7 @@ import com.nuvio.tv.data.local.StartupAuthNotice
 import com.nuvio.tv.data.local.ThemeDataStore
 import com.nuvio.tv.data.repository.MemberAccessRepository
 import com.nuvio.tv.data.remote.supabase.AvatarRepository
+import com.nuvio.tv.data.simkl.SimklRewatchConsentRepository
 import com.nuvio.tv.domain.model.AppFont
 import com.nuvio.tv.domain.model.CustomThemeColors
 import com.nuvio.tv.domain.model.resolveCustomThemeColors
@@ -206,6 +208,7 @@ import com.nuvio.tv.ui.components.LocalLandscapePosterMode
 import com.nuvio.tv.ui.components.LocalAlwaysBackdropWithLogo
 import com.nuvio.tv.ui.components.LocalLogoOverCardTrailer
 import com.nuvio.tv.ui.components.ProfileAvatarCircle
+import com.nuvio.tv.ui.components.RewatchPromptOverlay
 import com.nuvio.tv.ui.navigation.LocalNavViewModelStoreOwner
 import com.nuvio.tv.ui.navigation.NuvioNavHost
 import com.nuvio.tv.ui.navigation.Screen
@@ -263,6 +266,7 @@ val LocalContentFocusRequester = compositionLocalOf { FocusRequester.Default }
 
 private const val SIDEBAR_AUTO_COLLAPSE_DELAY_MS = 3_000L
 private const val FIRST_TRACKER_REFRESH_DELAY_MS = 8_000L
+private const val SIDEBAR_FOCUS_RECOVERY_ATTEMPTS = 15
 
 private const val MAX_SUPPORTED_FONT_SCALE = 1.15f
 
@@ -421,6 +425,12 @@ open class MainActivity : ComponentActivity() {
     lateinit var ambientModeDataStore: com.nuvio.tv.data.local.AmbientModeDataStore
 
     @Inject
+    lateinit var atmosphereDataStore: com.nuvio.tv.data.local.AtmosphereDataStore
+
+    @Inject
+    lateinit var atmosphereTryOut: com.nuvio.tv.core.atmosphere.AtmosphereTryOut
+
+    @Inject
     lateinit var scoutStore: com.nuvio.tv.data.local.ScoutStore
 
     @Inject
@@ -437,6 +447,14 @@ open class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var trackingAddonConsentController: TrackingAddonConsentController
+
+    /*
+     * Held in the activity, not in the player screen: the rewatch question has to survive navigation,
+     * the way mobile holds it in `MainAppContent.kt`. `SimklRewatchConsentRepository` is a `@Singleton`
+     * and not a `@HiltViewModel`, so it is injected into the activity, not taken from `hiltViewModel`.
+     */
+    @Inject
+    lateinit var rewatchConsentRepository: SimklRewatchConsentRepository
 
     private val pendingDeepLinkUrl = MutableStateFlow<String?>(null)
     private val pendingLaunchIntent = MutableStateFlow<Intent?>(null)
@@ -485,6 +503,7 @@ open class MainActivity : ComponentActivity() {
         com.nuvio.tv.core.util.StartupLatencyTrace.coldOnce("activity_create")
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        com.nuvio.tv.data.repository.ArcLiveScreens.track(this)
         hideSystemBarsOnHandheld()
         window?.decorView?.let { com.nuvio.tv.core.util.StartupLatencyTrace.coldOnFirstDraw(it, "first_frame") }
         com.nuvio.tv.core.performance.DetailEntryTrace.attach(window)
@@ -584,6 +603,7 @@ open class MainActivity : ComponentActivity() {
 
         setContent { InstallGentlePrefetchScheduler(); LauncherOnlySemantics(rememberLauncherOnlyAccessibility().value) {
             var hasSelectedProfileThisSession by rememberSaveable { mutableStateOf(false) }
+            var startProfileChecked by rememberSaveable { mutableStateOf(false) }
             var v2ProfilePickerRequested by rememberSaveable { mutableStateOf(false) }
             var onboardingCompletedThisSession by remember { mutableStateOf(false) }
             var onboardingProfileSyncInProgress by remember { mutableStateOf(false) }
@@ -649,8 +669,9 @@ open class MainActivity : ComponentActivity() {
 
             LaunchedEffect(hasEverSelectedProfile, activeProfileHasPin, rememberLastProfileEnabled, pinAsks) {
                 val savedId = profileManager.savedActiveProfileId()
+                val savedRemember = profileManager.savedRememberLastProfile()
                 if (!hasSelectedProfileThisSession && !v2ProfilePickerRequested && com.nuvio.tv.core.profile.ProfileStartGate.canAutoSelect(
-                        rememberLastProfileEnabled, hasEverSelectedProfile,
+                        rememberLastProfileEnabled || savedRemember, hasEverSelectedProfile || savedRemember,
                         com.nuvio.tv.core.profile.ProfileStartGate.asksAtStart(activeProfileHasPin, pinAsks[activeProfileId]),
                         com.nuvio.tv.core.profile.ProfileStartGate.asksAtStart(
                             com.nuvio.tv.core.profile.ProfileStartGate.hasPin(signedOut, profilePinStates, savedId),
@@ -663,6 +684,7 @@ open class MainActivity : ComponentActivity() {
                         startupSyncService.requestSyncNow()
                     }
                 }
+                if (activeProfileHasPin != null) startProfileChecked = true
             }
 
             var avatarCatalog by remember { mutableStateOf(emptyList<com.nuvio.tv.data.remote.supabase.AvatarCatalogItem>()) }
@@ -829,6 +851,30 @@ open class MainActivity : ComponentActivity() {
                         BuildConfig.IS_DEBUG_BUILD && mainUiPrefs.composeHighlighterEnabled
                 }
                 val artworkAccent = com.nuvio.tv.ui.v2.appearance.rememberArtworkAccent()
+                val atmosphereByProfile by atmosphereDataStore.settingsByProfile
+                    .collectAsState(null)
+                val atmosphereDefaults = remember { com.nuvio.tv.domain.model.AtmosphereSettings() }
+                val atmosphereSettings = atmosphereByProfile?.second ?: atmosphereDefaults
+                val atmosphereSettled = atmosphereByProfile?.first == activeProfileId
+                val atmosphereHost = remember {
+                    com.nuvio.tv.ui.v2.atmosphere.AtmosphereHost(
+                        screensaverController.lastInteractionAt,
+                        screensaverController.overlayVisible,
+                        ambientIdleController.isShowing
+                    )
+                }
+                val atmosphereTrial by atmosphereTryOut.trial.collectAsState()
+                val atmosphere = com.nuvio.tv.ui.v2.atmosphere.rememberAtmosphere(
+                    com.nuvio.tv.core.atmosphere.AtmosphereTryOut.settingsFor(atmosphereSettings, atmosphereTrial?.theme),
+                    profiles.firstOrNull { it.id == activeProfileId }?.name,
+                    at = atmosphereTrial?.moment
+                )
+                val atmosphereOnCards = atmosphere?.active?.let {
+                    it.moving && com.nuvio.tv.core.atmosphere.motion.AtmosMotions.hasFocusDetail(it.theme)
+                } == true
+                val atmosphereFocusStage = remember(atmosphereOnCards) {
+                    if (atmosphereOnCards) com.nuvio.tv.ui.v2.atmosphere.AtmosphereFocusStage() else null
+                }
                 val defaultBringIntoViewSpec = LocalBringIntoViewSpec.current
                 val bringIntoViewSpec = if (mainUiPrefs.smoothBringIntoViewEnabled) {
                     NuvioScrollDefaults.smoothScrollSpec
@@ -844,6 +890,10 @@ open class MainActivity : ComponentActivity() {
                 }
                 CompositionLocalProvider(
                     com.nuvio.tv.ui.v2.appearance.LocalArtworkAccent provides artworkAccent,
+                    com.nuvio.tv.ui.v2.atmosphere.LocalAtmosphere provides atmosphere,
+                    com.nuvio.tv.ui.v2.atmosphere.LocalAtmosphereSettings provides atmosphereSettings.takeIf { atmosphereSettled },
+                    com.nuvio.tv.ui.v2.atmosphere.LocalAtmosphereHost provides atmosphereHost,
+                    com.nuvio.tv.ui.v2.atmosphere.LocalAtmosphereFocusStage provides atmosphereFocusStage,
                     com.nuvio.tv.ui.v2.profile.LocalProfileEntryState provides profileEntry,
                     LocalDensity provides clampedFontScaleDensity,
                     LocalBringIntoViewSpec provides bringIntoViewSpec,
@@ -909,7 +959,10 @@ open class MainActivity : ComponentActivity() {
                         return@Surface
                     }
 
-                    if (authState is AuthState.Loading || activeProfileHasPin == null) {
+                    if (com.nuvio.tv.core.profile.ProfileStartGate.holdStartScreen(
+                            authState is AuthState.Loading, activeProfileHasPin, startProfileChecked
+                        )
+                    ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -997,6 +1050,18 @@ open class MainActivity : ComponentActivity() {
 
                     if (shouldShowProfileSelection) {
                         SideEffect { startPicture.end() }
+                        // The intro follows the pick, so its art is made ready while the profile page is up.
+                        val pickerPalette = NuvioTheme.arcPalette
+                        val pickerView = LocalView.current
+                        DisposableEffect(Unit) { onDispose { com.nuvio.tv.ui.brand.ArcIntroPrep.leftEarlyScreen() } }
+                        LaunchedEffect(pickerPalette, mainUiPrefs.experienceModeLoaded, device.interfaceExperience, appearance.introAnimationEnabled) {
+                            if (mainUiPrefs.experienceModeLoaded && appearance.introAnimationEnabled && !profileEntry.hasRunThisSession &&
+                                device.interfaceExperience == com.nuvio.tv.domain.model.InterfaceExperience.NUVIO_V2) {
+                                // After the page's own first frames, and at background priority, so the page is not held up.
+                                repeat(3) { withFrameNanos { } }
+                                com.nuvio.tv.ui.brand.ArcIntroPrep.warm(context, pickerPalette, pickerView.width, pickerView.height, early = true)
+                            }
+                        }
                         ProfileSelectionScreen(
                             onProfileSelected = {
                                 v2ProfilePickerRequested = false
@@ -1019,6 +1084,7 @@ open class MainActivity : ComponentActivity() {
                         if (mainUiPrefs.experienceModeLoaded && appearance.introAnimationEnabled && !profileEntry.hasRunThisSession &&
                             device.interfaceExperience == com.nuvio.tv.domain.model.InterfaceExperience.NUVIO_V2) {
                             com.nuvio.tv.ui.brand.ArcIntroPrep.warm(context, introPalette, rootView.width, rootView.height)
+                            com.nuvio.tv.ui.brand.ArcIntroPrep.hurry()
                         }
                     }
                     val layoutChosen = mainUiPrefs.hasChosenLayout
@@ -1142,6 +1208,17 @@ open class MainActivity : ComponentActivity() {
                             actualRoute, visibleEntries.map { it.destination.route }
                         )
                         searchKeyOpensSearch = searchButtonOpensSearch(actualRoute, playbackUiActive)
+                    }
+                    val tryingAtmosphere = atmosphereTrial != null
+                    LaunchedEffect(tryingAtmosphere) {
+                        if (tryingAtmosphere) {
+                            navigateToDrawerRoute(navController, actualRoute, Screen.Home.route)
+                        } else if (atmosphereTryOut.takeReturn() && actualRoute == Screen.Home.route) {
+                            navigateToDrawerRoute(navController, actualRoute, Screen.Settings.route)
+                        }
+                    }
+                    LaunchedEffect(actualRoute) {
+                        if (actualRoute != null) atmosphereTryOut.onPage(actualRoute == Screen.Home.route)
                     }
                     val searchPresses = searchKeyPresses.intValue
                     LaunchedEffect(searchPresses) {
@@ -1547,6 +1624,7 @@ open class MainActivity : ComponentActivity() {
                             finishAffinity()
                             finishAndRemoveTask()
                             if (confirmExitEnabled) {
+                                com.nuvio.tv.core.sync.androidtv.TvChannelRefreshJobService.scheduleImmediate(this@MainActivity)
                                 // Kill the process to free RAM on low-memory devices.
                                 android.os.Process.killProcess(android.os.Process.myPid())
                             }
@@ -1694,10 +1772,19 @@ open class MainActivity : ComponentActivity() {
                                 if (currentRoute != null && currentRoute != Screen.Home.route) profileEntry.finish()
                             }
                             if (profileEntry.pending && !playbackUiActive) {
+                                val opening by rememberUpdatedState(com.nuvio.tv.ui.v2.atmosphere.LocalAtmosphere.current?.active)
                                 com.nuvio.tv.ui.v2.profile.ProfileEntryIdent(
                                     profileEntry,
                                     soundEnabled = appearance.introSoundEnabled,
-                                    startPicture = startPicture
+                                    startPicture = startPicture,
+                                    openingSettled = atmosphereSettled,
+                                    themedSound = {
+                                        val active = opening
+                                        if (active == null || !active.openingSound) null
+                                        else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            com.nuvio.tv.core.atmosphere.sound.AtmosphereOpening.soundUri(context, active)
+                                        }
+                                    }
                                 ) {
                                     v2ProfilePickerRequested = true
                                     hasSelectedProfileThisSession = false
@@ -1735,6 +1822,14 @@ open class MainActivity : ComponentActivity() {
                                     trailerPlayerPool.setScreensaverSuppressed(false)
                                 }
                             }
+                            /*
+                             * The rewatch question belongs at the same layer as `NuvioNavHost`, above
+                             * the screens and next to the other app wide overlays. Hanging it in
+                             * `PlayerScreen` alone would drop it when moving to another screen, even
+                             * though the answer is still being written. Mobile has it in
+                             * `MainAppContent.kt` at the same level.
+                             */
+                            RewatchPromptOverlay(repository = rewatchConsentRepository)
                             AmbientModeHost(
                                 controller = ambientIdleController,
                                 allowed = !playbackUiActive &&
@@ -1905,6 +2000,7 @@ open class MainActivity : ComponentActivity() {
                 return true
             }
         }
+        if (atmosphereTryOut.takesKey(event.keyCode, event.action == KeyEvent.ACTION_UP, event.repeatCount)) return true
         if (event.keyCode == KeyEvent.KEYCODE_BACK &&
             externalPlaybackTracker.autoNextOverlay.value != null
         ) {
@@ -1987,19 +2083,23 @@ private fun SidebarFocusRecoveryEffect(
     drawerItems: List<DrawerItem>,
     selectedDrawerRoute: String?,
     drawerItemFocusRequesters: Map<String, FocusRequester>,
-    sidebarOwnsFocus: Boolean
+    sidebarOwnsFocus: Boolean,
+    sidebarHasFocus: Boolean
 ) {
-    LaunchedEffect(drawerItems, sidebarOwnsFocus, selectedDrawerRoute) {
+    LaunchedEffect(drawerItems, sidebarOwnsFocus, selectedDrawerRoute, sidebarHasFocus) {
         if (!sidebarOwnsFocus) {
             return@LaunchedEffect
         }
-        if (selectedDrawerRoute != null && drawerItems.any { it.route == selectedDrawerRoute }) {
+        val selectedVisible = selectedDrawerRoute != null && drawerItems.any { it.route == selectedDrawerRoute }
+        if (selectedVisible && sidebarHasFocus) {
             return@LaunchedEffect
         }
-        val fallbackRoute = drawerItems.firstOrNull()?.route ?: return@LaunchedEffect
-        val requester = drawerItemFocusRequesters[fallbackRoute] ?: return@LaunchedEffect
-        repeat(2) { withFrameNanos { } }
-        runCatching { requester.requestFocus() }
+        val targetRoute = if (selectedVisible) selectedDrawerRoute else drawerItems.firstOrNull()?.route
+        val requester = targetRoute?.let { drawerItemFocusRequesters[it] } ?: return@LaunchedEffect
+        repeat(SIDEBAR_FOCUS_RECOVERY_ATTEMPTS) {
+            repeat(2) { withFrameNanos { } }
+            if (runCatching { requester.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+        }
     }
 }
 
@@ -2049,6 +2149,7 @@ private fun LegacySidebarScaffold(
     val contentFocusRequester = remember { FocusRequester() }
     var pendingContentFocusTransfer by remember { mutableStateOf(false) }
     var pendingSidebarFocusRequest by remember { mutableStateOf(false) }
+    var drawerHasFocus by remember { mutableStateOf(false) }
     // Bumped on every key event the drawer sees so the auto-collapse timer
     // resets while the user navigates between drawer items.
     var legacyDrawerInteractionVersion by remember { mutableStateOf(0) }
@@ -2121,7 +2222,8 @@ private fun LegacySidebarScaffold(
         drawerItems = drawerItems,
         selectedDrawerRoute = selectedDrawerRoute,
         drawerItemFocusRequesters = drawerItemFocusRequesters,
-        sidebarOwnsFocus = showSidebar && drawerState.currentValue == DrawerValue.Open
+        sidebarOwnsFocus = showSidebar && drawerState.currentValue == DrawerValue.Open,
+        sidebarHasFocus = drawerHasFocus
     )
 
     ModalNavigationDrawer(
@@ -2136,6 +2238,7 @@ private fun LegacySidebarScaffold(
                         .background(NuvioTheme.colors.Background)
                         .padding(NuvioTheme.spacing.card.outer)
                         .selectableGroup()
+                        .onFocusChanged { drawerHasFocus = it.hasFocus }
                         .onPreviewKeyEvent { keyEvent ->
                             if (keyEvent.type == KeyEventType.KeyDown) {
                                 legacyDrawerInteractionVersion++
@@ -2585,6 +2688,7 @@ private fun ModernSidebarScaffold(
     var sidebarCollapsePending by remember { mutableStateOf(false) }
     var pendingContentFocusTransfer by remember { mutableStateOf(false) }
     var pendingSidebarFocusRequest by remember { mutableStateOf(false) }
+    var sidebarHasFocus by remember { mutableStateOf(false) }
     var focusedDrawerIndex by remember { mutableStateOf(-1) }
     var pendingDrawerDestination by remember { mutableStateOf<String?>(null) }
     var cancellingDrawerDestination by remember { mutableStateOf(false) }
@@ -2841,7 +2945,8 @@ private fun ModernSidebarScaffold(
         drawerItems = drawerItems,
         selectedDrawerRoute = selectedDrawerRoute,
         drawerItemFocusRequesters = drawerItemFocusRequesters,
-        sidebarOwnsFocus = showSidebar && isSidebarExpanded
+        sidebarOwnsFocus = showSidebar && isSidebarExpanded && !sidebarCollapsePending,
+        sidebarHasFocus = sidebarHasFocus
     )
 
     Box(
@@ -2989,6 +3094,7 @@ private fun ModernSidebarScaffold(
                         transformOrigin = TransformOrigin(0f, 0f)
                     }
                     .selectableGroup()
+                    .onFocusChanged { sidebarHasFocus = it.hasFocus }
                     .onPreviewKeyEvent { keyEvent ->
                         if (!isSidebarExpanded || keyEvent.type != KeyEventType.KeyDown) {
                             return@onPreviewKeyEvent false
@@ -3096,8 +3202,6 @@ private fun ModernSidebarScaffold(
                         sidebarLabelAlpha = sidebarLabelAlpha,
                         sidebarIconScale = sidebarIconScale,
                         sidebarExpandProgress = { sidebarExpandProgress },
-                        isSidebarExpanded = isSidebarExpanded,
-                        sidebarCollapsePending = sidebarCollapsePending,
                         blurEnabled = modernSidebarBlurEnabled,
                         sidebarHazeState = if (useHomeSidebarBackdrop && sidebarHazeState.areas.isEmpty())
                             sharedSidebarHazeState ?: sidebarHazeState else sidebarHazeState,

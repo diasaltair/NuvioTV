@@ -1,10 +1,12 @@
 package com.nuvio.tv.data.mdblist
 
+import kotlinx.coroutines.CancellationException
+
 class MdbListSyncEngine(
     private val remote: MdbListSyncRemote,
     private val now: () -> Long = System::currentTimeMillis
 ) {
-    suspend fun synchronize(previous: MdbListSyncSnapshot): MdbListSyncSnapshot {
+    suspend fun synchronize(previous: MdbListSyncSnapshot, includeRatings: Boolean = false): MdbListSyncSnapshot {
         val activities = remote.activities()
         val previousActivities = previous.activities
         val full = !previous.isInitialized || previousActivities == null
@@ -28,11 +30,27 @@ class MdbListSyncEngine(
             activities.droppedChanged(previousActivities)) {
             remote.dropped()
         } else previous.dropped
+        var ratingsUnread = false
+        val ratings = when {
+            !includeRatings -> null
+            previous.ratings == null || full || expired || MdbListSyncBucket.RATINGS in previous.invalidatedBuckets ||
+                activities.ratingsChanged(previousActivities) -> try {
+                remote.ratings()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                ratingsUnread = previous.ratings != null
+                previous.ratings
+            }
+            else -> previous.ratings
+        }
         val next = previous.copy(
             watched = watched,
             playback = playback,
             dropped = dropped,
-            activities = activities,
+            ratings = ratings,
+            // Ratings that could not be read stay marked as changed, so the next check asks for them again.
+            activities = if (ratingsUnread) activities.withRatingsUnread(previousActivities) else activities,
             watermark = activities.serverTime,
             checkedAtEpochMs = now(),
             isInitialized = true,
@@ -44,6 +62,14 @@ class MdbListSyncEngine(
     private companion object {
         const val JOURNAL_RETENTION_MS = 30L * 24 * 60 * 60 * 1_000
     }
+}
+
+private const val RATED_AT = "rated_at"
+
+private fun MdbListActivities.withRatingsUnread(previous: MdbListActivities?): MdbListActivities {
+    val seen = values[RATED_AT]
+    val kept = previous?.values?.get(RATED_AT)?.takeIf { it != seen } ?: ""
+    return copy(values = values + (RATED_AT to kept))
 }
 
 internal fun applyMdbListJournal(

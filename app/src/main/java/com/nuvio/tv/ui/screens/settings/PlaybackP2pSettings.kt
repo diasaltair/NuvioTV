@@ -10,6 +10,8 @@ import com.nuvio.tv.core.torrent.TorrentCacheClearResult
 import com.nuvio.tv.core.torrent.TorrentCacheSize
 import com.nuvio.tv.core.torrent.TorrentCacheState
 import com.nuvio.tv.core.torrent.TorrentProfile
+import com.nuvio.tv.core.torrent.forBox
+import com.nuvio.tv.core.torrent.torrentMemoryOnlyAllowed
 
 internal data class P2pSettingsUi(
     val enabled: Boolean = false,
@@ -54,7 +56,7 @@ internal fun PlaybackP2pSection(
     SettingsActionRow(
         title = stringResource(R.string.settings_p2p_cache_size_title),
         subtitle = stringResource(R.string.settings_p2p_cache_size_description),
-        value = stringResource(cacheSizeLabel(p2p.cacheSize)),
+        value = stringResource(cacheSizeLabel(p2p.cacheSize.forBox(torrentMemoryOnlyAllowed(LocalContext.current)))),
         onClick = { onOpenDialog(PlaybackDialog.TORRENT_CACHE_SIZE) }
     )
     SettingsActionRow(
@@ -94,10 +96,16 @@ internal fun P2pSettingsDialogs(
         PlaybackDialog.TORRENT_CACHE_SIZE -> SettingsSingleChoiceDialog(
             title = stringResource(R.string.settings_p2p_cache_size_title),
             subtitle = stringResource(R.string.settings_p2p_cache_size_description),
-            options = TorrentCacheSize.entries.map { size ->
-                SettingsPickerOption(value = size, title = stringResource(cacheSizeLabel(size)))
+            options = TorrentCacheSize.entries.filter { size ->
+                size != TorrentCacheSize.MEMORY_ONLY || torrentMemoryOnlyAllowed(LocalContext.current)
+            }.map { size ->
+                SettingsPickerOption(
+                    value = size,
+                    title = stringResource(cacheSizeLabel(size)),
+                    description = cacheSizeDescription(size)?.let { stringResource(it) }
+                )
             },
-            selectedValue = p2p.cacheSize,
+            selectedValue = p2p.cacheSize.forBox(torrentMemoryOnlyAllowed(LocalContext.current)),
             onOptionSelected = { size ->
                 onUpdate { setTorrentCacheSize(size) }
                 onDismiss()
@@ -147,8 +155,14 @@ private fun profileDescription(profile: TorrentProfile): Int = when (profile) {
 }
 
 private fun cacheSizeLabel(size: TorrentCacheSize): Int = when (size) {
+    TorrentCacheSize.MEMORY_ONLY -> R.string.settings_p2p_cache_memory_only
     TorrentCacheSize.NONE -> R.string.settings_p2p_cache_none
     TorrentCacheSize.GB_2 -> R.string.settings_p2p_cache_2_gb
     TorrentCacheSize.GB_5 -> R.string.settings_p2p_cache_5_gb
     TorrentCacheSize.GB_10 -> R.string.settings_p2p_cache_10_gb
+}
+
+private fun cacheSizeDescription(size: TorrentCacheSize): Int? = when (size) {
+    TorrentCacheSize.MEMORY_ONLY -> R.string.settings_p2p_cache_memory_only_description
+    else -> null
 }

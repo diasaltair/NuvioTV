@@ -15,6 +15,7 @@ import com.nuvio.tv.data.remote.api.TmdbPersonCreditCast
 import com.nuvio.tv.data.remote.api.TmdbPersonCreditCrew
 import com.nuvio.tv.data.remote.api.TmdbPersonCreditsResponse
 import com.nuvio.tv.data.remote.api.TmdbRecommendationResult
+import com.nuvio.tv.data.remote.api.TmdbSeasonSummary
 import com.nuvio.tv.data.remote.api.TmdbVideoResult
 import com.nuvio.tv.domain.model.ContentType
 import com.nuvio.tv.domain.model.MetaCastMember
@@ -46,6 +47,8 @@ private val TMDB_API_KEY = BuildConfig.TMDB_API_KEY
 private const val TMDB_TRAILER_FALLBACK_LANGUAGE = "en-US"
 private const val TMDB_SEASON_REQUEST_CONCURRENCY = 4
 private val YOUTUBE_VIDEO_ID_REGEX = Regex("^[a-zA-Z0-9_-]{11}$")
+private const val TMDB_TALK_GENRE_ID = 10767
+private val TALK_SHOW_HOST_CHARACTER_REGEX = Regex("\\b(co-?)?host(s|ess)?\\b", RegexOption.IGNORE_CASE)
 
 @Singleton
 class TmdbMetadataService(
@@ -416,6 +419,7 @@ class TmdbMetadataService(
                         )
                     }
                 val poster = buildImageUrl(details?.posterPath, size = "w500")
+                val seasonPosters = tmdbSeasonPosters(details?.seasons)
                 val backdrop = buildImageUrl(details?.backdropPath, size = TmdbImageSizes.backdrop)
 
                 val collectionId = details?.belongsToCollection?.id
@@ -610,7 +614,8 @@ class TmdbMetadataService(
                     collectionName = collectionName,
                     originalTitle = originalTitle,
                     alternativeTitles = altTitles,
-                    trailers = trailers
+                    trailers = trailers,
+                    seasonPosters = seasonPosters
                 )
                 enrichmentCache[cacheKey] = enrichment
                 requestDeferred.complete(enrichment)
@@ -829,9 +834,11 @@ class TmdbMetadataService(
                                     TMDB_API_KEY,
                                     normalizedLanguage
                                 )
-                                response.body()?.episodes.orEmpty().mapNotNull { episode ->
+                                val body = response.body()
+                                val seasonPoster = body?.posterPath?.takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/w500$it" }
+                                body?.episodes.orEmpty().mapNotNull { episode ->
                                     val episodeNumber = episode.episodeNumber ?: return@mapNotNull null
-                                    (season to episodeNumber) to episode.toEnrichment()
+                                    (season to episodeNumber) to episode.toEnrichment(seasonPoster)
                                 }.toMap()
                             } catch (e: CancellationException) {
                                 throw e
@@ -1700,7 +1707,7 @@ class TmdbMetadataService(
     ): List<MetaPreview> {
         val seenTvIds = mutableSetOf<Int>()
         return cast
-            .filter { it.mediaType == "tv" && it.posterPath != null }
+            .filter { it.mediaType == "tv" && it.posterPath != null && !it.isTalkShowGuestAppearance() }
             .sortedByDescending { it.voteAverage ?: 0.0 }
             .mapNotNull { credit ->
                 if (!seenTvIds.add(credit.id)) return@mapNotNull null
@@ -1884,15 +1891,25 @@ data class TmdbEnrichment(
     val collectionName: String?,
     val originalTitle: String? = null,
     val alternativeTitles: List<String> = emptyList(),
-    val trailers: List<MetaTrailer> = emptyList()
+    val trailers: List<MetaTrailer> = emptyList(),
+    val seasonPosters: Map<Int, String> = emptyMap()
 )
+
+/** Season posters as the series details list them, so the season tabs need no request per season. */
+internal fun tmdbSeasonPosters(seasons: List<TmdbSeasonSummary>?): Map<Int, String> =
+    seasons.orEmpty().mapNotNull { season ->
+        val number = season.seasonNumber ?: return@mapNotNull null
+        val path = season.posterPath?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        number to "https://image.tmdb.org/t/p/w500$path"
+    }.toMap()
 
 data class TmdbEpisodeEnrichment(
     val title: String?,
     val overview: String?,
     val thumbnail: String?,
     val airDate: String?,
-    val runtimeMinutes: Int?
+    val runtimeMinutes: Int?,
+    val seasonPoster: String? = null
 )
 
 enum class TmdbEntityKind(val routeValue: String) {
@@ -1947,7 +1964,7 @@ data class TmdbEntityRailPageResult(
     val hasMore: Boolean
 )
 
-private fun TmdbEpisode.toEnrichment(): TmdbEpisodeEnrichment {
+private fun TmdbEpisode.toEnrichment(seasonPoster: String?): TmdbEpisodeEnrichment {
     val title = name?.takeIf { it.isNotBlank() }
     val overview = overview?.takeIf { it.isNotBlank() }
     val thumbnail = stillPath?.takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/${TmdbImageSizes.STILL}$it" }
@@ -1957,7 +1974,8 @@ private fun TmdbEpisode.toEnrichment(): TmdbEpisodeEnrichment {
         overview = overview,
         thumbnail = thumbnail,
         airDate = airDate,
-        runtimeMinutes = runtime
+        runtimeMinutes = runtime,
+        seasonPoster = seasonPoster
     )
 }
 
@@ -2000,6 +2018,11 @@ private fun englishCreditTitlesById(credits: TmdbPersonCreditsResponse?): Map<In
     credits.cast.orEmpty().forEach { putTitle(it.id, it.title, it.name) }
     credits.crew.orEmpty().forEach { putTitle(it.id, it.title, it.name) }
     return titles
+}
+
+private fun TmdbPersonCreditCast.isTalkShowGuestAppearance(): Boolean {
+    if (genreIds.orEmpty().none { it == TMDB_TALK_GENRE_ID }) return false
+    return character?.let { TALK_SHOW_HOST_CHARACTER_REGEX.containsMatchIn(it) } != true
 }
 
 private fun collectionPartsContainCjkTitles(parts: List<TmdbCollectionPart>): Boolean {

@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.GridView
@@ -123,6 +124,7 @@ import kotlin.math.roundToInt
 internal enum class IntegrationSettingsSection {
     Hub,
     Debrid,
+    Usenet,
     Tmdb,
     MdbList,
     AnimeSkip
@@ -307,6 +309,7 @@ fun SettingsScreen(
     val railContainerFocusRequester = remember { FocusRequester() }
     val integrationHubFocusRequester = remember { FocusRequester() }
     val integrationDebridFocusRequester = remember { FocusRequester() }
+    val integrationUsenetFocusRequester = remember { FocusRequester() }
     val integrationTmdbFocusRequester = remember { FocusRequester() }
     val integrationMdbListFocusRequester = remember { FocusRequester() }
     val integrationAnimeSkipFocusRequester = remember { FocusRequester() }
@@ -325,6 +328,10 @@ fun SettingsScreen(
     // every return from those screens land on the rail rather than where the user had been.
     var allowDetailAutofocus by rememberSaveable { mutableStateOf(false) }
     var detailHasFocus by remember { mutableStateOf(false) }
+    // Back from trying an Atmosphere theme on Home: its row takes the focus itself, wherever the menu's
+    // own restore would have put it.
+    val atmosphereViewModel: AtmosphereSettingsViewModel = hiltViewModel()
+    val heldRowReturning by atmosphereViewModel.heldRowReturning.collectAsStateWithLifecycle()
     // Keep the last rail item across sidebar/child-screen trips. Focus also selects its
     // inline pane, while explicit entry into that pane remains a separate action.
     var railFocusCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
@@ -447,7 +454,9 @@ fun SettingsScreen(
         // the first thing able to take focus. Landing there loses the user's place for a trip they
         // did not take through the rail. The saved flag says the pane was where they were, so aim
         // for it and leave the rail to the case where it really was the last thing focused.
-        if (allowDetailAutofocus) {
+        if (heldRowReturning) {
+            allowDetailAutofocus = true
+        } else if (allowDetailAutofocus) {
             pendingContentFocusCategory = selectedCategory
             pendingContentFocusRequestId += 1L
         } else {
@@ -485,11 +494,13 @@ fun SettingsScreen(
                     IntegrationSettingsSection.Hub -> when (integrationHubReturnSection) {
                         IntegrationSettingsSection.Hub -> contentFocusRequesters[category]
                         IntegrationSettingsSection.Debrid -> integrationDebridFocusRequester
+                        IntegrationSettingsSection.Usenet -> integrationUsenetFocusRequester
                         IntegrationSettingsSection.Tmdb -> integrationTmdbFocusRequester
                         IntegrationSettingsSection.MdbList -> integrationMdbListFocusRequester
                         IntegrationSettingsSection.AnimeSkip -> integrationAnimeSkipFocusRequester
                     }
                     IntegrationSettingsSection.Debrid -> integrationDebridFocusRequester
+                    IntegrationSettingsSection.Usenet -> integrationUsenetFocusRequester
                     IntegrationSettingsSection.Tmdb -> integrationTmdbFocusRequester
                     IntegrationSettingsSection.MdbList -> integrationMdbListFocusRequester
                     IntegrationSettingsSection.AnimeSkip -> integrationAnimeSkipFocusRequester
@@ -814,7 +825,8 @@ fun SettingsScreen(
                             .fillMaxWidth()
                             .onFocusChanged { state ->
                                 detailHasFocus = state.hasFocus
-                                if (state.hasFocus && !allowDetailAutofocus) {
+                                if (state.hasFocus && heldRowReturning) allowDetailAutofocus = true
+                                if (optionsFocusGoesToMenu(state.hasFocus, allowDetailAutofocus, heldRowReturning)) {
                                     focusRailCategory(railFocusCategory)
                                 }
                             }
@@ -859,6 +871,7 @@ fun SettingsScreen(
                                 integrationHubReturnSection = integrationHubReturnSection,
                                 integrationHubFocusRequester = integrationHubFocusRequester,
                                 integrationDebridFocusRequester = integrationDebridFocusRequester,
+                                integrationUsenetFocusRequester = integrationUsenetFocusRequester,
                                 integrationTmdbFocusRequester = integrationTmdbFocusRequester,
                                 integrationMdbListFocusRequester = integrationMdbListFocusRequester,
                                 integrationAnimeSkipFocusRequester = integrationAnimeSkipFocusRequester,
@@ -981,7 +994,8 @@ fun SettingsScreen(
                         }
                         .onFocusChanged { state ->
                             detailHasFocus = state.hasFocus
-                            if (state.hasFocus && !allowDetailAutofocus) {
+                            if (state.hasFocus && heldRowReturning) allowDetailAutofocus = true
+                            if (optionsFocusGoesToMenu(state.hasFocus, allowDetailAutofocus, heldRowReturning)) {
                                 focusRailCategory(railFocusCategory)
                             }
                         }
@@ -1002,6 +1016,7 @@ fun SettingsScreen(
                         integrationHubReturnSection = integrationHubReturnSection,
                         integrationHubFocusRequester = integrationHubFocusRequester,
                         integrationDebridFocusRequester = integrationDebridFocusRequester,
+                        integrationUsenetFocusRequester = integrationUsenetFocusRequester,
                         integrationTmdbFocusRequester = integrationTmdbFocusRequester,
                         integrationMdbListFocusRequester = integrationMdbListFocusRequester,
                         integrationAnimeSkipFocusRequester = integrationAnimeSkipFocusRequester,
@@ -1059,6 +1074,7 @@ private fun SettingsDetailPane(
     integrationHubReturnSection: IntegrationSettingsSection,
     integrationHubFocusRequester: FocusRequester,
     integrationDebridFocusRequester: FocusRequester,
+    integrationUsenetFocusRequester: FocusRequester,
     integrationTmdbFocusRequester: FocusRequester,
     integrationMdbListFocusRequester: FocusRequester,
     integrationAnimeSkipFocusRequester: FocusRequester,
@@ -1180,6 +1196,7 @@ private fun SettingsDetailPane(
             },
             hubFocusRequester = integrationHubFocusRequester,
             debridFocusRequester = integrationDebridFocusRequester,
+            usenetFocusRequester = integrationUsenetFocusRequester,
             tmdbFocusRequester = integrationTmdbFocusRequester,
             mdbListFocusRequester = integrationMdbListFocusRequester,
             animeSkipFocusRequester = integrationAnimeSkipFocusRequester,
@@ -1368,6 +1385,7 @@ private fun IntegrationSettingsContent(
     initialFocusRequester: FocusRequester?,
     hubFocusRequester: FocusRequester,
     debridFocusRequester: FocusRequester,
+    usenetFocusRequester: FocusRequester,
     tmdbFocusRequester: FocusRequester,
     mdbListFocusRequester: FocusRequester,
     animeSkipFocusRequester: FocusRequester,
@@ -1381,6 +1399,7 @@ private fun IntegrationSettingsContent(
         IntegrationSettingsSection.Hub ->
             initialFocusRequester ?: hubFocusRequester
         IntegrationSettingsSection.Debrid -> debridFocusRequester
+        IntegrationSettingsSection.Usenet -> usenetFocusRequester
         IntegrationSettingsSection.Tmdb -> tmdbFocusRequester
         IntegrationSettingsSection.MdbList -> mdbListFocusRequester
         IntegrationSettingsSection.AnimeSkip -> animeSkipFocusRequester
@@ -1395,6 +1414,7 @@ private fun IntegrationSettingsContent(
         val requester = when (selectedSection) {
             IntegrationSettingsSection.Hub -> hubEntryFocusRequester
             IntegrationSettingsSection.Debrid -> debridFocusRequester
+            IntegrationSettingsSection.Usenet -> usenetFocusRequester
             IntegrationSettingsSection.Tmdb -> tmdbFocusRequester
             IntegrationSettingsSection.MdbList -> mdbListFocusRequester
             IntegrationSettingsSection.AnimeSkip -> animeSkipFocusRequester
@@ -1435,6 +1455,19 @@ private fun IntegrationSettingsContent(
                                     leadingIcon = Icons.Default.CloudDownload,
                                     onClick = { onSelectSection(IntegrationSettingsSection.Debrid) },
                                     modifier = if (hubEntryTargetSection == IntegrationSettingsSection.Debrid) {
+                                        Modifier.focusRequester(hubEntryFocusRequester)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                            }
+                            if (com.nuvio.tv.core.usenet.BuiltInUsenet.available) item(key = "integration_hub_usenet") {
+                                SettingsActionRow(
+                                    title = stringResource(R.string.usenet_title),
+                                    subtitle = stringResource(R.string.settings_usenet_subtitle),
+                                    leadingIcon = Icons.Default.Dns,
+                                    onClick = { onSelectSection(IntegrationSettingsSection.Usenet) },
+                                    modifier = if (hubEntryTargetSection == IntegrationSettingsSection.Usenet) {
                                         Modifier.focusRequester(hubEntryFocusRequester)
                                     } else {
                                         Modifier
@@ -1491,6 +1524,10 @@ private fun IntegrationSettingsContent(
             DebridSettingsContent(
                 initialFocusRequester = debridFocusRequester
             )
+        }
+
+        IntegrationSettingsSection.Usenet -> {
+            UsenetSettingsContent(initialFocusRequester = usenetFocusRequester)
         }
 
         IntegrationSettingsSection.Tmdb -> {

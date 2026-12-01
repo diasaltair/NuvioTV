@@ -6,8 +6,14 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import com.nuvio.tv.TestPreferencesStore
 import com.nuvio.tv.core.auth.AuthManager
 import com.nuvio.tv.core.profile.ProfileManager
+import com.nuvio.tv.data.local.AmbientModeDataStore
+import com.nuvio.tv.data.local.AtmosphereDataStore
 import com.nuvio.tv.data.local.PluginDataStore
 import com.nuvio.tv.data.local.ProfileDataStoreFactory
+import com.nuvio.tv.domain.model.AmbientModeSettings
+import com.nuvio.tv.domain.model.AtmosphereMode
+import com.nuvio.tv.domain.model.AtmosphereSettings
+import com.nuvio.tv.domain.model.AtmosphereTheme
 import com.nuvio.tv.domain.model.UserProfile
 import com.squareup.moshi.Moshi
 import io.github.jan.supabase.postgrest.Postgrest
@@ -75,6 +81,74 @@ class ProfileSettingsPluginSyncTest {
         assertTrue(harness.service.pullCurrentProfileFromRemote().getOrThrow())
 
         assertTrue(harness.plugins.groupStreamsByRepository.first())
+    }
+
+    @Test
+    fun `ambient mode settings upload and restore after app data is cleared`() = runTest(dispatcher) {
+        val harness = harness()
+        val profileManager = mockk<ProfileManager>()
+        every { profileManager.activeProfileId } returns harness.activeProfileId
+        val ambient = AmbientModeDataStore(harness.factory, profileManager)
+        ambient.setTimeoutMinutes(1)
+        ambient.setEnabled(false)
+        harness.service.pushCurrentProfileToRemote().getOrThrow()
+        harness.factory.get(1, AmbientModeDataStore.FEATURE).edit { it.clear() }
+        assertEquals(AmbientModeSettings.DEFAULT_TIMEOUT_MINUTES, ambient.settings.first().timeoutMinutes)
+
+        assertTrue(harness.service.pullCurrentProfileFromRemote().getOrThrow())
+
+        val restored = ambient.settings.first()
+        assertEquals(1, restored.timeoutMinutes)
+        assertFalse(restored.enabled)
+    }
+
+    @Test
+    fun `ambient mode settings uploaded empty by another device keep the local ones`() = runTest(dispatcher) {
+        val harness = harness()
+        val profileManager = mockk<ProfileManager>()
+        every { profileManager.activeProfileId } returns harness.activeProfileId
+        val ambient = AmbientModeDataStore(harness.factory, profileManager)
+        harness.service.pushCurrentProfileToRemote().getOrThrow()
+        ambient.setTimeoutMinutes(1)
+
+        harness.service.pullCurrentProfileFromRemote().getOrThrow()
+
+        assertEquals(1, ambient.settings.first().timeoutMinutes)
+    }
+
+    @Test
+    fun `atmosphere settings upload and restore after app data is cleared`() = runTest(dispatcher) {
+        val harness = harness()
+        val profileManager = mockk<ProfileManager>()
+        every { profileManager.activeProfileId } returns harness.activeProfileId
+        val atmosphere = AtmosphereDataStore(harness.factory, profileManager)
+        atmosphere.setMode(AtmosphereMode.ALWAYS)
+        atmosphere.setAlwaysTheme(AtmosphereTheme.SAKURA)
+        atmosphere.setSpecialDayEnabled(AtmosphereTheme.VALENTINES, false)
+        harness.service.pushCurrentProfileToRemote().getOrThrow()
+        harness.factory.get(1, AtmosphereDataStore.FEATURE).edit { it.clear() }
+        assertEquals(AtmosphereSettings(), atmosphere.settings.first())
+
+        assertTrue(harness.service.pullCurrentProfileFromRemote().getOrThrow())
+
+        val restored = atmosphere.settings.first()
+        assertEquals(AtmosphereMode.ALWAYS, restored.mode)
+        assertEquals(AtmosphereTheme.SAKURA, restored.alwaysTheme)
+        assertEquals(setOf(AtmosphereTheme.VALENTINES), restored.skippedSpecialDays)
+    }
+
+    @Test
+    fun `atmosphere settings uploaded empty by another device keep the local ones`() = runTest(dispatcher) {
+        val harness = harness()
+        val profileManager = mockk<ProfileManager>()
+        every { profileManager.activeProfileId } returns harness.activeProfileId
+        val atmosphere = AtmosphereDataStore(harness.factory, profileManager)
+        harness.service.pushCurrentProfileToRemote().getOrThrow()
+        atmosphere.setMode(AtmosphereMode.SPECIAL_DAYS)
+
+        harness.service.pullCurrentProfileFromRemote().getOrThrow()
+
+        assertEquals(AtmosphereMode.SPECIAL_DAYS, atmosphere.settings.first().mode)
     }
 
     @Test

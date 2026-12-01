@@ -56,6 +56,7 @@ import kotlinx.coroutines.withContext
 internal fun PlaybackVideoSection(
     settings: PlayerSettings,
     transparentLetterbox: Boolean,
+    zeroDoviLevel5: Boolean,
     onUpdate: PlaybackSettingsUpdate,
     onOpenDialog: (PlaybackDialog) -> Unit
 ) {
@@ -168,6 +169,13 @@ internal fun PlaybackVideoSection(
             )
         }
         SettingsToggleRow(
+            title = stringResource(R.string.audio_zero_dovi_l5_title),
+            subtitle = stringResource(R.string.audio_zero_dovi_l5_sub),
+            checked = zeroDoviLevel5,
+            onToggle = { onUpdate { setZeroDoviLevel5(!zeroDoviLevel5) } },
+            enabled = enabled
+        )
+        SettingsToggleRow(
             title = stringResource(R.string.audio_strip_hdr10plus_title),
             subtitle = stringResource(R.string.audio_strip_hdr10plus_sub),
             checked = settings.stripHdr10PlusSei,
@@ -222,15 +230,19 @@ internal fun PlaybackVideoSection(
     }
 }
 
+// The section opens with the last reading instead of Unknown, so its rows do not change size a frame later.
+private var lastDisplayCapabilities = DisplayCapabilities.Snapshot.Unknown
+
 @Composable
 private fun rememberDisplayCapabilities(): DisplayCapabilities.Snapshot {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
-    var snapshot by remember { mutableStateOf(DisplayCapabilities.Snapshot.Unknown) }
+    var snapshot by remember { mutableStateOf(lastDisplayCapabilities) }
     LaunchedEffect(activity) {
         if (activity != null) {
             snapshot = DisplayCapabilities.detect(activity)
-            DisplayCapabilities.logSummary(snapshot)
+            if (snapshot != lastDisplayCapabilities) DisplayCapabilities.logSummary(snapshot)
+            lastDisplayCapabilities = snapshot
         } else {
             android.util.Log.w("DisplayCapabilities", "Settings: could not resolve host Activity from LocalContext")
         }

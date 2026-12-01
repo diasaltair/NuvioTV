@@ -21,12 +21,17 @@ interface StreamRepository {
     /** Every add-on and server of the running search has answered; only local plugins are still out (or paused). */
     fun sourcesAnsweredExceptPlugins(type: String, videoId: String, season: Int?, episode: Int?): Boolean = false
 
+    /** A built-in Usenet search for this title ended at or after [sinceElapsedMs] (elapsed realtime) and none is running. */
+    fun builtInUsenetAnswered(type: String, videoId: String, season: Int?, episode: Int?, sinceElapsedMs: Long): Boolean = true
+
     /**
      * Fetches streams from all installed addons for a given video ID
      * @param type The content type (movie, series, etc.)
      * @param videoId The video ID (for movies: IMDB ID, for series: IMDB_ID:season:episode)
      * @param season Optional season number for TV shows (used by local plugins)
      * @param episode Optional episode number for TV shows (used by local plugins)
+     * @param contentId The title's own id (its meta's), when known; built-in Usenet reads it when
+     * the video id is an anime catalog's
      * @return Flow of AddonStreams grouped by addon
      */
     fun getStreamsFromAllAddons(
@@ -37,7 +42,8 @@ interface StreamRepository {
         forceRefresh: Boolean = false,
         priorityBingeGroup: String? = null,
         preferredPluginOnly: Boolean = false,
-        continuePluginOnly: Boolean = false
+        continuePluginOnly: Boolean = false,
+        contentId: String? = null
     ): Flow<NetworkResult<List<AddonStreams>>>
 
     /**

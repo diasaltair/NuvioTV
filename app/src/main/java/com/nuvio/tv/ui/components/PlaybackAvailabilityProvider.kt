@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.tv.core.build.AppFeaturePolicy
 import com.nuvio.tv.core.streams.PlaybackAvailability
+import com.nuvio.tv.core.usenet.UsenetSourceSettings
 import com.nuvio.tv.data.local.PluginDataStore
 import com.nuvio.tv.data.mediaserver.ServerRepository
 import com.nuvio.tv.data.mediaserver.ServerStreams
@@ -18,21 +19,39 @@ import com.nuvio.tv.domain.repository.MetaRepository
 import com.nuvio.tv.ui.screens.home.ContinueWatchingItem
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import javax.inject.Inject
 
 internal val LocalPlaybackAvailability = compositionLocalOf { PlaybackAvailability() }
 
 @HiltViewModel
-internal class PlaybackAvailabilityViewModel @Inject constructor(
+internal class PlaybackAvailabilityViewModel(
     addonRepository: AddonRepository,
     pluginDataStore: PluginDataStore,
     metaRepository: MetaRepository,
+    usenetSettings: UsenetSourceSettings,
     serverRepository: ServerRepository,
-    serverStreams: ServerStreams
+    serverStreams: ServerStreams,
+    builtInUsenet: Boolean
 ) : ViewModel() {
+    @Inject constructor(
+        addonRepository: AddonRepository,
+        pluginDataStore: PluginDataStore,
+        metaRepository: MetaRepository,
+        usenetSettings: UsenetSourceSettings,
+        serverRepository: ServerRepository,
+        serverStreams: ServerStreams
+    ) : this(
+        addonRepository, pluginDataStore, metaRepository, usenetSettings, serverRepository, serverStreams,
+        com.nuvio.tv.core.usenet.BuiltInUsenet.available
+    )
+
     private val enabledScrapers = if (AppFeaturePolicy.pluginsEnabled) {
         combine(pluginDataStore.scrapers, pluginDataStore.pluginsEnabled) { scrapers, enabled ->
             if (enabled) scrapers.filter { it.enabled } else emptyList()
@@ -41,15 +60,25 @@ internal class PlaybackAvailabilityViewModel @Inject constructor(
         flowOf(emptyList())
     }
 
+    // Reading the settings decrypts them: keep it off the main thread, and only pass on changes.
+    private val usenetReady = if (builtInUsenet) {
+        usenetSettings.snapshots.map { (_, result) -> result.getOrNull()?.ready == true }
+            .distinctUntilChanged().flowOn(Dispatchers.IO)
+    } else {
+        flowOf(false)
+    }
+
     val availability = combine(
         addonRepository.getInstalledAddons(),
         enabledScrapers,
-        serverRepository.uiState
-    ) { addons, scrapers, _ ->
+        serverRepository.uiState,
+        usenetReady
+    ) { addons, scrapers, _, usenet ->
         PlaybackAvailability(
             addons,
             scrapers,
             isLoaded = true,
+            usenetReady = usenet,
             cachedMeta = metaRepository::getCachedMeta,
             serverStreams = serverStreams::canServe
         )

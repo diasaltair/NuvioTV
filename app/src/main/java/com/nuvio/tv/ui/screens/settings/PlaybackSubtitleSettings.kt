@@ -89,6 +89,7 @@ internal fun PlaybackSubtitlesSection(
         onClick = { onOpenDialog(PlaybackDialog.TERTIARY_SUBTITLE_LANGUAGE) }
     )
     autoSyncSettingsItems(enabled = enabled) // AutoSync hook
+    audioSyncSettingsItems(enabled = enabled)
 
     SettingsToggleRow(
         title = stringResource(R.string.sub_use_forced_subtitles),
@@ -153,6 +154,17 @@ internal fun PlaybackSubtitlesSection(
         maxValue = 200,
         step = 5,
         onValueChange = { size -> onUpdate { setSubtitleSize(size) } },
+        enabled = enabled
+    )
+    SliderSettingsItem(
+        title = stringResource(R.string.subtitle_style_ass_size),
+        subtitle = stringResource(R.string.subtitle_style_ass_size_sub),
+        value = style.assSize,
+        valueText = "${style.assSize}%",
+        minValue = 50,
+        maxValue = 200,
+        step = 5,
+        onValueChange = { size -> onUpdate { setSubtitleAssSize(size) } },
         enabled = enabled
     )
     SliderSettingsItem(

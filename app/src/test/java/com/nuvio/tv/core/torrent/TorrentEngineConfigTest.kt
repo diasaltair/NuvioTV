@@ -1,5 +1,6 @@
 package com.nuvio.tv.core.torrent
 
+import com.nuvio.engine.NuvioStorageMode
 import com.nuvio.engine.NuvioTorrentProfile
 import com.nuvio.engine.NuvioUploadMode
 import java.io.File
@@ -21,14 +22,16 @@ class TorrentEngineConfigTest {
             cacheDirectory = cacheDirectory,
             uploadEnabled = true,
             torrentProfile = TorrentProfile.FAST,
-            diskCacheCapacityBytes = TorrentCacheSize.GB_5.bytes
+            cacheSize = TorrentCacheSize.GB_5,
+            memoryStorageCapacityBytes = MinTorrentMemoryStorageBytes
         )
         val downloadOnly = buildTorrentEngineConfig(
             stateDirectory = stateDirectory,
             cacheDirectory = cacheDirectory,
             uploadEnabled = false,
             torrentProfile = TorrentProfile.SOFT,
-            diskCacheCapacityBytes = TorrentCacheSize.NONE.bytes
+            cacheSize = TorrentCacheSize.NONE,
+            memoryStorageCapacityBytes = MinTorrentMemoryStorageBytes
         )
 
         assertEquals(0, uploading.streamInactivityTimeoutMilliseconds)
@@ -39,6 +42,33 @@ class TorrentEngineConfigTest {
         assertEquals(NuvioUploadMode.Disabled, downloadOnly.uploadMode)
         assertEquals(NuvioTorrentProfile.Soft, downloadOnly.torrentProfile)
         assertEquals(0L, downloadOnly.diskCacheCapacityBytes)
+        assertEquals(NuvioStorageMode.Disk, uploading.storageMode)
+        assertEquals(NuvioStorageMode.Disk, downloadOnly.storageMode)
+    }
+
+    @Test
+    fun `memory only cache selects engine memory storage`() {
+        val config = buildTorrentEngineConfig(
+            stateDirectory = File("state"),
+            cacheDirectory = File("cache"),
+            uploadEnabled = true,
+            torrentProfile = TorrentProfile.BALANCED,
+            cacheSize = TorrentCacheSize.MEMORY_ONLY,
+            memoryStorageCapacityBytes = 256L * 1024L * 1024L
+        )
+
+        assertEquals(NuvioStorageMode.Memory, config.storageMode)
+        assertEquals(256L * 1024L * 1024L, config.memoryStorageCapacityBytes)
+        assertEquals(0L, config.diskCacheCapacityBytes)
+    }
+
+    @Test
+    fun `memory storage capacity follows device memory within bounds`() {
+        val gib = 1024L * 1024L * 1024L
+        assertEquals(256L * 1024L * 1024L, torrentMemoryStorageCapacityBytes(2L * gib, lowRamDevice = false))
+        assertEquals(MinTorrentMemoryStorageBytes, torrentMemoryStorageCapacityBytes(512L * 1024L * 1024L, lowRamDevice = false))
+        assertEquals(MaxTorrentMemoryStorageBytes, torrentMemoryStorageCapacityBytes(8L * gib, lowRamDevice = false))
+        assertEquals(MinTorrentMemoryStorageBytes, torrentMemoryStorageCapacityBytes(8L * gib, lowRamDevice = true))
     }
 
     @Test
@@ -108,6 +138,22 @@ class TorrentEngineConfigTest {
     }
 
     @Test
+    fun `payload measurement sums stored bytes of every payload file`() {
+        val cacheDirectory = Files.createTempDirectory("nuvio-engine-cache-").toFile()
+        try {
+            File(cacheDirectory, "payload/$TORRENT_ID/season").apply { mkdirs() }
+            File(cacheDirectory, "payload/$TORRENT_ID/video.mkv").writeText("12345")
+            File(cacheDirectory, "payload/$TORRENT_ID/season/episode.mkv").writeText("123")
+            File(cacheDirectory, "state.bin").writeText("ignored")
+
+            assertEquals(8L, measureTorrentPayloadBytes(cacheDirectory) { it.length() })
+            assertEquals(0L, measureTorrentPayloadBytes(File(cacheDirectory, "missing")) { it.length() })
+        } finally {
+            cacheDirectory.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `nested payload moves to the engine payload directory`() {
         val cacheDirectory = Files.createTempDirectory("nuvio-engine-cache-").toFile()
         try {
@@ -155,5 +201,68 @@ class TorrentEngineConfigTest {
 
     private companion object {
         const val TORRENT_ID = "0123456789abcdef0123456789abcdef01234567"
+    }
+
+    @Test
+    fun `start has room on the boxes from the reports`() {
+        val mb = 1_000_000L
+        val mib = 1024L * 1024L
+        assertTrue(torrentStartHasRoom(fileBytes = 567_841_634L, usableBytes = 379 * mb, freeableCacheBytes = 0L))
+        assertTrue(torrentStartHasRoom(fileBytes = 1_171 * mib, usableBytes = 1_560 * mb, freeableCacheBytes = 0L))
+        assertTrue(torrentStartHasRoom(fileBytes = 9_800 * mb, usableBytes = 200 * mb, freeableCacheBytes = 0L))
+    }
+
+    @Test
+    fun `start has no room only when the first part cannot be stored`() {
+        val mib = 1024L * 1024L
+        assertFalse(torrentStartHasRoom(fileBytes = 500 * mib, usableBytes = 10 * mib, freeableCacheBytes = 0L))
+        assertFalse(torrentStartHasRoom(fileBytes = 500 * mib, usableBytes = 0L, freeableCacheBytes = 63 * mib))
+        assertTrue(torrentStartHasRoom(fileBytes = 500 * mib, usableBytes = 64 * mib, freeableCacheBytes = 0L))
+        assertTrue(torrentStartHasRoom(fileBytes = 500 * mib, usableBytes = 0L, freeableCacheBytes = 900 * mib))
+        assertTrue(torrentStartHasRoom(fileBytes = 5 * mib, usableBytes = 6 * mib, freeableCacheBytes = 0L))
+        assertFalse(torrentStartHasRoom(fileBytes = 5 * mib, usableBytes = 4 * mib, freeableCacheBytes = 0L))
+    }
+
+    @Test
+    fun `pieces the engine protects are not counted as room`() {
+        val mib = 1024L * 1024L
+        assertEquals(0L, freeableCacheBytes(usedBytes = 900 * mib, protectedBytes = 900 * mib))
+        assertEquals(100 * mib, freeableCacheBytes(usedBytes = 900 * mib, protectedBytes = 800 * mib))
+        assertEquals(0L, freeableCacheBytes(usedBytes = 10 * mib, protectedBytes = 40 * mib))
+        assertEquals(0L, freeableCacheBytes(usedBytes = -1L, protectedBytes = -1L))
+        assertFalse(
+            torrentStartHasRoom(
+                fileBytes = 500 * mib,
+                usableBytes = 10 * mib,
+                freeableCacheBytes = freeableCacheBytes(usedBytes = 900 * mib, protectedBytes = 880 * mib)
+            )
+        )
+    }
+
+    @Test
+    fun `a cache figure the engine has not reported yet never blocks a start`() {
+        val mib = 1024L * 1024L
+        val unreported = startRoomFreeableCacheBytes(statsReported = false, usedBytes = 0L, protectedBytes = 0L)
+        assertNull(unreported)
+        assertTrue(torrentStartHasRoom(fileBytes = 500 * mib, usableBytes = 10 * mib, freeableCacheBytes = unreported))
+        assertTrue(torrentStartHasRoom(fileBytes = 500 * mib, usableBytes = 0L, freeableCacheBytes = unreported))
+    }
+
+    @Test
+    fun `a reported cache figure that is too small still stops a start`() {
+        val mib = 1024L * 1024L
+        val reported = startRoomFreeableCacheBytes(statsReported = true, usedBytes = 900 * mib, protectedBytes = 880 * mib)
+        assertEquals(20 * mib, reported)
+        assertFalse(torrentStartHasRoom(fileBytes = 500 * mib, usableBytes = 10 * mib, freeableCacheBytes = reported))
+        val empty = startRoomFreeableCacheBytes(statsReported = true, usedBytes = 0L, protectedBytes = 0L)
+        assertEquals(0L, empty)
+        assertFalse(torrentStartHasRoom(fileBytes = 500 * mib, usableBytes = 10 * mib, freeableCacheBytes = empty))
+    }
+
+    @Test
+    fun `unknown sizes never block a start`() {
+        assertTrue(torrentStartHasRoom(fileBytes = 0L, usableBytes = 0L, freeableCacheBytes = 0L))
+        assertTrue(torrentStartHasRoom(fileBytes = -1L, usableBytes = 0L, freeableCacheBytes = 0L))
+        assertTrue(torrentStartHasRoom(fileBytes = 500L * 1024L * 1024L, usableBytes = -1L, freeableCacheBytes = 0L))
     }
 }
