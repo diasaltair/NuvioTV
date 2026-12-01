@@ -57,10 +57,9 @@ object BuiltInUsenet {
 
 /** Profile-local credentials. Keystore ciphertext is never part of profile/cloud sync. */
 @Singleton
-class UsenetSourceSettings internal constructor(
-    context: Context,
-    private val profiles: Lazy<ProfileManager>,
-    private val keyAlias: String
+class UsenetSourceSettings @Inject constructor(
+    @ApplicationContext context: Context,
+    private val profiles: Lazy<ProfileManager>
 ) : ProfileScopedCredentialStore {
     private val preferences by lazy { context.getSharedPreferences("usenet_sources", Context.MODE_PRIVATE) }
     /** Told every provider list read or saved, so a provider's statistics follow it through edits. */
