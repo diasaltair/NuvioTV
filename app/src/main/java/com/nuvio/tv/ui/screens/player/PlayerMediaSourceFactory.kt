@@ -941,7 +941,6 @@ internal class PlayerMediaSourceFactory(
             .setEventListener(object : CacheDataSource.EventListener {
                 override fun onCachedBytesRead(cacheSizeBytes: Long, cachedBytesRead: Long) {
                     vodCacheBytesReadFromCache.addAndGet(cachedBytesRead)
-                    if (cachedBytesRead > 0) startupTrace?.mark(MovieStartupStep.CACHE_READ)
                 }
 
                 override fun onCacheIgnored(reason: Int) {

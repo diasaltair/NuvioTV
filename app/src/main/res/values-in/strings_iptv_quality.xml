@@ -1,13 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="autoplay_mode_quality">"Kualitas terbaik"</string>
-    <string name="autoplay_mode_quality_desc">"Putar sumber terbaik menurut aturan Kualitas: resolusi, sumber, grup rilis tepercaya, HDR, dan audio."</string>
     <string name="quality_rules_title">"Aturan kualitas"</string>
     <string name="quality_rules_subtitle">"Apa yang dipilih Kualitas terbaik dan cara Kualitas terbaik dulu mengurutkan, untuk setiap sumber."</string>
     <string name="quality_rules_open">"Tampilkan"</string>
     <string name="quality_rules_close">"Sembunyikan"</string>
-    <string name="stream_sort_sources">"Urutkan sumber"</string>
-    <string name="stream_sort_sources_sub">"Urutan daftar sumber."</string>
     <string name="stream_sort_source_order">"Urutan sumber"</string>
     <string name="stream_sort_source_order_desc">"Sesuai yang dikirim setiap sumber."</string>
     <string name="stream_sort_best_first">"Kualitas terbaik dulu"</string>

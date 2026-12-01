@@ -1,13 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="autoplay_mode_quality">"Najlepsza jakość"</string>
-    <string name="autoplay_mode_quality_desc">"Odtwarza najlepsze źródło według twoich reguł jakości: rozdzielczość, źródło, zaufane grupy release, HDR i dźwięk."</string>
     <string name="quality_rules_title">"Reguły jakości"</string>
     <string name="quality_rules_subtitle">"Co wybiera Najlepsza jakość i jak sortuje Najpierw najlepsza jakość, dla każdego źródła."</string>
     <string name="quality_rules_open">"Pokaż"</string>
     <string name="quality_rules_close">"Ukryj"</string>
-    <string name="stream_sort_sources">"Sortuj źródła"</string>
-    <string name="stream_sort_sources_sub">"Kolejność listy źródeł."</string>
     <string name="stream_sort_source_order">"Kolejność źródeł"</string>
     <string name="stream_sort_source_order_desc">"Tak, jak wysyła je każde źródło."</string>
     <string name="stream_sort_best_first">"Najpierw najlepsza jakość"</string>

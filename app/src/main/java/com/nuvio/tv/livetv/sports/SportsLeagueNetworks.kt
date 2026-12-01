@@ -235,14 +235,6 @@ internal fun LeagueNetworksPage(
         }
     }
 
-    // The Sports top bar, the same on every Sports page.
-    val topBar: @Composable () -> Unit = {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            LiveText(SportsText.get(R.string.sports_title), size = 26.sp, weight = FontWeight.Black)
-            Spacer(Modifier.width(14.dp))
-            filters(Modifier.weight(1f))
-        }
-    }
 
     val list: @Composable (Modifier) -> Unit = { m ->
         LazyColumn(

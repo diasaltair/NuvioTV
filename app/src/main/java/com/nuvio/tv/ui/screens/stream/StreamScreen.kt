@@ -167,8 +167,6 @@ fun StreamScreen(
         resumePercent != null -> stringResource(R.string.stream_resume_from_percent, (resumePercent * 100).toInt())
         else -> null
     }
-    val sharedStream = if (downloadMode) null else viewModel.sharedStream.collectAsStateWithLifecycle().value
-    val partySource = if (downloadMode) null else viewModel.partySource.collectAsStateWithLifecycle().value
     val playerPreference by viewModel.playerPreference.collectAsStateWithLifecycle(
         initialValue = null
     )

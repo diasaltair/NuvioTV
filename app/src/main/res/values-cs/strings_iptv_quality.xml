@@ -1,13 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="autoplay_mode_quality">"Nejlepší kvalita"</string>
-    <string name="autoplay_mode_quality_desc">"Přehraje nejlepší zdroj podle vašich pravidel kvality: rozlišení, zdroj, důvěryhodné release skupiny, HDR a zvuk."</string>
     <string name="quality_rules_title">"Pravidla kvality"</string>
     <string name="quality_rules_subtitle">"Co vybírá Nejlepší kvalita a jak řadí Nejlepší kvalita první, pro každý zdroj."</string>
     <string name="quality_rules_open">"Zobrazit"</string>
     <string name="quality_rules_close">"Skrýt"</string>
-    <string name="stream_sort_sources">"Řadit zdroje"</string>
-    <string name="stream_sort_sources_sub">"Pořadí seznamu zdrojů."</string>
     <string name="stream_sort_source_order">"Pořadí zdrojů"</string>
     <string name="stream_sort_source_order_desc">"Tak, jak je posílá každý zdroj."</string>
     <string name="stream_sort_best_first">"Nejlepší kvalita první"</string>

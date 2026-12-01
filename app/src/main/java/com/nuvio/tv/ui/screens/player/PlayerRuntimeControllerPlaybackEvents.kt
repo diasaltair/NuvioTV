@@ -427,7 +427,6 @@ internal fun PlayerRuntimeController.capturePlaybackMemorySnapshot(): PlaybackMe
     val loadControl = _loadControl.takeIf { _exoPlayer != null && !isUsingMpvEngine() }
     val allocator = loadControl?.allocator
     val targetBytes = when (loadControl) {
-        is BitrateAwareLoadControl -> loadControl.activeTargetBufferBytes
         // Stock Media3 exposes allocated bytes publicly, but keeps the selected target private.
         else -> (allocator as? DefaultAllocator)?.let {
             runCatching { synchronized(it) { allocatorTargetBufferSize?.getInt(it) } }.getOrNull()
@@ -449,17 +448,6 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
             if (isUsingMpvEngine()) {
                 val view = mpvView
                 if (view != null) {
-                    val failure = view.consumePlaybackFailure()
-                    if (failure != null && streamFallbackSession?.ownsPlayback(currentStreamUrl) == true) {
-                        pauseWatchStatsPlayback()
-                        if (!maybeAutoSwitchInternalPlayerOnStartupError(failure, allowEngineFailover = true) &&
-                            !tryNextStream(failure)
-                        ) {
-                            cancelNextEpisodeAutoPlayOnFatalError()
-                            _uiState.update { it.copy(error = failure, isBuffering = false, showLoadingOverlay = false) }
-                        }
-                        return@launch
-                    }
                     val pos = view.currentPositionMs().coerceAtLeast(0L)
                     val playerDuration = view.durationMs().coerceAtLeast(0L)
                     applyPendingMpvSeekIfNeeded(

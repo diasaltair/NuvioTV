@@ -1,13 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="autoplay_mode_quality">"En iyi kalite"</string>
-    <string name="autoplay_mode_quality_desc">"Kalite kurallarına göre en iyi kaynağı oynatır: çözünürlük, kaynak, güvenilir yayın grupları, HDR ve ses."</string>
     <string name="quality_rules_title">"Kalite kuralları"</string>
     <string name="quality_rules_subtitle">"En iyi kalitenin neyi seçtiği ve En iyi kalite önce sıralamasının nasıl yapıldığı, her kaynak için."</string>
     <string name="quality_rules_open">"Göster"</string>
     <string name="quality_rules_close">"Gizle"</string>
-    <string name="stream_sort_sources">"Kaynakları sırala"</string>
-    <string name="stream_sort_sources_sub">"Kaynak listesinin sırası."</string>
     <string name="stream_sort_source_order">"Kaynak sırası"</string>
     <string name="stream_sort_source_order_desc">"Her kaynağın gönderdiği gibi."</string>
     <string name="stream_sort_best_first">"En iyi kalite önce"</string>

@@ -1,13 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="autoplay_mode_quality">"Chất lượng tốt nhất"</string>
-    <string name="autoplay_mode_quality_desc">"Phát nguồn tốt nhất theo quy tắc Chất lượng: độ phân giải, nguồn, nhóm phát hành tin cậy, HDR và âm thanh."</string>
     <string name="quality_rules_title">"Quy tắc chất lượng"</string>
     <string name="quality_rules_subtitle">"Chất lượng tốt nhất chọn gì và Chất lượng tốt nhất trước sắp xếp thế nào, cho mọi nguồn."</string>
     <string name="quality_rules_open">"Hiện"</string>
     <string name="quality_rules_close">"Ẩn"</string>
-    <string name="stream_sort_sources">"Sắp xếp nguồn"</string>
-    <string name="stream_sort_sources_sub">"Thứ tự danh sách nguồn."</string>
     <string name="stream_sort_source_order">"Thứ tự nguồn"</string>
     <string name="stream_sort_source_order_desc">"Theo thứ tự mỗi nguồn gửi."</string>
     <string name="stream_sort_best_first">"Chất lượng tốt nhất trước"</string>

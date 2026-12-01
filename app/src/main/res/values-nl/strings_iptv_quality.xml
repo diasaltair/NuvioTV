@@ -1,13 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="autoplay_mode_quality">"Beste kwaliteit"</string>
-    <string name="autoplay_mode_quality_desc">"Speelt de beste bron af volgens je kwaliteitsregels: resolutie, bron, vertrouwde releasegroepen, HDR en audio."</string>
     <string name="quality_rules_title">"Kwaliteitsregels"</string>
     <string name="quality_rules_subtitle">"Wat Beste kwaliteit kiest en hoe Beste kwaliteit eerst sorteert, voor elke bron."</string>
     <string name="quality_rules_open">"Tonen"</string>
     <string name="quality_rules_close">"Verbergen"</string>
-    <string name="stream_sort_sources">"Bronnen sorteren"</string>
-    <string name="stream_sort_sources_sub">"De volgorde van de bronnenlijst."</string>
     <string name="stream_sort_source_order">"Bronvolgorde"</string>
     <string name="stream_sort_source_order_desc">"Zoals elke bron ze stuurt."</string>
     <string name="stream_sort_best_first">"Beste kwaliteit eerst"</string>

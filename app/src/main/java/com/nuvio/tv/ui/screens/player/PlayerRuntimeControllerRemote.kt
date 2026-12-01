@@ -5,11 +5,6 @@ import kotlinx.coroutines.flow.update
 /** Play and Pause are commands, not toggles; buffering must not invert their meaning. */
 internal fun PlayerRuntimeController.setRemotePaused(paused: Boolean) {
     if (hasActivePlayIntent() == !paused) return
-    if (isPartyControlLocked) {
-        // Retain party participants' existing pause-behind / resume-behind restrictions.
-        toggleOwnPlayback()
-        return
-    }
     onUserInteraction()
     userPausedManually = paused
     setPlaybackPaused(paused)
@@ -29,7 +24,6 @@ internal fun PlayerRuntimeController.setRemotePaused(paused: Boolean) {
             emitScrobbleStart()
         }
     }
-    publishPartyPlayback(paused = paused)
     showControlsTemporarily()
 }
 

@@ -118,7 +118,6 @@ class PlayerViewModel @Inject constructor(
     private val thumbnailCopyDebrid: com.nuvio.tv.core.debrid.ThumbnailCopyDebrid,
     private val usenetSourceSettings: com.nuvio.tv.core.usenet.UsenetSourceSettings,
     watchStatsRepository: com.nuvio.tv.data.watchstats.WatchStatsRepository,
-    partyRepository: com.nuvio.tv.core.party.PartyRepository,
     profileManager: com.nuvio.tv.core.profile.ProfileManager,
     savedStateHandle: SavedStateHandle
 ) : ViewModel() {
@@ -176,7 +175,6 @@ class PlayerViewModel @Inject constructor(
         serverPlayback = serverPlayback,
         serverStreams = serverStreams,
         usenetSourceSettings = usenetSourceSettings,
-        party = partyRepository,
         watchStatsRepository = watchStatsRepository,
         profileId = savedStateHandle.get<String>("profileId")?.toIntOrNull()
             ?: profileManager.activeProfileId.value,

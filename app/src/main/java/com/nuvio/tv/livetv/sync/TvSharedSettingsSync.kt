@@ -36,8 +36,8 @@ class TvSharedSettingsSync @Inject constructor(
         // Versions before the color preference was recorded kept it in launcher aliases.
         if (!data.has(wire(ICON, "color"))) {
             val selected = icons.get().state.value.selected
-            if (selected != AppIconOption.ORIGINAL) {
-                data.put(wire(ICON, "color"), JSONObject().put("t", "str").put("v", selected.name))
+            if (selected.colour != AppIconOption.ORIGINAL) {
+                data.put(wire(ICON, "color"), JSONObject().put("t", "str").put("v", selected.colour.name))
             }
         }
         val saved = prefs(USENET).all
@@ -114,13 +114,9 @@ class TvSharedSettingsSync @Inject constructor(
         (value(ICON, "color") as? String)?.let { name ->
             val option = AppIconOption.valueOf(name)
             val manager = icons.get()
-            if (manager.state.value.selected == option) prefs(ICON).edit().putString("color", name).apply()
-            else check(manager.select(option)) { "Could not restore the launcher icon" }
-        }
-        (value(ICON, "iptv_branding") as? Boolean)?.let { enabled ->
-            val manager = icons.get()
-            if (manager.state.value.iptvBranding == enabled) prefs(ICON).edit().putBoolean("iptv_branding", enabled).apply()
-            else check(manager.setIptvBranding(enabled)) { "Could not restore the launcher branding" }
+            val choice = manager.state.value.selected.copy(colour = option)
+            if (manager.state.value.selected == choice) prefs(ICON).edit().putString("color", name).apply()
+            else check(manager.select(choice)) { "Could not restore the launcher icon" }
         }
     }
 

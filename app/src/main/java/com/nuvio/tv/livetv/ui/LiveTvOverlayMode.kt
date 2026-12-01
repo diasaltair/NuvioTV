@@ -1118,7 +1118,7 @@ private fun dayLabel(dayStart: Long, now: Long): String {
         0 -> SportsText.get(R.string.livetv_today)
         -1 -> SportsText.get(R.string.livetv_yesterday)
         1 -> SportsText.get(R.string.livetv_tomorrow)
-        else -> SimpleDateFormat("EEEE, MMM d", Locale.getDefault()).format(Date(dayStart))
+        else -> java.text.SimpleDateFormat("EEEE, MMM d", java.util.Locale.getDefault()).format(java.util.Date(dayStart))
     }
 }
 

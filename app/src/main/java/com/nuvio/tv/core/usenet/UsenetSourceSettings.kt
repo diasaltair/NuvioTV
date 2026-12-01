@@ -66,6 +66,7 @@ class UsenetSourceSettings internal constructor(
     /** Told every provider list read or saved, so a provider's statistics follow it through edits. */
     private val stats by lazy { UsenetSourceStats.get(context) }
     private val revision = MutableStateFlow(0)
+    private val backupListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
     private val failures = MutableStateFlow(0)
     /** Increments when a change could not be written to storage and was taken back. */
     val saveFailures: StateFlow<Int> = failures.asStateFlow()

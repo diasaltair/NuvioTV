@@ -1562,40 +1562,10 @@ open class MainActivity : ComponentActivity(), com.nuvio.tv.remote.RemoteInputOw
                         navController.addOnDestinationChangedListener(listener)
                         onDispose { navController.removeOnDestinationChangedListener(listener) }
                     }
-                    // Live TV fork: the menu's order and the pages taken off it (Settings → Menu & Features).
-                    val sideMenuOrder = liveTvSettingsNow.sideMenuOrder
-                    val sideMenuHidden = liveTvSettingsNow.sideMenuHidden
-                    val sideMenuLine = liveTvSettingsNow.sideMenuLine
                     // (The Live TV sub-list is gone: every page is in the one menu again. These stay
                     // so the menus' wiring is unchanged; nothing opens a sub-list any more.)
                     var liveTvGroupOpen by remember { mutableStateOf(false) }
                     var sidebarOpenNow by remember { mutableStateOf(false) }
-                    val rootRoutes = remember(discoverLocation, liveTvInSidebar, onDemandInSidebar, recordingsFromGuide) {
-                        buildSet {
-                            add(Screen.Home.route)
-                            if (!recordingsFromGuide) add(Screen.Recordings.route)
-                            if (liveTvInSidebar) add(Screen.LiveTv.route)
-                            // Live TV fork: On Demand is always a menu page (Back opens the menu
-                            // first, like every other page), even while its catalog is being
-                            // checked or updated; only its menu entry depends on having content.
-                            add(Screen.OnDemand.route)
-                            add(Screen.Sports.route)
-                            add(Screen.Calendar.route)
-                            add(Screen.DownloadsPage.route)
-                            add(Screen.Search.route)
-                            add(Screen.Library.route)
-                            add(Screen.Settings.route)
-                            if (discoverLocation == DiscoverLocation.IN_SIDEBAR) {
-                                add(Screen.Discover.route)
-                            }
-                        }
-                    }
-
-                    val strNavHome = stringResource(R.string.nav_home)
-                    val strNavDiscover = stringResource(R.string.nav_discover)
-                    val strNavSearch = stringResource(R.string.nav_search)
-                    val strNavLibrary = stringResource(R.string.nav_library)
-                    val strNavSettings = stringResource(R.string.nav_settings)
                     val strNavDownloads = stringResource(R.string.iptv_od_downloads)
                     // Live TV fork: Home first and Settings at the bottom; the pages between in the
                     // order set in Settings → Menu & Features, with a thin line above Live TV's own pages.
@@ -3507,6 +3477,7 @@ internal fun appRootRoutes(discoverInSidebar: Boolean, calendarInMenu: Boolean, 
     add(Screen.Recordings.route)
     add(Screen.Sports.route)
     add(Screen.OnDemand.route)
+    add(Screen.DownloadsPage.route)
     add(Screen.LiveCalendar.route)
 }
 

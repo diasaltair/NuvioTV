@@ -128,6 +128,7 @@ fun OnDemandHomeScreen(
         com.nuvio.tv.core.player.TrailerPlayerPool(
             context.applicationContext,
             entry.playerSettingsDataStore(),
+            entry.trailerMediaCache(),
             entry.trailerSettingsDataStore(),
             entry.youTubeExtractor()
         )
@@ -330,7 +331,7 @@ fun OnDemandHomeScreen(
     }
     // Holding OK on a genre or director: hide it (Manage VOD Groups shows what's hidden and brings it back).
     var folderMenu by remember { mutableStateOf<String?>(null) }
-    val folderLongPress: ((String, String) -> Unit)? = if (!tidyOn) null else { collectionId, id ->
+    val folderLongPress: (String, String) -> Unit = if (!tidyOn) { _, _ -> } else { collectionId, id ->
         if ((collectionId == TidyIds.GENRES || collectionId == TidyIds.DIRECTORS) && viewModel.canHideTidyFolder(id)) folderMenu = id
     }
     val onItemFocus: (MetaPreview) -> Unit = { lastFocusedCard = it.id; viewModel.focusHome(it.id, seeAllUid ?: focusedRowUid) }
@@ -520,7 +521,7 @@ fun OnDemandHomeScreen(
                     onItemFocus = onItemFocus,
                     catalogSeeAllLabel = stringResource(R.string.iptv_od_see_all),
                     stickyTitle = if (inFolder) folderId?.let { viewModel.tidyFolderName(it) } ?: homeHeader else homeHeader,
-                    onSaveGridFocusState = { vi, vo, key ->
+                    onSaveGridFocusState = { vi, vo, key, _ ->
                       if (inFolder) {
                         folderGridFocusState = folderGridFocusState.copy(verticalScrollIndex = vi, verticalScrollOffset = vo, focusedItemKey = key, hasSavedFocus = true)
                       } else if (focusEpoch == viewModel.homeFocusEpoch.value) {
@@ -926,6 +927,7 @@ internal fun KindTab(label: String, selected: Boolean, onClick: () -> Unit) {
 interface OnDemandPlayerEntryPoint {
     fun playerSettingsDataStore(): com.nuvio.tv.data.local.PlayerSettingsDataStore
     fun trailerSettingsDataStore(): com.nuvio.tv.data.local.TrailerSettingsDataStore
+    fun trailerMediaCache(): com.nuvio.tv.data.trailer.TrailerMediaCache
     fun youTubeExtractor(): com.nuvio.tv.data.trailer.InAppYouTubeExtractor
 }
 

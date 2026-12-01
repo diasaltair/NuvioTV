@@ -125,7 +125,6 @@ class PlayerRuntimeController(
     internal val serverPlayback: ServerPlayback,
     internal val serverStreams: ServerStreams,
     internal val usenetSourceSettings: com.nuvio.tv.core.usenet.UsenetSourceSettings,
-    internal val party: com.nuvio.tv.core.party.PartyRepository,
     internal val watchStatsRepository: WatchStatsRepository,
     internal val profileId: Int,
     internal val savedStateHandle: SavedStateHandle,
@@ -389,7 +388,7 @@ class PlayerRuntimeController(
         // clean-playback case so an error record is never clobbered by a stale
         // 'Played' one.
         val audioPathAtTeardown = currentAudioPathDescription
-        vpnSettingsSubscription.close()
+        vpnSettingsSubscription?.close()
         // Cache counters only reach the card on a natural finish, so capture them when the user exits too.
         val diagnostics = lastPlaybackDiagnosticsForReport
         if (diagnostics.timestampMs > 0L) {

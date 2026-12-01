@@ -544,7 +544,7 @@ fun PlayerScreen(
             }
             RemoteAction.NEXT_CHAPTER, RemoteAction.PREVIOUS_CHAPTER -> {
                 if (uiState.chapters.isEmpty()) unavailable()
-                else viewModel.onEvent(PlayerEvent.OnSkipChapter(action == RemoteAction.NEXT_CHAPTER))
+                else viewModel.onEvent(PlayerEvent.OnShowChaptersPanel)
                 true
             }
             RemoteAction.SHOW_CONTROLS -> { viewModel.onEvent(PlayerEvent.OnToggleControls); true }

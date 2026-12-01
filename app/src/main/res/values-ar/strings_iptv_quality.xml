@@ -1,13 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="autoplay_mode_quality">"أفضل جودة"</string>
-    <string name="autoplay_mode_quality_desc">"يشغّل أفضل مصدر حسب قواعد الجودة: الدقة والمصدر ومجموعات الإصدار الموثوقة وHDR والصوت."</string>
     <string name="quality_rules_title">"قواعد الجودة"</string>
     <string name="quality_rules_subtitle">"ما يختاره \"أفضل جودة\" وكيف يرتّب \"أفضل جودة أولًا\"، لكل مصدر."</string>
     <string name="quality_rules_open">"إظهار"</string>
     <string name="quality_rules_close">"إخفاء"</string>
-    <string name="stream_sort_sources">"ترتيب المصادر"</string>
-    <string name="stream_sort_sources_sub">"ترتيب قائمة المصادر."</string>
     <string name="stream_sort_source_order">"ترتيب المصادر"</string>
     <string name="stream_sort_source_order_desc">"كما يرسلها كل مصدر."</string>
     <string name="stream_sort_best_first">"أفضل جودة أولًا"</string>

@@ -2187,7 +2187,7 @@ class LiveTvPlaybackController @Inject constructor(
      * so the download-ahead is about 75 MB there instead of about 150 MB.
      */
     private fun playerBufferPolicy() = LiveTvBufferPolicy.forDevice(
-        MemoryBudget.heapMb,
+        ((Runtime.getRuntime().maxMemory() shr 20).takeIf { it > 0 } ?: 512L),
         com.nuvio.tv.ui.screens.player.NuvioExoPlayerPerformanceHelper.getDevicePhysicalRamBytes(context)
     )
 

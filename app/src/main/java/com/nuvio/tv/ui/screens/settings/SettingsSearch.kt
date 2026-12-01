@@ -109,6 +109,7 @@ internal fun searchSettings(docs: List<SettingsSearchDoc>, query: String): List<
 @StringRes
 internal fun SettingsCategory.searchTitle(): Int = when (this) {
     SettingsCategory.SEARCH -> R.string.settings_search_rail
+    SettingsCategory.REMOTE_BUTTONS -> R.string.remote_buttons_title
     SettingsCategory.ACCOUNT -> R.string.settings_account
     SettingsCategory.PROFILES -> R.string.settings_profiles
     SettingsCategory.APPEARANCE -> R.string.appearance_title
