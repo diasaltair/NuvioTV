@@ -96,6 +96,12 @@ jobs:
           grep -n 'include("armeabi-v7a")' app/build.gradle.kts
           free -h; df -h /
 
+      - name: Install CMake and NDK
+        run: |
+          # Comskip (DVR) and the other native parts build with CMake 3.22.1; the runner image lacks it.
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "cmake;3.22.1" "ndk;29.0.14206865" > /dev/null
+          ls "$ANDROID_HOME/cmake/3.22.1/bin/cmake"
+
       - name: Build fullDebug APK
         run: ./gradlew :app:assembleFullDebug -PselfUpdateUrl=https://n.bludev.com.br/update.json --stacktrace --no-daemon
 
