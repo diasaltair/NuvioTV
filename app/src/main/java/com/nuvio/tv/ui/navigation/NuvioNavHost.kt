@@ -184,10 +184,13 @@ private fun NavGraphBuilder.forkPageComposable(
         val innerLayout = androidx.compose.runtime.remember(menuLayout) {
             menuLayout?.let { com.nuvio.tv.ui.v2.components.SidebarPageLayout(it.startInset, it.expandedWidth) { 0f } }
         }
+        // One call site for the page in every case: switching between two branches here made
+        // Compose throw the page away and rebuild it, so OK on a playing channel opened Live TV
+        // full screen and the rebuilt guide dropped straight back out of it.
+        val pageLayout = innerLayout ?: com.nuvio.tv.ui.v2.components.LocalSidebarPageLayout.current
         Box(modifier = Modifier.padding(start = inset).then(slide)) {
-            if (menuLayout == null) content(backStackEntry)
-            else androidx.compose.runtime.CompositionLocalProvider(
-                com.nuvio.tv.ui.v2.components.LocalSidebarPageLayout provides innerLayout
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.nuvio.tv.ui.v2.components.LocalSidebarPageLayout provides pageLayout
             ) { content(backStackEntry) }
         }
     }
