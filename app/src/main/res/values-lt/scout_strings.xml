@@ -24,7 +24,7 @@
     <string name="scout_row_mixes_sub">Tavo išsaugoti miksai ir sezono šventinis miksas</string>
     <string name="scout_ratings_enabled">Vertinti pavadinimus</string>
     <string name="scout_ratings_enabled_sub">Rodo mygtuką Įvertinti, nykščius ilgo paspaudimo meniu ir klausimą po filmo</string>
-    <string name="scout_ratings_off_note">Slepia mygtuką Įvertinti, nykščius meniu ir klausimą po filmo. Jūsų įvertinimai vis tiek skaičiuojami.</string>
+    <string name="scout_ratings_off_note">Slepia nykščių mygtuką Įvertinti, nykščius meniu ir klausimą po filmo. Jūsų įvertinimai vis tiek skaičiuojami.</string>
     <string name="scout_ask_enabled">Paklausti po filmo</string>
     <string name="scout_ask_enabled_sub">Ne man, patinka arba dievinu išeinant iš grotuvo</string>
     <string name="scout_send_ratings">Siųsti mano įvertinimus į sekimo paslaugas</string>
@@ -59,7 +59,6 @@
     <string name="scout_slice_edge">Įtempta</string>
     <string name="scout_slice_mind">Sukrečia protą</string>
     <string name="scout_slice_dark">Tamsu ir žiauru</string>
-    <string name="scout_slice_cosy">Jauku</string>
     <string name="scout_slice_epic">Epiška</string>
     <string name="scout_slice_tears">Graudu</string>
     <string name="scout_slice_slow">Lėta ir intensyvu</string>

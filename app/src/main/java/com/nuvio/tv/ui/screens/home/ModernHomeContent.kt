@@ -863,7 +863,7 @@ fun ModernHomeContent(
                     // come from the settled item; a row fallback can belong to another title.
                     val artSource = enrichedItem ?: heroCarouselItem?.metaPreview
                     val artwork = landscapeHeroArtwork(
-                        owner = heroCarouselItem?.key,
+                        owner = heroCarouselItem?.heroOwnerKey(),
                         poster = artSource?.poster ?: resolvedHero?.poster,
                         background = artSource?.background ?: resolvedHero?.backdrop,
                         landscape = artSource?.landscapePoster,
@@ -886,8 +886,10 @@ fun ModernHomeContent(
                 }
             }
 
+            val atmosphereTrying = rememberUpdatedState(com.nuvio.tv.ui.v2.atmosphere.LocalAtmosphereTrying.current)
             val heroTrailerUrlsState = remember(trailerPreviewUrls, trailerPreviewAudioUrls) {
                 derivedStateOf {
+                    if (atmosphereTrying.value) return@derivedStateOf null to null
                     val expandedFocusedSelection = expandedFocusedSelectionState.value
                     val itemId = (expandedFocusedSelection?.payload as? ModernPayload.Catalog)?.itemId
                     val url = itemId?.let { trailerPreviewUrls[it] }
@@ -940,6 +942,7 @@ fun ModernHomeContent(
             ) {
                 derivedStateOf {
                     profileEntry?.pending != true &&
+                        !atmosphereTrying.value &&
                         isScrollStoppedState.value &&
                         !isSidebarExpanded.value &&
                         !isRapidHorizontalNav.value &&
@@ -1089,10 +1092,12 @@ fun ModernHomeContent(
             val heroTrailerFirstFrameRenderedUpdated by rememberUpdatedState(heroTrailerFirstFrameRendered)
 
             val latestShouldPlayCollectionHeroVideoState = rememberUpdatedState(shouldPlayCollectionHeroVideoState)
+            val latestCollectionHeroVideoPlaybackKey = rememberUpdatedState(collectionHeroVideoPlaybackKey)
             val onTrailerEndedLambda = remember {
                 {
-                    if (latestShouldPlayCollectionHeroVideoState.value.value && collectionHeroVideoPlaybackKey != null) {
-                        endedCollectionHeroVideoPlaybackKey = collectionHeroVideoPlaybackKey
+                    val collectionKey = latestCollectionHeroVideoPlaybackKey.value
+                    if (latestShouldPlayCollectionHeroVideoState.value.value && collectionKey != null) {
+                        endedCollectionHeroVideoPlaybackKey = collectionKey
                     } else {
                         expandedCatalogFocusKey.value = null
                     }
@@ -1280,6 +1285,7 @@ fun ModernHomeContent(
                 continueWatchingCardWidth = continueWatchingCardWidth,
                 continueWatchingCardHeight = continueWatchingCardHeight,
                 blurUnwatchedEpisodes = uiState.blurUnwatchedEpisodes,
+                blurComingUpEpisodes = uiState.blurComingUpEpisodes,
                 useEpisodeThumbnails = uiState.useEpisodeThumbnailsInCw,
                 continueWatchingCardStyle = continueWatchingStyle,
                 continueWatchingCornerRadius = uiState.posterCardCornerRadiusDp.dp,
@@ -1414,6 +1420,7 @@ private fun ModernHomeHero(
 ) {
     val preparedHeroScene = rememberPreparedHeroScene(liveScene, heroMediaWidthPx, heroMediaHeightPx)
     val heroSceneState = remember(preparedHeroScene) { { preparedHeroScene.value } }
+    com.nuvio.tv.ui.v2.appearance.HoldArtworkAccent()
     LaunchedEffect(artworkAccent, preparedHeroScene) {
         snapshotFlow { preparedHeroScene.value.artwork.ownerKey to preparedHeroScene.value.heroBackdrop }
             .collect { (owner, url) -> artworkAccent?.select(owner.orEmpty(), url) }

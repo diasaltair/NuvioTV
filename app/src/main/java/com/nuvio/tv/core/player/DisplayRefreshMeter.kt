@@ -45,6 +45,9 @@ object DisplayRefreshMeter {
     val readings = kotlinx.coroutines.flow.MutableSharedFlow<Reading>(extraBufferCapacity = 4)
     private val main by lazy { Handler(Looper.getMainLooper()) }
     private var run = 0
+    private var checkRun = 0
+    private const val MAX_RECENT_CHECKS = 6
+    private val recentChecks = ArrayList<String>()
     /** Fire OS keeps timing apps at the old rate after a real mode change, so its count says nothing about the screen. */
     @Volatile private var ticksIgnoreModeChanges = false
 
@@ -70,19 +73,59 @@ object DisplayRefreshMeter {
                     )
                     latest = reading
                     readings.tryEmit(reading)
-                    Log.i(TAG, "DISPLAY_REFRESH ${describe(reading)} ticks=${ticks.size}")
+                    val irregular = irregularPercent(ticks)
+                    Log.i(TAG, "DISPLAY_REFRESH ${describe(reading)} ticks=${ticks.size} irregular=$irregular%")
                     PlaybackRecorder.event(
                         RecorderEvent.DISPLAY_MODE,
-                        "measured hz=${format(hz)} androidHz=${format(androidHz)} seamless=${seamless ?: "n/a"} differs=${differs(reading)}"
+                        "measured hz=${format(hz)} androidHz=${format(androidHz)} seamless=${seamless ?: "n/a"} " +
+                            "differs=${differs(reading)} reliable=${reading.reliable} ticks=${ticks.size} irregular=$irregular%"
                     )
                 }
             })
         }
     }
 
+    /** Same count as [measure], taken during playback. Leaves [latest] and [readings] alone; the line goes to the log, the recorder and the report. */
+    fun check(moment: VsyncMoment, androidHz: Float, seamless: Boolean?) {
+        main.post {
+            val mine = ++checkRun
+            val ticks = ArrayList<Long>(512)
+            val choreographer = runCatching { Choreographer.getInstance() }.getOrNull() ?: return@post
+            choreographer.postFrameCallback(object : Choreographer.FrameCallback {
+                override fun doFrame(frameTimeNanos: Long) {
+                    if (mine != checkRun) return
+                    ticks += frameTimeNanos
+                    if (frameTimeNanos - ticks[0] < MEASURE_NS) {
+                        choreographer.postFrameCallback(this)
+                        return
+                    }
+                    val hz = hzFrom(ticks)
+                    val reading = hz?.let {
+                        Reading(it, androidHz, seamless, ticks.size, reliable(seamless, ticksIgnoreModeChanges) && plausible(it, androidHz))
+                    }
+                    val line = checkLine(moment, reading, ticks.size, irregularPercent(ticks))
+                    synchronized(recentChecks) {
+                        recentChecks += line
+                        while (recentChecks.size > MAX_RECENT_CHECKS) recentChecks.removeAt(0)
+                    }
+                    Log.i(TAG, "DISPLAY_REFRESH $line")
+                    PlaybackRecorder.event(RecorderEvent.DISPLAY_MODE, line)
+                }
+            })
+        }
+    }
+
+    internal fun checkLine(moment: VsyncMoment, reading: Reading?, ticks: Int, irregular: Int): String =
+        if (reading == null) "vsync_check moment=${moment.label} measured hz=n/a ticks=$ticks irregular=$irregular%"
+        else "vsync_check moment=${moment.label} measured hz=${format(reading.measuredHz)} androidHz=${format(reading.androidHz)} " +
+            "seamless=${reading.seamless ?: "n/a"} differs=${differs(reading)} reliable=${reading.reliable} ticks=$ticks irregular=$irregular%"
+
+    fun recentCheckLines(): List<String> = synchronized(recentChecks) { recentChecks.toList() }
+
     fun clear() {
-        main.post { run++ }
+        main.post { run++; checkRun++ }
         latest = null
+        synchronized(recentChecks) { recentChecks.clear() }
     }
 
     /**
@@ -99,6 +142,20 @@ object DisplayRefreshMeter {
         if (span <= 0) return null
         return (periods * 1_000_000_000.0 / span).toFloat()
     }
+
+    /**
+     * Share of tick intervals that are not close to a whole number of periods. Ticks that arrive between the screen's
+     * own beats bend the count; a high share says why a reading came out at a rate no screen runs at.
+     */
+    internal fun irregularPercent(tickNanos: List<Long>): Int {
+        val intervals = (1 until tickNanos.size).map { tickNanos[it] - tickNanos[it - 1] }.filter { it > 0 }
+        if (intervals.isEmpty()) return 0
+        val period = intervals.sorted()[intervals.size / 2].toDouble()
+        val off = intervals.count { val ratio = it / period; abs(ratio - ratio.roundToInt()) > IRREGULAR_FRACTION }
+        return off * 100 / intervals.size
+    }
+
+    private const val IRREGULAR_FRACTION = 0.2
 
     /** Only a count that sits on another rate screens really run at says the screen is at the wrong rate. */
     fun differs(reading: Reading): Boolean =
@@ -160,7 +217,11 @@ object DisplayRefreshMeter {
 @Singleton
 class DisplayRefreshFacts @Inject constructor() : ReportFactsProvider {
     override suspend fun reportFacts(): Map<String, String> =
-        DisplayRefreshMeter.latest?.let { mapOf("Screen refresh" to DisplayRefreshMeter.describe(it)) } ?: emptyMap()
+        buildMap {
+            DisplayRefreshMeter.latest?.let { put("Screen refresh", DisplayRefreshMeter.describe(it)) }
+            val checks = DisplayRefreshMeter.recentCheckLines()
+            if (checks.isNotEmpty()) put("Screen refresh checks", checks.joinToString(" | "))
+        }
 }
 
 @Module

@@ -5,6 +5,7 @@
 
 package com.nuvio.tv.ui.screens.player
 
+import com.nuvio.tv.ui.util.isRtlLayout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -94,6 +95,8 @@ import com.nuvio.tv.ui.v2.appearance.LocalV2Appearance
 import com.nuvio.tv.ui.v2.player.v2PlayerPanel
 import com.nuvio.tv.ui.v2.components.nuvioControlSurface
 import com.nuvio.tv.R
+import com.nuvio.tv.ui.v2.components.arcSurface
+import com.nuvio.tv.ui.v2.components.SurfaceKind
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -129,7 +132,7 @@ internal fun EpisodesSidePanel(
             .fillMaxHeight()
             .width(520.dp)
             .clip(RoundedCornerShape(topStart = NuvioTheme.spacing.lg, bottomStart = NuvioTheme.spacing.lg))
-            .then(if (LocalV2Appearance.current != null) Modifier.v2PlayerPanel() else Modifier.background(NuvioTheme.colors.BackgroundElevated))
+            .then(if (LocalV2Appearance.current != null) Modifier.v2PlayerPanel() else Modifier.arcSurface(SurfaceKind.PLAYER_PANEL, RoundedCornerShape(topStart = NuvioTheme.spacing.lg, bottomStart = NuvioTheme.spacing.lg), NuvioTheme.colors.BackgroundElevated))
     ) {
         Column(modifier = Modifier.padding(NuvioTheme.spacing.xl)) {
                 Row(
@@ -182,7 +185,7 @@ private fun EpisodeStreamsView(
     onAddonFilterSelected: (String?) -> Unit,
     onStreamSelected: (Stream) -> Unit
 ) {
-    val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    val isRtl = isRtlLayout()
     val streamListState = rememberLazyListState()
     var userMovedFromFirstResult by remember { mutableStateOf(false) }
     var firstResultFocusAssigned by remember { mutableStateOf(false) }
@@ -492,6 +495,8 @@ private fun EpisodeStreamsView(
                         showFileSizeBadges = uiState.showFileSizeBadges,
                         showAddonLogo = uiState.showAddonLogo,
                         badgePlacement = uiState.streamBadgePlacement,
+                        reserveBadgeSpace = uiState.hasStreamBadgeRules && stream.badges.isEmpty(),
+                        showBadges = uiState.showPlayerBadges,
                         onClick = { onStreamSelected(stream) },
                         onFocusChanged = { focused ->
                             if (focused) {
@@ -741,19 +746,22 @@ private fun EpisodesSeasonTabs(
                         isFocused = it.isFocused
                         if (it.isFocused && season != selectedSeason) pendingSeason = season
                     }
-                    .nuvioControlSurface(RoundedCornerShape(12.dp)),
+                    .nuvioControlSurface(RoundedCornerShape(12.dp))
+                    .then(with(com.nuvio.tv.ui.v2.components.ObsidianGlass) {
+                        Modifier.originalCutRing(RoundedCornerShape(NuvioTheme.spacing.xl), { isFocused }, originalCutRing())
+                    }),
                 shape = CardDefaults.shape(shape = RoundedCornerShape(if (LocalV2Appearance.current != null) 12.dp else NuvioTheme.spacing.xl)),
                 colors = CardDefaults.colors(
-                    containerColor = if (LocalV2Appearance.current != null) { if (isSelected) NuvioTheme.colors.Secondary.copy(alpha = .12f) else Color.Transparent } else if (isSelected) NuvioPrimitives.neutral100 else NuvioTheme.colors.BackgroundCard,
-                    focusedContainerColor = if (LocalV2Appearance.current != null) Color.Transparent else Color.White
+                    containerColor = if (LocalV2Appearance.current != null) { if (isSelected) NuvioTheme.colors.Secondary.copy(alpha = .12f) else Color.Transparent } else if (isSelected) NuvioPrimitives.neutral100 else com.nuvio.tv.ui.v2.components.arcControlRestFill(NuvioTheme.colors.BackgroundCard),
+                    focusedContainerColor = if (LocalV2Appearance.current != null) Color.Transparent else com.nuvio.tv.ui.v2.components.arcControlFocusFill(Color.White)
                 ),
                 border = if (LocalV2Appearance.current != null) CardDefaults.border(border = Border.None, focusedBorder = Border.None) else CardDefaults.border(
                     border = Border(
-                        border = BorderStroke(NuvioTheme.spacing.hairline, if (isSelected) Color.Transparent else NuvioTheme.colors.Border),
+                        border = BorderStroke(NuvioTheme.spacing.hairline, if (isSelected) Color.Transparent else com.nuvio.tv.ui.v2.components.arcControlLine(NuvioTheme.colors.Border)),
                         shape = RoundedCornerShape(NuvioTheme.spacing.xl)
                     ),
                     focusedBorder = Border(
-                        border = BorderStroke(NuvioTheme.spacing.xxs, Color.White),
+                        border = BorderStroke(NuvioTheme.spacing.xxs, com.nuvio.tv.ui.v2.components.arcOwnRing(Color.White)),
                         shape = RoundedCornerShape(NuvioTheme.spacing.xl)
                     )
                 ),
@@ -764,8 +772,8 @@ private fun EpisodesSeasonTabs(
                     style = MaterialTheme.typography.labelLarge,
                     color = when {
                         LocalV2Appearance.current != null -> Color.White
+                        isFocused -> com.nuvio.tv.ui.v2.components.arcOriginalFocusContent(true, Color.Black)
                         isSelected -> Color.Black
-                        isFocused -> Color.Black
                         else -> NuvioTheme.extendedColors.textSecondary
                     },
                     modifier = Modifier.padding(vertical = 10.dp, horizontal = 20.dp)
@@ -792,7 +800,7 @@ private fun EpisodeItem(
 ) {
     val shouldBlur = blurUnwatched && !isWatched
     var isFocused by remember { mutableStateOf(false) }
-    val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    val isRtl = isRtlLayout()
     val context = LocalContext.current
     val episodeTitle = episode.title.localizeEpisodeTitle(context).ifBlank { context.getString(R.string.episodes_episode) }
     val formattedDate = remember(episode.released) {
@@ -814,6 +822,9 @@ private fun EpisodeItem(
         modifier = Modifier
             .fillMaxWidth()
             .nuvioControlSurface(RoundedCornerShape(NuvioTheme.radii.xl))
+            .then(with(com.nuvio.tv.ui.v2.components.ObsidianGlass) {
+                Modifier.originalCutRing(RoundedCornerShape(NuvioTheme.radii.xl), { isFocused }, originalCutRing())
+            })
             .then(if (requestInitialFocus) Modifier.focusRequester(focusRequester) else Modifier)
             .onFocusChanged { isFocused = it.isFocused }
             .onPreviewKeyEvent { keyEvent ->
@@ -857,12 +868,13 @@ private fun EpisodeItem(
                 false
             },
         colors = CardDefaults.colors(
-            containerColor = if (LocalV2Appearance.current != null) Color.Transparent else NuvioTheme.colors.BackgroundCard,
-            focusedContainerColor = if (LocalV2Appearance.current != null) Color.Transparent else NuvioTheme.colors.FocusBackground
+            containerColor = if (LocalV2Appearance.current != null) Color.Transparent else com.nuvio.tv.ui.v2.components.arcControlRestFill(NuvioTheme.colors.BackgroundCard),
+            focusedContainerColor = if (LocalV2Appearance.current != null) Color.Transparent else com.nuvio.tv.ui.v2.components.arcControlFocusFill(NuvioTheme.colors.FocusBackground)
         ),
         border = if (LocalV2Appearance.current != null) CardDefaults.border(border = Border.None, focusedBorder = Border.None) else CardDefaults.border(
+            border = Border(BorderStroke(1.dp, com.nuvio.tv.ui.v2.components.arcControlLine(Color.Transparent)), shape = RoundedCornerShape(NuvioTheme.radii.xl)),
             focusedBorder = Border(
-                border = BorderStroke(NuvioTheme.spacing.xxs, Color.White),
+                border = BorderStroke(NuvioTheme.spacing.xxs, com.nuvio.tv.ui.v2.components.arcOwnRing(Color.White)),
                 shape = RoundedCornerShape(NuvioTheme.radii.xl)
             )
         ),
@@ -882,7 +894,7 @@ private fun EpisodeItem(
                     .width(130.dp)
                     .height(90.dp)
                     .clip(RoundedCornerShape(NuvioTheme.radii.md))
-                    .background(NuvioTheme.colors.SurfaceVariant)
+                    .background(com.nuvio.tv.ui.v2.components.arcSurfaceColor(NuvioTheme.colors.SurfaceVariant))
             ) {
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
@@ -961,7 +973,7 @@ private fun EpisodeItem(
                 Text(
                     text = episodeTitle,
                     style = MaterialTheme.typography.titleMedium,
-                    color = NuvioTheme.colors.TextPrimary,
+                    color = com.nuvio.tv.ui.v2.components.arcOriginalFocusContent(isFocused, NuvioTheme.colors.TextPrimary),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -970,7 +982,7 @@ private fun EpisodeItem(
                     Text(
                         text = formattedDate,
                         style = MaterialTheme.typography.bodySmall,
-                        color = NuvioTheme.extendedColors.textTertiary
+                        color = com.nuvio.tv.ui.v2.components.arcOriginalFocusContent(isFocused, NuvioTheme.extendedColors.textTertiary)
                     )
                 }
 
@@ -982,7 +994,7 @@ private fun EpisodeItem(
                             textDirection = it.contentTextDirection()
                         ),
                         maxLines = 2,
-                        color = NuvioTheme.extendedColors.textSecondary,
+                        color = com.nuvio.tv.ui.v2.components.arcOriginalFocusContent(isFocused, NuvioTheme.extendedColors.textSecondary),
                         startDelayMillis = EpisodeDescriptionScrollDelayMillis
                     )
                 }

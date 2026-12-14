@@ -52,6 +52,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URI
 import java.util.Locale
+import com.nuvio.tv.ui.v2.components.arcSurface
+import com.nuvio.tv.ui.v2.components.SurfaceKind
 
 internal enum class DebugStatSeverity {
     NORMAL,
@@ -150,7 +152,7 @@ internal fun PlayerDebugStatsOverlay(
         modifier = modifier
             .widthIn(max = 440.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(Color(0x99000000))
+            .then(Modifier.arcSurface(SurfaceKind.PLAIN, RoundedCornerShape(8.dp), Color(0x99000000)))
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {

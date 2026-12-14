@@ -32,6 +32,9 @@ fun UpdateBannerHost(
     onDismissBanner: () -> Unit,
     onDownload: () -> Unit,
     onInstall: () -> Unit,
+    onConfirmOptimizedInstall: () -> Unit,
+    onUseSystemInstaller: () -> Unit,
+    onDismissOptimizedInstallNotice: () -> Unit,
     onDismissUnknownSources: () -> Unit,
     onOpenUnknownSources: () -> Unit,
     onFeedbackShown: () -> Unit,
@@ -47,7 +50,7 @@ fun UpdateBannerHost(
 
     LaunchedEffect(state.feedbackMessage) {
         val message = state.feedbackMessage ?: return@LaunchedEffect
-        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        com.nuvio.tv.ui.components.ArcNotice.makeText(context, message, Toast.LENGTH_SHORT).show()
         onFeedbackShown()
     }
 
@@ -104,6 +107,14 @@ fun UpdateBannerHost(
         UpdateReleaseNotesDialog(
             update = update,
             onDismiss = { showReleaseNotes = false }
+        )
+    }
+
+    if (state.showOptimizedInstallNotice) {
+        UpdateOptimizedInstallDialog(
+            onInstall = onConfirmOptimizedInstall,
+            onUseSystemInstaller = onUseSystemInstaller,
+            onDismiss = onDismissOptimizedInstallNotice
         )
     }
 

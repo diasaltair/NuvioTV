@@ -80,6 +80,8 @@ import com.nuvio.tv.ui.util.formatAddonTypeLabel
 import com.nuvio.tv.ui.util.localizedContentType
 import com.nuvio.tv.ui.util.contentTextDirection
 import androidx.compose.ui.platform.LocalContext
+import com.nuvio.tv.ui.v2.components.arcSurfaceColor
+import com.nuvio.tv.ui.v2.components.arcTileBorder
 
 private const val UPDATING_ROW_ALPHA = 0.4f
 
@@ -102,6 +104,7 @@ fun CatalogRowSection(
     focusedPosterBackdropExpandDelaySeconds: Int = 3,
     focusedPosterBackdropTrailerEnabled: Boolean = false,
     focusedPosterBackdropTrailerMuted: Boolean = true,
+    descriptionAutoScrollEnabled: Boolean = false,
     trailerPreviewUrls: Map<String, String> = emptyMap(),
     trailerPreviewAudioUrls: Map<String, String> = emptyMap(),
     onRequestTrailerPreview: (MetaPreview) -> Unit = {},
@@ -387,6 +390,29 @@ fun CatalogRowSection(
             null
         }
 
+        // Read apart from composition: the row's layout is rewritten on every measure.
+        val latestRestorerFocusedIndex by rememberUpdatedState(restorerFocusedIndex)
+        val restorerTarget by remember(listState, catalogRow.items, enableRowFocusRestorer) {
+            derivedStateOf {
+                if (!enableRowFocusRestorer) return@derivedStateOf FocusRequester.Default
+                val visibleIndices = listState.layoutInfo.visibleItemsInfo
+                    .map { it.index }
+                    .filter { it in catalogRow.items.indices }
+                val preferredIndex = if (lastFocusedItemIndex.intValue >= 0) {
+                    lastFocusedItemIndex.intValue
+                } else {
+                    latestRestorerFocusedIndex
+                }
+                val idx = preferredIndex.takeIf { it in visibleIndices }
+                    ?: visibleIndices.firstOrNull()
+                idx?.let { visibleIndex ->
+                    catalogRow.items.getOrNull(visibleIndex)?.let { item ->
+                        itemFocusRequestersByKey[rowItemFocusKey(visibleIndex, item)]
+                    }
+                } ?: FocusRequester.Default
+            }
+        }
+
         CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
         LazyRow(
             state = listState,
@@ -395,28 +421,7 @@ fun CatalogRowSection(
                 .then(if (updatingLabel != null) Modifier.alpha(UPDATING_ROW_ALPHA) else Modifier)
                 .onFocusChanged { rowHasFocusRef.value = it.hasFocus }
                 .focusRequester(resolvedRowFocusRequester)
-                .focusRestorer {
-                    if (enableRowFocusRestorer) {
-                        val visibleIndices = listState.layoutInfo.visibleItemsInfo
-                            .map { it.index }
-                            .filter { it in catalogRow.items.indices }
-                        val preferredIndex = if (lastFocusedItemIndex.intValue >= 0) {
-                            lastFocusedItemIndex.intValue
-                        } else {
-                            restorerFocusedIndex
-                        }
-                        val idx = preferredIndex.takeIf { it in visibleIndices }
-                            ?: visibleIndices.firstOrNull()
-                        idx?.let { visibleIndex ->
-                            catalogRow.items.getOrNull(visibleIndex)?.let { item ->
-                                itemFocusRequestersByKey[rowItemFocusKey(visibleIndex, item)]
-                            }
-                        }
-                            ?: FocusRequester.Default
-                    } else {
-                        FocusRequester.Default
-                    }
-                }
+                .focusRestorer(restorerTarget)
                 .focusGroup(),
             contentPadding = PaddingValues(start = NuvioTheme.spacing.xxxl, end = 200.dp),
             horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.lg)
@@ -468,10 +473,11 @@ fun CatalogRowSection(
                     focusedPosterBackdropExpandDelaySeconds = focusedPosterBackdropExpandDelaySeconds,
                     focusedPosterBackdropTrailerEnabled = focusedPosterBackdropTrailerEnabled,
                     focusedPosterBackdropTrailerMuted = focusedPosterBackdropTrailerMuted,
+                    descriptionAutoScrollEnabled = descriptionAutoScrollEnabled,
                     trailerPreviewUrl = trailerPreviewUrls[item.id],
                     trailerPreviewAudioUrl = trailerPreviewAudioUrls[item.id],
                     onRequestTrailerPreview = latestOnRequestTrailerPreview,
-                    isWatched = latestIsItemWatched(item),
+                    isWatched = rememberPosterWatched(item, latestIsItemWatched),
                     onFocus = onFocusStable,
                     onBackdropExpandedChanged = null,
                     onClick = onItemClickStable,
@@ -504,9 +510,10 @@ fun CatalogRowSection(
                             .focusProperties { canFocus = false },
                         shape = CardDefaults.shape(shape = seeAllCardShape),
                         colors = CardDefaults.colors(
-                            containerColor = NuvioTheme.colors.BackgroundCard,
-                            focusedContainerColor = NuvioTheme.colors.BackgroundCard
-                        )
+                            containerColor = arcSurfaceColor(NuvioTheme.colors.BackgroundCard),
+                            focusedContainerColor = arcSurfaceColor(NuvioTheme.colors.BackgroundCard)
+                        ),
+                        border = CardDefaults.border(border = arcTileBorder(seeAllCardShape))
                     ) {
                         Box(
                             modifier = Modifier
@@ -538,10 +545,11 @@ fun CatalogRowSection(
                             .then(directionalFocusModifier),
                         shape = CardDefaults.shape(shape = seeAllCardShape),
                         colors = CardDefaults.colors(
-                            containerColor = NuvioTheme.colors.BackgroundCard,
-                            focusedContainerColor = NuvioTheme.colors.BackgroundCard
+                            containerColor = arcSurfaceColor(NuvioTheme.colors.BackgroundCard),
+                            focusedContainerColor = arcSurfaceColor(NuvioTheme.colors.BackgroundCard)
                         ),
                         border = CardDefaults.border(
+                            border = arcTileBorder(seeAllCardShape),
                             focusedBorder = Border(
                                 border = NuvioTheme.focusRing.border(posterCardStyle.focusedBorderWidth),
                                 shape = seeAllCardShape

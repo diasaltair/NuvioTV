@@ -43,7 +43,9 @@ internal enum class RecorderEvent(val label: String) {
     PICTURE_HOLD("picture_hold"),
     CLOCK_CORRECTION("video_clock_correction"),
     PLACEHOLDER("placeholder_check"),
-    AUDIO_ADVANCING("audio_advancing")
+    AUDIO_ADVANCING("audio_advancing"),
+    HDMI_TX("hdmi_tx"),
+    AI_SUBTITLES("ai_subtitles")
 }
 
 /** Columns run oldest to newest. Every Int column uses [RECORDER_UNKNOWN] for a value that was not measured. */
@@ -90,7 +92,11 @@ class RecorderSamples internal constructor(
     val clockCorrections: IntArray = IntArray(count) { RECORDER_UNKNOWN },
     val pictureOffsetMs: IntArray = IntArray(count) { RECORDER_UNKNOWN },
     /** [FRAME_BUCKET_COUNT] counts per sample, flat; null for a ring kept without them. A row of [RECORDER_UNKNOWN] was not timed. */
-    val frameBuckets: IntArray? = null
+    val frameBuckets: IntArray? = null,
+    /** [RELEASE_BUCKET_COUNT] counts per sample, flat, kept beside [frameBuckets]; a row of [RECORDER_UNKNOWN] was not timed. */
+    val releaseBuckets: IntArray? = null,
+    /** 1 for a sample within [SETTLE_MS] of a start, seek, resume or track change. */
+    val settling: ByteArray = ByteArray(count) { RECORDER_UNKNOWN.toByte() }
 ) {
     /** The length recorded no longer ago than [maxAgeMs]: gaps between samples are not counted. */
     fun coveredMsWithin(maxAgeMs: Long): Long {
@@ -138,6 +144,8 @@ internal class SampleRing(val capacity: Int = RECORDER_SAMPLE_CAPACITY, withFram
     private val clockCorrections = IntArray(capacity)
     private val pictureOffsetMs = IntArray(capacity)
     private val frameBuckets = if (withFrameBuckets) IntArray(capacity * FRAME_BUCKET_COUNT) else null
+    private val releaseBuckets = if (withFrameBuckets) IntArray(capacity * RELEASE_BUCKET_COUNT) else null
+    private val settling = ByteArray(capacity)
     private val timeMs = LongArray(capacity)
     private val readyAheadMs = IntArray(capacity)
     private val droppedFrames = IntArray(capacity)
@@ -195,9 +203,17 @@ internal class SampleRing(val capacity: Int = RECORDER_SAMPLE_CAPACITY, withFram
         pictureHolds: Int = RECORDER_UNKNOWN,
         clockCorrections: Int = RECORDER_UNKNOWN,
         pictureOffsetMs: Int = RECORDER_UNKNOWN,
-        frameBuckets: IntArray? = null
+        frameBuckets: IntArray? = null,
+        releaseBuckets: IntArray? = null,
+        settling: Int = RECORDER_UNKNOWN
     ) {
         val slot = next
+        this.settling[slot] = settling.toByte()
+        this.releaseBuckets?.let { store ->
+            for (i in 0 until RELEASE_BUCKET_COUNT) {
+                store[slot * RELEASE_BUCKET_COUNT + i] = releaseBuckets?.getOrNull(i) ?: RECORDER_UNKNOWN
+            }
+        }
         this.videoPath[slot] = videoPath
         this.pictureHolds[slot] = pictureHolds
         this.clockCorrections[slot] = clockCorrections
@@ -300,7 +316,11 @@ internal class SampleRing(val capacity: Int = RECORDER_SAMPLE_CAPACITY, withFram
             pictureOffsetMs = ints(pictureOffsetMs),
             frameBuckets = frameBuckets?.let { store ->
                 IntArray(count * FRAME_BUCKET_COUNT) { store[((first + it / FRAME_BUCKET_COUNT) % capacity) * FRAME_BUCKET_COUNT + it % FRAME_BUCKET_COUNT] }
-            }
+            },
+            releaseBuckets = releaseBuckets?.let { store ->
+                IntArray(count * RELEASE_BUCKET_COUNT) { store[((first + it / RELEASE_BUCKET_COUNT) % capacity) * RELEASE_BUCKET_COUNT + it % RELEASE_BUCKET_COUNT] }
+            },
+            settling = bytes(settling)
         )
     }
 }

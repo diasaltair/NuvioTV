@@ -2,6 +2,7 @@
 
 package com.nuvio.tv.ui.screens.settings
 
+import com.nuvio.tv.ui.v2.components.arcSurfaceColor
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -105,6 +106,15 @@ internal fun PlaybackVideoSection(
         titleTrailingIconTint = NuvioTheme.colors.Warning,
         enabled = enabled
     )
+    if (otherSizesRowShown(settings, displayCapabilities)) {
+        SettingsToggleRow(
+            title = stringResource(R.string.playback_afr_other_sizes),
+            subtitle = stringResource(R.string.playback_afr_other_sizes_sub),
+            checked = settings.afrAllowOtherSizes,
+            onToggle = { onUpdate { setAfrAllowOtherSizes(!settings.afrAllowOtherSizes) } },
+            enabled = enabled
+        )
+    }
     if (settings.frameRateMatchingMode != FrameRateMatchingMode.OFF && displayCapabilities.offersSeamlessRates) {
         SettingsToggleRow(
             title = stringResource(R.string.playback_afr_seamless_switch),
@@ -230,6 +240,13 @@ internal fun PlaybackVideoSection(
     }
 }
 
+/** Only where it can do something: frame rate matching on, resolution matching off, more than one size listed. */
+internal fun otherSizesRowShown(settings: PlayerSettings, display: DisplayCapabilities.Snapshot): Boolean =
+    settings.frameRateMatchingMode != FrameRateMatchingMode.OFF &&
+        !settings.resolutionMatchingEnabled &&
+        display.apiSupported &&
+        display.supportsResolutionSwitching
+
 // The section opens with the last reading instead of Unknown, so its rows do not change size a frame later.
 private var lastDisplayCapabilities = DisplayCapabilities.Snapshot.Unknown
 
@@ -353,7 +370,7 @@ private fun AfrCapabilityWarningCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(SettingsSecondaryCardRadius))
-            .background(NuvioTheme.colors.BackgroundCard)
+            .background(arcSurfaceColor(NuvioTheme.colors.BackgroundCard), RoundedCornerShape(SettingsSecondaryCardRadius))
             .border(
                 width = NuvioTheme.spacing.hairline,
                 color = warningTone.copy(alpha = 0.55f),

@@ -58,7 +58,8 @@ object DirectDebridStreamFilter {
         "flac", "opus", "avc", "hevc", "av1", "x264", "x265", "h264", "h265", "vc1",
         "10bit", "8bit", "hi10p", "imax", "proper", "repack", "extended", "remastered",
         "unrated", "multi", "dual", "sub", "subs", "dubbed", "hc", "cam", "ts", "tc", "scr",
-        "2160p", "1440p", "1080p", "720p", "576p", "480p", "360p", "4k", "2k"
+        "2160p", "1440p", "1080p", "720p", "576p", "480p", "360p", "4k", "2k",
+        "the", "a", "an", "and", "of"
     )
 
     /** Ladder/exclusion names containing '-' or '.' that last-hyphen splitting would mangle. */
@@ -199,12 +200,13 @@ object DirectDebridStreamFilter {
         return settings.streamPreferences
     }
 
-    private fun applyLimits(
+    internal fun applyLimits(
         streams: List<Pair<Stream, StreamFacts>>,
         preferences: DebridStreamPreferences
     ): List<Pair<Stream, StreamFacts>> {
         val resolutionCounts = mutableMapOf<DebridStreamResolution, Int>()
         val qualityCounts = mutableMapOf<DebridStreamQuality, Int>()
+        val pairCounts = mutableMapOf<Pair<DebridStreamResolution, DebridStreamQuality>, Int>()
         val result = mutableListOf<Pair<Stream, StreamFacts>>()
         for (stream in streams) {
             if (preferences.maxResults > 0 && result.size >= preferences.maxResults) break
@@ -216,8 +218,14 @@ object DirectDebridStreamFilter {
                 val count = qualityCounts[stream.second.quality] ?: 0
                 if (count >= preferences.maxPerQuality) continue
             }
+            val pair = stream.second.resolution to stream.second.quality
+            if (preferences.maxPerResolutionQuality > 0) {
+                val count = pairCounts[pair] ?: 0
+                if (count >= preferences.maxPerResolutionQuality) continue
+            }
             resolutionCounts[stream.second.resolution] = (resolutionCounts[stream.second.resolution] ?: 0) + 1
             qualityCounts[stream.second.quality] = (qualityCounts[stream.second.quality] ?: 0) + 1
+            pairCounts[pair] = (pairCounts[pair] ?: 0) + 1
             result += stream
         }
         return result
@@ -504,6 +512,8 @@ object DirectDebridStreamFilter {
             val stripped = CONTAINER_EXTENSION_REGEX.replace(line.trim(), "")
             val hyphen = stripped.lastIndexOf('-')
             if (hyphen <= 0 || hyphen >= stripped.length - 1) continue
+            // "Show - S01E01 - Episode Title": a spaced dash is a title separator, not a group suffix.
+            if (stripped[hyphen + 1].isWhitespace()) continue
             val tail = stripped.substring(hyphen + 1).trim()
             var token = LEADING_GROUP_TOKEN_REGEX.find(tail)?.value ?: continue
             token = CONTAINER_EXTENSION_REGEX.replace(token, "")

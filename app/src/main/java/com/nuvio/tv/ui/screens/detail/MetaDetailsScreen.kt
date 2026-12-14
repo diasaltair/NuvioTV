@@ -1,13 +1,17 @@
 package com.nuvio.tv.ui.screens.detail
 
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.runtime.State
+import com.nuvio.tv.ui.v2.components.SurfaceKind
+import com.nuvio.tv.ui.v2.components.arcSurface
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import com.nuvio.tv.ui.v2.components.LocalGlassVideoSmoke
 import com.nuvio.tv.ui.v2.components.v2GlassSource
+import com.nuvio.tv.ui.util.isRtlLayout
 import com.nuvio.tv.ui.components.LocalPlaybackAvailability
 import com.nuvio.tv.ui.navigation.LocalDetailChildClosedEpoch
 import com.nuvio.tv.ui.navigation.LocalDetailChildOverlayVisible
@@ -54,11 +58,13 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -75,6 +81,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Paint
@@ -129,7 +136,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import com.nuvio.tv.domain.model.ContentType
+import com.nuvio.tv.domain.model.isFlaggedUnavailable
+import com.nuvio.tv.domain.model.isSeriesLikeType
 import com.nuvio.tv.domain.model.DetailImdbRatingsVisibility
+import com.nuvio.tv.data.local.DetailButtonLabels
 import com.nuvio.tv.domain.model.EpisodeOptionsOverlayStyle
 import com.nuvio.tv.domain.model.HomeImdbRatingsVisibility
 import com.nuvio.tv.domain.model.LibraryListTab
@@ -156,8 +166,11 @@ import com.nuvio.tv.ui.components.TrailerPlayer
 import com.nuvio.tv.ui.components.posteroptions.TrackingRemovalConfirmationDialog
 import com.nuvio.tv.core.tracking.LOCAL_LIBRARY_LIST_KEY
 import com.nuvio.tv.core.tracking.supportsMembershipFor
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.runtime.rememberCoroutineScope
 
 private enum class RestoreTarget {
@@ -198,7 +211,8 @@ private data class PeopleTabItem(
 
 private data class DetailReturnEpisodeFocusRequest(
     val season: Int?,
-    val episode: Int?
+    val episode: Int?,
+    val allowSeasonAdvance: Boolean = true
 )
 
 private fun resolveDetailReturnEpisodeFocusTarget(
@@ -220,6 +234,16 @@ private fun resolveDetailReturnEpisodeFocusTarget(
 
     return orderedEpisodes[matchedIndex]
 }
+
+/**
+ * A Details page opened by Back from the player shows its episode row before the hero has presented. Once shown it
+ * stays: dropping it when the return request is consumed removes the focused episode card and leaves nothing focused.
+ */
+internal fun detailSecondaryContentShown(
+    secondaryContentReady: Boolean,
+    returnEpisodeFocusPending: Boolean,
+    shownForReturn: Boolean
+): Boolean = secondaryContentReady || returnEpisodeFocusPending || shownForReturn
 
 internal fun resolveVisibleEpisodeRestoreId(
     requestedId: String?,
@@ -268,6 +292,36 @@ internal fun isLastEpisodeOfSeason(
         .mapNotNull { it.episode }
         .maxOrNull() ?: return false
     return episode >= lastEpisode
+}
+
+internal fun isSeasonEdgeSwitchStale(
+    targetSeason: Int,
+    fromSeason: Int?,
+    selectedSeason: Int,
+    episodesForSeason: List<Video>
+): Boolean = when {
+    selectedSeason == targetSeason -> episodesForSeason.none { it.season == targetSeason }
+    selectedSeason == fromSeason -> false
+    else -> true
+}
+
+internal const val SEASON_EDGE_KEY_LOCK_MAX_MS = 1500L
+
+internal fun shouldSwallowKeyDuringSeasonEdgeSwitch(
+    keyCode: Int,
+    action: Int,
+    lockStartedAtMs: Long?,
+    nowMs: Long,
+    holderFocused: Boolean = false
+): Boolean {
+    if (lockStartedAtMs == null) return false
+    if (nowMs - lockStartedAtMs !in 0 until SEASON_EDGE_KEY_LOCK_MAX_MS) return false
+    if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) return false
+    return when (keyCode) {
+        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> true
+        KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> holderFocused
+        else -> false
+    }
 }
 
 internal fun hasLaterAvailableSeason(
@@ -319,7 +373,8 @@ internal fun resolveReturnFocusStep(
     episodesForSeason: List<Video>,
     nextVideoId: String?,
     alreadyRestoredId: String?,
-    hasWaitedForSeasonAdvance: Boolean
+    hasWaitedForSeasonAdvance: Boolean,
+    allowWaitForSeasonAdvance: Boolean = true
 ): ReturnFocusStep {
     val advancedNextId = resolveImmediateNextEpisodeId(
         allVideos = allVideos,
@@ -331,7 +386,8 @@ internal fun resolveReturnFocusStep(
     val focusSeason = focusVideo?.season ?: playedSeason
     val focusEpisode = focusVideo?.episode ?: playedEpisode
 
-    val waitingForAdvance = advancedNextId == null &&
+    val waitingForAdvance = allowWaitForSeasonAdvance &&
+        advancedNextId == null &&
         shouldWaitForReturnFocusSeasonAdvance(
             playedSeason = playedSeason,
             playedEpisode = playedEpisode,
@@ -414,7 +470,8 @@ internal fun trailerPreviewOwnsKeys(
 
 // The hero's buttons leave the page while a full-screen trailer plays, so a holder keeps focus and
 // with it the remote's keys, for an auto preview as well as a trailer opened with its button.
-internal fun trailerKeyHolderShown(isTrailerPlaying: Boolean): Boolean = isTrailerPlaying
+internal fun trailerKeyHolderShown(isTrailerPlaying: Boolean, isLoading: Boolean = false): Boolean =
+    isTrailerPlaying && !isLoading
 
 internal fun playFocusReturnsAfterTrailer(isTrailerPlaying: Boolean, holderHadFocus: Boolean): Boolean =
     !isTrailerPlaying && holderHadFocus
@@ -425,6 +482,26 @@ internal fun autoPreviewPlayKeyAction(isAutoPreview: Boolean, keyCode: Int, acti
     !isAutoPreview || !isPlayKey(keyCode) -> AutoPreviewPlayKey.NONE
     action == KeyEvent.ACTION_UP -> AutoPreviewPlayKey.PLAY
     else -> AutoPreviewPlayKey.CONSUME
+}
+
+internal fun autoPreviewDirectionWakesPage(isAutoPreview: Boolean, keyCode: Int, action: Int): Boolean =
+    isAutoPreview && action == KeyEvent.ACTION_DOWN && when (keyCode) {
+        KeyEvent.KEYCODE_DPAD_UP,
+        KeyEvent.KEYCODE_DPAD_DOWN,
+        KeyEvent.KEYCODE_DPAD_LEFT,
+        KeyEvent.KEYCODE_DPAD_RIGHT -> true
+        else -> false
+    }
+
+internal enum class PreviewWakeKeyStep { PASS, SWALLOW, RELEASE, CLEAR }
+
+// The rest of the press that woke the page is swallowed, so a held arrow does not go on to move focus.
+// A fresh press of that key means its release was missed, so it clears the swallow and goes to the page.
+internal fun previewWakeKeyStep(wakeKeyCode: Int, keyCode: Int, action: Int, repeatCount: Int): PreviewWakeKeyStep = when {
+    wakeKeyCode == KeyEvent.KEYCODE_UNKNOWN || keyCode != wakeKeyCode -> PreviewWakeKeyStep.PASS
+    action == KeyEvent.ACTION_UP -> PreviewWakeKeyStep.RELEASE
+    action == KeyEvent.ACTION_DOWN && repeatCount == 0 -> PreviewWakeKeyStep.CLEAR
+    else -> PreviewWakeKeyStep.SWALLOW
 }
 
 internal fun isPlayKey(keyCode: Int): Boolean = keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
@@ -464,6 +541,7 @@ fun MetaDetailsScreen(
     viewModel: MetaDetailsViewModel = hiltViewModel(),
     returnFocusSeason: Int? = null,
     returnFocusEpisode: Int? = null,
+    returnFocusAllowSeasonAdvance: Boolean = true,
     heroRestoreToken: Int = 0,
     heroBackdropUrl: String? = null,
     heroLogoUrl: String? = null,
@@ -609,6 +687,7 @@ fun MetaDetailsScreen(
     val childOverlayVisible = LocalDetailChildOverlayVisible.current
     val focusManager = LocalFocusManager.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    var heroActionsFocused by remember { mutableStateOf(false) }
     BackHandler(enabled = !childOverlayVisible) {
         if (selectedComment != null) {
             commentOverlayDirection = 0
@@ -627,6 +706,7 @@ fun MetaDetailsScreen(
 
     val currentIsTrailerPlaying by rememberUpdatedState(trailerOwnsKeys)
     val currentIsAutoPreview by rememberUpdatedState(uiState.isTrailerPlaying && !uiState.showTrailerControls)
+    var previewWakeKeyCode by remember { mutableIntStateOf(KeyEvent.KEYCODE_UNKNOWN) }
     LaunchedEffect(uiState.error) {
         if (uiState.error != null) queuedPlayPress = false
     }
@@ -664,8 +744,8 @@ fun MetaDetailsScreen(
     }
 
     var trailerHolderHadFocus by remember { mutableStateOf(false) }
-    LaunchedEffect(uiState.isTrailerPlaying, uiState.showTrailerControls) {
-        if (trailerKeyHolderShown(uiState.isTrailerPlaying)) {
+    LaunchedEffect(uiState.isTrailerPlaying, uiState.showTrailerControls, uiState.isLoading) {
+        if (trailerKeyHolderShown(uiState.isTrailerPlaying, uiState.isLoading)) {
             trailerControllerFocusRequester.requestFocusAfterFrames()
         } else if (playFocusReturnsAfterTrailer(uiState.isTrailerPlaying, trailerHolderHadFocus)) {
             trailerHolderHadFocus = false
@@ -727,6 +807,22 @@ fun MetaDetailsScreen(
             .fillMaxSize()
             .background(NuvioTheme.colors.Background)
             .onPreviewKeyEvent { keyEvent ->
+                when (
+                    previewWakeKeyStep(
+                        previewWakeKeyCode,
+                        keyEvent.nativeKeyEvent.keyCode,
+                        keyEvent.nativeKeyEvent.action,
+                        keyEvent.nativeKeyEvent.repeatCount
+                    )
+                ) {
+                    PreviewWakeKeyStep.SWALLOW -> return@onPreviewKeyEvent true
+                    PreviewWakeKeyStep.RELEASE -> {
+                        previewWakeKeyCode = KeyEvent.KEYCODE_UNKNOWN
+                        return@onPreviewKeyEvent true
+                    }
+                    PreviewWakeKeyStep.CLEAR -> previewWakeKeyCode = KeyEvent.KEYCODE_UNKNOWN
+                    PreviewWakeKeyStep.PASS -> Unit
+                }
                 when (autoPreviewPlayKeyAction(currentIsAutoPreview, keyEvent.nativeKeyEvent.keyCode, keyEvent.nativeKeyEvent.action)) {
                     AutoPreviewPlayKey.PLAY -> {
                         viewModel.onEvent(MetaDetailsEvent.OnPlayClick)
@@ -800,8 +896,15 @@ fun MetaDetailsScreen(
                             else -> false
                         }
                     }
-                    // During auto trailer preview, consume all keys except back/ESC so content doesn't scroll.
                     val keyCode = keyEvent.nativeKeyEvent.keyCode
+                    if (autoPreviewDirectionWakesPage(currentIsAutoPreview, keyCode, keyEvent.nativeKeyEvent.action)) {
+                        isTrailerPaused = false
+                        previewWakeKeyCode = keyCode
+                        restorePlayFocusAfterTrailerBackToken += 1
+                        viewModel.onEvent(MetaDetailsEvent.OnUserInteraction)
+                        return@onPreviewKeyEvent true
+                    }
+                    // During auto trailer preview, consume all keys except back/ESC so content doesn't scroll.
                     return@onPreviewKeyEvent keyCode != KeyEvent.KEYCODE_BACK &&
                             keyCode != KeyEvent.KEYCODE_ESCAPE
                 }
@@ -829,7 +932,7 @@ fun MetaDetailsScreen(
                     return@onKeyEvent false
                 }
                 val moved = focusManager.moveFocus(if (isRtl) FocusDirection.Right else FocusDirection.Left)
-                if (!moved) onBackPress()
+                if (detailEdgePressGoesBack(moved, heroActionsFocused)) onBackPress()
                 true
             }
     ) {
@@ -879,7 +982,7 @@ fun MetaDetailsScreen(
                 }
                 val playEpisode: (Video) -> Unit = playEpisode@{ video ->
                     if (!playbackAvailability.canStream(meta.apiType, video.id, meta.id, video)) {
-                        Toast.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
+                        com.nuvio.tv.ui.components.ArcNotice.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
                         return@playEpisode
                     }
                     onPlaybackRequested()
@@ -902,7 +1005,7 @@ fun MetaDetailsScreen(
                 }
                 val playEpisodeManually: (Video) -> Unit = playEpisodeManually@{ video ->
                     if (!playbackAvailability.canStream(meta.apiType, video.id, meta.id, video)) {
-                        Toast.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
+                        com.nuvio.tv.ui.components.ArcNotice.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
                         return@playEpisodeManually
                     }
                     onPlaybackRequested()
@@ -925,7 +1028,7 @@ fun MetaDetailsScreen(
                 }
                 val playTitle: (String) -> Unit = playTitle@{ videoId ->
                     if (!playbackAvailability.canStream(meta.apiType, videoId, meta.id)) {
-                        Toast.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
+                        com.nuvio.tv.ui.components.ArcNotice.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
                         return@playTitle
                     }
                     onPlaybackRequested()
@@ -948,7 +1051,7 @@ fun MetaDetailsScreen(
                 }
                 val playTitleManually: (String) -> Unit = playTitleManually@{ videoId ->
                     if (!playbackAvailability.canStream(meta.apiType, videoId, meta.id)) {
-                        Toast.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
+                        com.nuvio.tv.ui.components.ArcNotice.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
                         return@playTitleManually
                     }
                     onPlaybackRequested()
@@ -1000,7 +1103,7 @@ fun MetaDetailsScreen(
                     }
                     if (!playbackAvailability.canStream(meta.apiType, playOnLoadVideo?.id ?: meta.id, meta.id, playOnLoadVideo)) {
                         playOnLoadReturnObserved.value = true
-                        Toast.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
+                        com.nuvio.tv.ui.components.ArcNotice.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
                         return@LaunchedEffect
                     }
                     playOnLoadHandoffDispatched.value = true
@@ -1050,6 +1153,7 @@ fun MetaDetailsScreen(
                     },
                     onScrollPastHero = { scrolledPastHero = it },
                     onHeroDrawn = { drawnHeroToken = uiState.heroPresentationToken },
+                    onHeroActionsFocusChanged = { heroActionsFocused = it },
                     secondaryContentReady = secondaryReady,
                     onSecondaryContentRequested = viewModel::onSecondaryContentRequested,
                     commentState = commentState,
@@ -1062,7 +1166,8 @@ fun MetaDetailsScreen(
                     heroLogoUrl = heroLogoUrl,
                     detailReturnEpisodeFocusRequest = DetailReturnEpisodeFocusRequest(
                         season = returnFocusSeason,
-                        episode = returnFocusEpisode
+                        episode = returnFocusEpisode,
+                        allowSeasonAdvance = returnFocusAllowSeasonAdvance
                     ),
                     onDetailReturnEpisodeFocusConsumed = onReturnFocusConsumed,
                     lastFocusedEpisodeIdBySeason = viewModel.lastFocusedEpisodeIdBySeason,
@@ -1087,6 +1192,7 @@ fun MetaDetailsScreen(
                     onEpisodeShuffleChange = viewModel::setEpisodeShuffle,
                     episodeOptionsOverlayStyle = uiState.episodeOptionsOverlayStyle,
                     episodeSynopsisUnderRow = uiState.episodeSynopsisUnderRow,
+                    detailButtonLabels = uiState.detailButtonLabels,
                     showFullReleaseDate = uiState.showFullReleaseDate,
                     overallRatingsVisibility = uiState.overallRatingsVisibility,
                     detailImdbRatingsVisibility = uiState.detailImdbRatingsVisibility,
@@ -1118,7 +1224,7 @@ fun MetaDetailsScreen(
                     onPlayManuallyClick = playTitleManually,
                     onEpisodeStartFromBeginningClick = onEpisodeStartFromBeginningClick@{ video ->
                         if (!playbackAvailability.canStream(meta.apiType, video.id, meta.id, video)) {
-                            Toast.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
+                            com.nuvio.tv.ui.components.ArcNotice.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
                             return@onEpisodeStartFromBeginningClick
                         }
                         onPlaybackRequested()
@@ -1141,7 +1247,7 @@ fun MetaDetailsScreen(
                     },
                     onPlayStartFromBeginningClick = onPlayStartFromBeginningClick@{ videoId ->
                         if (!playbackAvailability.canStream(meta.apiType, videoId, meta.id)) {
-                            Toast.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
+                            com.nuvio.tv.ui.components.ArcNotice.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
                             return@onPlayStartFromBeginningClick
                         }
                         onPlaybackRequested()
@@ -1353,13 +1459,12 @@ fun MetaDetailsScreen(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = NuvioTheme.spacing.xl)
-                    .background(
-                        color = if (uiState.userMessageIsError) {
-                            Color(0xFF5A1C1C)
+                    .then(
+                        if (uiState.userMessageIsError) {
+                            Modifier.background(NuvioTheme.colors.Error.copy(alpha = 0.36f).compositeOver(NuvioTheme.colors.Background), RoundedCornerShape(10.dp))
                         } else {
-                            NuvioTheme.colors.BackgroundElevated
-                        },
-                        shape = RoundedCornerShape(10.dp)
+                            Modifier.arcSurface(SurfaceKind.PLAIN, RoundedCornerShape(10.dp), NuvioTheme.colors.BackgroundElevated)
+                        }
                     )
                     .padding(horizontal = 18.dp, vertical = 10.dp)
             ) {
@@ -1371,7 +1476,7 @@ fun MetaDetailsScreen(
             }
         }
 
-        if (trailerKeyHolderShown(uiState.isTrailerPlaying)) {
+        if (trailerKeyHolderShown(uiState.isTrailerPlaying, uiState.isLoading)) {
             // This surface exists only to capture remote keys (back/play/pause/seek) while the
             // trailer is playing, so it has no visible label of its own to announce.
             val trailerControlsDescription = stringResource(R.string.cd_trailer_controls)
@@ -1422,6 +1527,7 @@ private fun MetaDetailsContent(
     modifier: Modifier = Modifier,
     onScrollPastHero: (Boolean) -> Unit,
     onHeroDrawn: () -> Unit,
+    onHeroActionsFocusChanged: (Boolean) -> Unit,
     secondaryContentReady: Boolean,
     onSecondaryContentRequested: () -> Unit,
     commentState: State<DetailCommentState>,
@@ -1456,6 +1562,7 @@ private fun MetaDetailsContent(
     onEpisodeShuffleChange: suspend (com.nuvio.tv.domain.model.EpisodeShuffleSettings) -> Boolean,
     episodeOptionsOverlayStyle: EpisodeOptionsOverlayStyle,
     episodeSynopsisUnderRow: Boolean,
+    detailButtonLabels: DetailButtonLabels,
     showFullReleaseDate: Boolean,
     overallRatingsVisibility: HomeImdbRatingsVisibility,
     detailImdbRatingsVisibility: DetailImdbRatingsVisibility,
@@ -1542,8 +1649,11 @@ private fun MetaDetailsContent(
     onPosterLongPress: (MetaPreview) -> Unit = {}
 ) {
     val playbackAvailability = LocalPlaybackAvailability.current
-    // Restored secondary focus must remain immediately reachable.
-    val secondaryReady = secondaryContentReady || (detailReturnEpisodeFocusRequest?.season != null && detailReturnEpisodeFocusRequest.episode != null)
+    // Restored secondary focus must remain immediately reachable, also after the request is consumed.
+    val returnEpisodeFocusPending = detailReturnEpisodeFocusRequest?.season != null && detailReturnEpisodeFocusRequest.episode != null
+    var secondaryShownForReturn by remember(meta.id) { mutableStateOf(false) }
+    SideEffect { if (returnEpisodeFocusPending) secondaryShownForReturn = true }
+    val secondaryReady = detailSecondaryContentShown(secondaryContentReady, returnEpisodeFocusPending, secondaryShownForReturn)
     var pendingDown by remember { mutableStateOf(false) }
     var secondaryDemanded by rememberSaveable(meta.id) { mutableStateOf(false) }
     val detailFocusManager = LocalFocusManager.current
@@ -1552,7 +1662,7 @@ private fun MetaDetailsContent(
     }
     val defaultSeriesVideo = remember(meta.behaviorHints?.defaultVideoId, meta.videos) {
         val defaultVideoId = meta.behaviorHints?.defaultVideoId
-        meta.videos.firstOrNull { it.id == defaultVideoId && it.available != false }
+        meta.videos.firstOrNull { it.id == defaultVideoId && !it.isFlaggedUnavailable() }
     }
     val nextEpisode = remember(episodesForSeason) { episodesForSeason.firstOrNull() }
     val heroVideo = remember(meta, nextToWatch, episodesForSeason) {
@@ -1599,7 +1709,7 @@ private fun MetaDetailsContent(
     val selectedSeasonFocusRequester = remember { FocusRequester() }
     val heroPlayButtonFocusRequester = remember { FocusRequester() }
     var synopsisTruncated by remember(meta.id, meta.description) { mutableStateOf(false) }
-    val heroPlayFocusRequester = if (synopsisTruncated) null else heroPlayButtonFocusRequester
+    val heroPlayFocusRequester = if (synopsisTruncated || !(shufflePoolEmpty || isPlayEnabled)) null else heroPlayButtonFocusRequester
     val randomEpisodeFocusRequester = remember { FocusRequester() }
     val castTabFocusRequester = remember { FocusRequester() }
     val moreLikeTabFocusRequester = remember { FocusRequester() }
@@ -1624,6 +1734,14 @@ private fun MetaDetailsContent(
     var pendingRestoreCollectionItemId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingRestoreCompanyId by rememberSaveable { mutableStateOf<Int?>(null) }
     var restoreFocusToken by rememberSaveable { mutableIntStateOf(0) }
+    // Season + direction (1 = focus first episode, -1 = focus last episode) requested by
+    // pressing past the edge of the episode row. Resolved once the new season's episodes load.
+    var pendingSeasonEdgeFocus by remember(meta.id) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var seasonEdgePageScroll by remember(meta.id) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var seasonEdgeFromSeason by remember(meta.id) { mutableStateOf<Int?>(null) }
+    var seasonEdgeKeyLockAt by remember(meta.id) { mutableStateOf<Long?>(null) }
+    val seasonEdgeFocusHolder = remember { FocusRequester() }
+    var seasonEdgeHolderFocused by remember { mutableStateOf(false) }
     var commentsEntryFocusToken by rememberSaveable { mutableIntStateOf(0) }
     var companyRestoreToken by rememberSaveable { mutableIntStateOf(0) }
     var restoreOnNextResume by rememberSaveable { mutableStateOf(false) }
@@ -1652,8 +1770,16 @@ private fun MetaDetailsContent(
     ) {
         mutableStateOf<String?>(null)
     }
+    var returnEpisodeFocusDismissed by remember(
+        meta.id,
+        detailReturnEpisodeFocusRequest?.season,
+        detailReturnEpisodeFocusRequest?.episode
+    ) {
+        mutableStateOf(false)
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
     val childClosedEpoch = LocalDetailChildClosedEpoch.current
     val suppressDetailRowRelocation = pendingRestoreType == RestoreTarget.EPISODE
     val suppressRestoreBringIntoView =
@@ -1682,19 +1808,31 @@ private fun MetaDetailsContent(
                 containerSize: Float
             ): Float {
                 if (detailFastScrollingState.value) return 0f
-                return defaultBringIntoViewSpec.calculateScrollDistance(offset, size, containerSize)
+                return keepFittingItemInView(
+                    defaultBringIntoViewSpec.calculateScrollDistance(offset, size, containerSize),
+                    offset,
+                    size,
+                    containerSize
+                )
             }
         }
     }
     var seasonTabsHeightPx by remember { mutableIntStateOf(0) }
     val episodeRowHeightPx = remember { mutableIntStateOf(0) }
+    val seasonEyebrowHeightPx = remember { mutableIntStateOf(0) }
     val detailRowBringIntoViewResponder = remember(suppressDetailRowRelocation) {
         object : BringIntoViewResponder {
             override fun calculateRectForParent(localRect: Rect): Rect {
                 if (suppressDetailRowRelocation) return Rect.Zero
                 val episodesHeight = episodeRowHeightPx.intValue
                 if (seasonTabsHeightPx <= 0 || episodesHeight <= 0) return localRect
-                return Rect(localRect.left, 0f, localRect.right, (seasonTabsHeightPx + episodesHeight).toFloat())
+                val span = fitRevealSpan(
+                    start = -seasonEyebrowHeightPx.intValue.toFloat(),
+                    end = (seasonTabsHeightPx + episodesHeight).toFloat(),
+                    mustEnd = seasonTabsHeightPx.toFloat(),
+                    viewport = listState.layoutInfo.viewportSize.height.toFloat()
+                )
+                return Rect(localRect.left, span.start, localRect.right, span.endInclusive)
             }
 
             override suspend fun bringChildIntoView(localRect: () -> Rect?) { }
@@ -1703,6 +1841,30 @@ private fun MetaDetailsContent(
     var lastDetailDpadKey by rememberSaveable(meta.id) { mutableIntStateOf(0) }
     val tapScroll = remember { DetailTapScroll() }
     val episodeSynopsisBlockPx = remember { mutableIntStateOf(0) }
+    val episodeRowShownSeason = remember(meta.id) { mutableIntStateOf(Int.MIN_VALUE) }
+    var offscreenHeroFocusJob by remember { mutableStateOf<Job?>(null) }
+
+    fun focusHeroFromOffscreen(): Boolean {
+        if (offscreenHeroFocusJob?.isActive == true) return true
+        if (listState.layoutInfo.visibleItemsInfo.any { it.key == "hero" }) return false
+        offscreenHeroFocusJob = coroutineScope.launch {
+            if (listState.firstVisibleItemIndex == 1) {
+                listState.scroll { scrollBy(-(listState.firstVisibleItemScrollOffset + 2f)) }
+            } else {
+                listState.animateScrollToItem(0)
+            }
+            // Wait for hero composition/layout and truncated synopsis state to settle
+            // before delegating to normal upward focus traversal.
+            withFrameNanos { }
+            withFrameNanos { }
+            if (lastDetailDpadKey != KeyEvent.KEYCODE_DPAD_UP) return@launch
+            if (!focusManager.moveFocus(FocusDirection.Up)) {
+                listState.animateScrollToItem(0)
+                runCatching { heroPlayButtonFocusRequester.requestFocus() }
+            }
+        }
+        return true
+    }
     val episodeRowStayVerticalResponder = remember(lastDetailDpadKey, pendingRestoreType) {
         object : BringIntoViewResponder {
             override fun calculateRectForParent(localRect: Rect): Rect {
@@ -1711,7 +1873,20 @@ private fun MetaDetailsContent(
                     lastDetailDpadKey == KeyEvent.KEYCODE_DPAD_RIGHT
                 val rowBottom = episodeRowHeightPx.intValue.toFloat()
                 if (!stayVertical && seasonTabsHeightPx > 0 && rowBottom > 0f) {
-                    return Rect(localRect.left, -seasonTabsHeightPx.toFloat(), localRect.right, rowBottom)
+                    val viewport = listState.layoutInfo.viewportSize.height.toFloat()
+                    val span = fitRevealSpan(
+                        start = -(seasonTabsHeightPx + seasonEyebrowHeightPx.intValue).toFloat(),
+                        end = rowBottom,
+                        mustEnd = episodeRowMustEnd(
+                            cardTop = localRect.top,
+                            cardBottom = localRect.bottom,
+                            rowBottom = rowBottom,
+                            blockShown = episodeSynopsisBlockPx.intValue > 0,
+                            viewport = viewport
+                        ),
+                        viewport = viewport
+                    )
+                    return Rect(localRect.left, span.start, localRect.right, span.endInclusive)
                 }
                 return episodeRowBringIntoViewRect(
                     localRect = localRect,
@@ -1757,30 +1932,33 @@ private fun MetaDetailsContent(
         return if (lastVisible.index < info.totalItemsCount - 1) Int.MAX_VALUE else tail
     }
 
+    fun allowCompanyPageScroll(): Boolean {
+        val key = tapScroll.lastKey
+        val vertical = key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN
+        if (!vertical) return false
+        if (key == KeyEvent.KEYCODE_DPAD_DOWN && tapScroll.rapidDown) return true
+        return key == KeyEvent.KEYCODE_DPAD_UP && remainingDetailScrollPx() !in 1..200
+    }
+
     fun onCompanyRowFocused(revealOverflowPx: Float) {
-        if (tapScroll.rapidDown && tapScroll.lastKey == KeyEvent.KEYCODE_DPAD_DOWN) return
+        if (!detailFastScrolling && tapScroll.rapidDown && tapScroll.lastKey == KeyEvent.KEYCODE_DPAD_DOWN) return
         pinDetailPageScroll()
         if (pendingRestoreType == RestoreTarget.COMPANY_OR_NETWORK) return
+        if (tapScroll.lastKey == KeyEvent.KEYCODE_DPAD_UP) return
         val remaining = remainingDetailScrollPx()
         val distance = when {
             revealOverflowPx > 1f -> {
                 if (remaining == Int.MAX_VALUE) revealOverflowPx else minOf(revealOverflowPx, remaining.toFloat())
             }
             remaining in 1..200 -> remaining.toFloat()
+            (detailFastScrolling || tapScroll.lastKey == KeyEvent.KEYCODE_DPAD_DOWN) &&
+                remaining != Int.MAX_VALUE && remaining > 0 -> remaining.toFloat()
             else -> 0f
         }
         if (distance <= 1f) return
         coroutineScope.launch {
             listState.animateScrollBy(distance, NuvioMotion.slowTween())
         }
-    }
-
-    fun allowCompanyPageScroll(): Boolean {
-        val key = tapScroll.lastKey
-        val vertical = key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN
-        if (!vertical) return false
-        if (key == KeyEvent.KEYCODE_DPAD_DOWN && tapScroll.rapidDown) return true
-        return remainingDetailScrollPx() !in 1..200
     }
 
     fun restorePinnedDetailPageIfNudge() {
@@ -1812,6 +1990,16 @@ private fun MetaDetailsContent(
         restoreOnNextResume = false
         consumeReturnEpisodeFocusOnClear = false
         if (shouldConsumeReturnFocus) {
+            onDetailReturnEpisodeFocusConsumed()
+        }
+    }
+
+    fun dismissReturnEpisodeFocus() {
+        val hasRequest = detailReturnEpisodeFocusRequest?.season != null &&
+            detailReturnEpisodeFocusRequest.episode != null
+        if (hasRequest || consumeReturnEpisodeFocusOnClear) {
+            returnEpisodeFocusDismissed = true
+            consumeReturnEpisodeFocusOnClear = false
             onDetailReturnEpisodeFocusConsumed()
         }
     }
@@ -1956,6 +2144,45 @@ private fun MetaDetailsContent(
         }
     }
 
+    LaunchedEffect(pendingSeasonEdgeFocus, selectedSeason, episodesForSeason) {
+        val (targetSeason, direction) = pendingSeasonEdgeFocus ?: return@LaunchedEffect
+        if (isSeasonEdgeSwitchStale(targetSeason, seasonEdgeFromSeason, selectedSeason, episodesForSeason)) {
+            pendingSeasonEdgeFocus = null
+            seasonEdgePageScroll = null
+            return@LaunchedEffect
+        }
+        if (selectedSeason != targetSeason) return@LaunchedEffect
+        val distinctEpisodes = episodesForSeason.distinctBy { it.id }
+        val target = if (direction > 0) distinctEpisodes.firstOrNull() else distinctEpisodes.lastOrNull()
+        pendingSeasonEdgeFocus = null
+        target ?: return@LaunchedEffect
+        markEpisodeRestore(target.id, restoreOnResume = false)
+        restoreFocusToken += 1
+        // Swapping the episode row drops focus for a moment, which lets the page scroll away from
+        // the season tabs. Put the page back where it was once the new episode holds focus.
+        // Launched outside this effect: clearing pendingSeasonEdgeFocus above restarts the effect.
+        val (pageIndex, pageOffset) = seasonEdgePageScroll ?: return@LaunchedEffect
+        seasonEdgePageScroll = null
+        coroutineScope.launch {
+            snapshotFlow { pendingRestoreType == RestoreTarget.EPISODE }.first { !it }
+            listState.scrollToItem(pageIndex, pageOffset)
+        }
+    }
+
+    LaunchedEffect(seasonEdgeKeyLockAt) {
+        if (seasonEdgeKeyLockAt == null) return@LaunchedEffect
+        withTimeoutOrNull(SEASON_EDGE_KEY_LOCK_MAX_MS) {
+            snapshotFlow {
+                pendingSeasonEdgeFocus == null && pendingRestoreType != RestoreTarget.EPISODE
+            }.first { it }
+        }
+        if (seasonEdgeHolderFocused) {
+            runCatching { selectedSeasonFocusRequester.requestFocus() }
+                .onFailure { runCatching { heroPlayButtonFocusRequester.requestFocus() } }
+        }
+        seasonEdgeKeyLockAt = null
+    }
+
     LaunchedEffect(
         pendingRestoreType,
         pendingRestoreEpisodeId,
@@ -1978,6 +2205,8 @@ private fun MetaDetailsContent(
         meta.id,
         detailReturnEpisodeFocusRequest?.season,
         detailReturnEpisodeFocusRequest?.episode,
+        detailReturnEpisodeFocusRequest?.allowSeasonAdvance,
+        returnEpisodeFocusDismissed,
         selectedSeason,
         nextToWatch?.nextSeason,
         nextToWatch?.nextVideoId,
@@ -1985,7 +2214,7 @@ private fun MetaDetailsContent(
         episodesForSeason.firstOrNull()?.id,
         meta.videos.size
     ) {
-        if (!isSeries) {
+        if (!isSeries || returnEpisodeFocusDismissed) {
             return@LaunchedEffect
         }
         val request = detailReturnEpisodeFocusRequest
@@ -2023,7 +2252,8 @@ private fun MetaDetailsContent(
                             episodesForSeason = episodesForSeason,
                             nextVideoId = nextToWatch?.nextVideoId,
                             alreadyRestoredId = lastReturnFocusRestoreId,
-                            hasWaitedForSeasonAdvance = true
+                            hasWaitedForSeasonAdvance = true,
+                            allowWaitForSeasonAdvance = request.allowSeasonAdvance
                         )
                     )
                 }
@@ -2058,7 +2288,8 @@ private fun MetaDetailsContent(
                 episodesForSeason = episodesForSeason,
                 nextVideoId = nextToWatch?.nextVideoId,
                 alreadyRestoredId = lastReturnFocusRestoreId,
-                hasWaitedForSeasonAdvance = false
+                hasWaitedForSeasonAdvance = false,
+                allowWaitForSeasonAdvance = request.allowSeasonAdvance
             )
         )
     }
@@ -2133,11 +2364,11 @@ private fun MetaDetailsContent(
     val isTvShow = remember(meta.type, meta.apiType) {
         meta.type == ContentType.SERIES ||
             meta.type == ContentType.TV ||
-            meta.apiType in listOf("series", "tv")
+            isSeriesLikeType(meta.apiType, includeAnime = false)
     }
     val hasCastSection = directorWriterMembers.isNotEmpty() || normalCastMembers.isNotEmpty()
     val hasMoreLikeThisSection = moreLikeThis.isNotEmpty()
-    val hasTrailerSection = remember(meta.trailers) { meta.trailers.any { !it.ytId.isNullOrBlank() } }
+    val hasTrailerSection = remember(meta.trailers) { meta.trailers.any { it.playbackKey != null } }
     val showEpisodeImdbRatings = detailImdbRatingsVisibility.showEpisodeRatings
     val visibleEpisodeImdbRatings = remember(
         secondaryReady,
@@ -2250,7 +2481,6 @@ private fun MetaDetailsContent(
         }
         index
     }
-    val detailV2 = com.nuvio.tv.ui.v2.appearance.LocalV2Appearance.current != null
     val initialPeopleTab = when {
         availablePeopleTabs.contains(PeopleSectionTab.CAST) -> PeopleSectionTab.CAST
         availablePeopleTabs.isNotEmpty() -> availablePeopleTabs.first()
@@ -2510,7 +2740,7 @@ private fun MetaDetailsContent(
     // Pre-compute screen dimensions to avoid BoxWithConstraints subcomposition overhead
     val localContext = LocalContext.current
     val localDensity = LocalDensity.current
-    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val isRtl = isRtlLayout()
     val backdropWidthPx = remember(localContext) { localContext.resources.displayMetrics.widthPixels.coerceAtLeast(1) }
     val backdropHeightPx = remember(localContext) { localContext.resources.displayMetrics.heightPixels.coerceAtLeast(1) }
     val leftGradientBitmap = remember(backgroundColor, backdropWidthPx, backdropHeightPx, isRtl) {
@@ -2596,8 +2826,24 @@ private fun MetaDetailsContent(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .onPreviewKeyEvent { randomEpisodePlaybackPending }
+            .onPreviewKeyEvent { event ->
+                randomEpisodePlaybackPending || shouldSwallowKeyDuringSeasonEdgeSwitch(
+                    event.nativeKeyEvent.keyCode,
+                    event.nativeKeyEvent.action,
+                    seasonEdgeKeyLockAt,
+                    SystemClock.uptimeMillis(),
+                    seasonEdgeHolderFocused
+                )
+            }
     ) {
+        Box(
+            modifier = Modifier
+                .size(1.dp)
+                .focusRequester(seasonEdgeFocusHolder)
+                .onFocusChanged { seasonEdgeHolderFocused = it.isFocused }
+                .focusProperties { canFocus = seasonEdgeKeyLockAt != null }
+                .focusable()
+        )
         // Sticky background — backdrop or trailer
         BackdropLayer(
             trailerUrl = trailerUrl,
@@ -2664,6 +2910,9 @@ private fun MetaDetailsContent(
                             KeyEvent.KEYCODE_DPAD_RIGHT -> {
                                 lastDetailDpadKey = native.keyCode
                                 tapScroll.lastKey = native.keyCode
+                                if (native.keyCode != KeyEvent.KEYCODE_DPAD_UP) {
+                                    offscreenHeroFocusJob?.cancel()
+                                }
                             }
                         }
                         if (pendingDown && cancelsWaitingHeroDown(native.keyCode)) {
@@ -2898,7 +3147,9 @@ private fun MetaDetailsContent(
                             clearPendingRestore()
                         },
                         onShowFullDescription = { showSynopsisOverlay = true },
-                        onTruncationChanged = { synopsisTruncated = it }
+                        onTruncationChanged = { synopsisTruncated = it },
+                        onActionsFocusChanged = onHeroActionsFocusChanged,
+                        detailButtonLabels = detailButtonLabels
                     )
                 }
             }
@@ -2910,18 +3161,32 @@ private fun MetaDetailsContent(
                 if (showSeasonTabs) {
                     detailSection(key = "season_tabs", contentType = "season_tabs", immediate = revealSecondaryImmediately) {
                         Column {
-                            Box(modifier = Modifier.padding(start = detailStartInset, end = NuvioTheme.spacing.xxxl)) {
+                            Box(
+                                modifier = Modifier
+                                    .onSizeChanged { seasonEyebrowHeightPx.intValue = it.height }
+                                    .padding(start = detailStartInset, end = NuvioTheme.spacing.xxxl)
+                            ) {
                                 PanelEyebrow(text = stringResource(R.string.detail_eyebrow_episodes))
                             }
                             Box(
                                 modifier = Modifier
                                     .onSizeChanged { seasonTabsHeightPx = it.height }
                                     .bringIntoViewResponder(detailRowBringIntoViewResponder)
+                                    .onPreviewKeyEvent { event ->
+                                        val native = event.nativeKeyEvent
+                                        native.keyCode == KeyEvent.KEYCODE_DPAD_UP &&
+                                            native.action == KeyEvent.ACTION_DOWN &&
+                                            native.repeatCount == 0 &&
+                                            focusHeroFromOffscreen()
+                                    }
                             ) {
                             SeasonTabs(
                                 seasons = seasons,
                                 selectedSeason = selectedSeason,
-                                onSeasonSelected = onSeasonSelected,
+                                onSeasonSelected = { season ->
+                                    dismissReturnEpisodeFocus()
+                                    onSeasonSelected(season)
+                                },
                                 onSeasonLongPress = { seasonOptionsDialogSeason = it },
                                 selectedTabFocusRequester = selectedSeasonFocusRequester,
                                 upFocusRequester = heroPlayFocusRequester,
@@ -2935,6 +3200,15 @@ private fun MetaDetailsContent(
                 }
                 if (showEpisodesRow) {
                     detailSection(key = "episodes_$selectedSeason", contentType = "episodes", immediate = revealSecondaryImmediately) {
+                        val seasonOrder = remember(seasons) { seasonTabOrder(seasons) }
+                        val seasonFade = remember {
+                            val shown = episodeRowShownSeason.intValue
+                            Animatable(if (shown != Int.MIN_VALUE && shown != selectedSeason) 0f else 1f)
+                        }
+                        SideEffect { episodeRowShownSeason.intValue = selectedSeason }
+                        LaunchedEffect(Unit) {
+                            if (seasonFade.value < 1f) seasonFade.animateTo(1f, tween(180))
+                        }
                         val visibleEpisodeRestoreId = if (pendingRestoreType == RestoreTarget.EPISODE) {
                             resolveVisibleEpisodeRestoreId(
                                 requestedId = pendingRestoreEpisodeId,
@@ -2946,8 +3220,20 @@ private fun MetaDetailsContent(
                         }
                         Box(
                             modifier = Modifier
+                                .graphicsLayer {
+                                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                                    alpha = seasonFade.value
+                                }
                                 .onSizeChanged { episodeRowHeightPx.intValue = it.height }
                                 .bringIntoViewResponder(episodeRowStayVerticalResponder)
+                                .onPreviewKeyEvent { event ->
+                                    val native = event.nativeKeyEvent
+                                    !showSeasonTabs &&
+                                        native.keyCode == KeyEvent.KEYCODE_DPAD_UP &&
+                                        native.action == KeyEvent.ACTION_DOWN &&
+                                        native.repeatCount == 0 &&
+                                        focusHeroFromOffscreen()
+                                }
                         ) {
                             EpisodesRow(
                                 episodes = episodesForSeason,
@@ -2985,9 +3271,27 @@ private fun MetaDetailsContent(
                                 onOpenEpisodeComments = episodeCommentsClick,
                                 showOpenEpisodeComments = shouldShowCommentsSection,
                                 onMarkPreviousEpisodesWatched = onMarkPreviousEpisodesWatched,
-                                upFocusRequester = if (showSeasonTabs) selectedSeasonFocusRequester else (heroPlayFocusRequester ?: heroPlayButtonFocusRequester),
+                                upFocusRequester = if (showSeasonTabs) selectedSeasonFocusRequester else heroPlayFocusRequester,
                                 downFocusRequester = episodesDownFocusRequester,
                                 episodeFocusRequesters = seasonEpisodeFocusRequesters,
+                                onSeasonEdgeReached = onSeasonEdgeReached@{ direction ->
+                                    if (pendingSeasonEdgeFocus != null) return@onSeasonEdgeReached true
+                                    if (pendingRestoreType == RestoreTarget.EPISODE) {
+                                        return@onSeasonEdgeReached false
+                                    }
+                                    val currentIndex = seasonOrder.indexOf(selectedSeason)
+                                    val targetSeason = seasonOrder.getOrNull(currentIndex + direction)
+                                    if (currentIndex < 0 || targetSeason == null) return@onSeasonEdgeReached false
+                                    dismissReturnEpisodeFocus()
+                                    seasonEdgePageScroll = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+                                    seasonEdgeFromSeason = selectedSeason
+                                    seasonEdgeKeyLockAt = SystemClock.uptimeMillis()
+                                    // The row is a new list item per season, so the focused card goes away.
+                                    runCatching { seasonEdgeFocusHolder.requestFocus() }
+                                    pendingSeasonEdgeFocus = targetSeason to direction
+                                    onSeasonSelected(targetSeason)
+                                    true
+                                },
                                 restoreEpisodeId = visibleEpisodeRestoreId,
                                 restoreFocusToken = if (pendingRestoreType == RestoreTarget.EPISODE) restoreFocusToken else 0,
                                 onRestoreFocusHandled = {
@@ -3168,6 +3472,7 @@ private fun MetaDetailsContent(
                                     TrailerSection(
                                         trailers = meta.trailers,
                                         listState = trailerListState,
+                                        fallbackThumbnail = meta.backdropUrl,
                                         posterCardCornerRadius = posterCardCornerRadiusDp.dp,
                                         upFocusRequester = if (hasVisiblePeopleTabs) trailerTabFocusRequester else seasonDownFocusRequester ?: heroPlayFocusRequester,
                                         downFocusRequester = when {
@@ -3176,7 +3481,7 @@ private fun MetaDetailsContent(
                                             else -> null
                                         },
                                         sectionFocusRequester = trailerSectionFocusRequester,
-                                        restoreTrailerId = if (restoreSharedTrailerFocusToken > 0) selectedSharedTrailer?.ytId else null,
+                                        restoreTrailerId = if (restoreSharedTrailerFocusToken > 0) selectedSharedTrailer?.playbackKey else null,
                                         restoreFocusToken = restoreSharedTrailerFocusToken,
                                         lastFocusedTrailerId = lastFocusedTrailerId,
                                         onLastFocusedTrailerIdChange = { lastFocusedTrailerId = it },
@@ -3583,7 +3888,7 @@ private fun MetaDetailsContent(
     }
 }
 
-/** A fresh press towards the start edge, which leaves Details when nothing further that way takes focus. */
+/** A fresh press towards the start edge. It leaves Details only from the hero buttons, when nothing further that way takes focus. */
 internal fun isDetailEdgeBackPress(
     action: Int,
     keyCode: Int,
@@ -3594,6 +3899,9 @@ internal fun isDetailEdgeBackPress(
     val backKey = if (isRtl) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
     return action == KeyEvent.ACTION_DOWN && keyCode == backKey && repeatCount == 0 && !overlayOpen
 }
+
+internal fun detailEdgePressGoesBack(moved: Boolean, focusInHeroActions: Boolean): Boolean =
+    !moved && focusInHeroActions
 
 internal enum class HeroDownMove { NONE, WAIT, DROP, MOVE }
 
@@ -3785,7 +4093,11 @@ private fun PersistentDetailBackdrop(
         }
     }
     AsyncImage(model = request, contentDescription = null,
-        modifier = Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha.value * contentAlpha() }.v2GlassSource(),
+        modifier = Modifier.fillMaxSize().graphicsLayer {
+            this.alpha = alpha.value * contentAlpha()
+            // One picture, no crossfade: fading each draw looks the same as fading a layer, without the layer.
+            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+        }.v2GlassSource(),
         onSuccess = {
             artworkAccent?.imageLoaded(url)
             onLoaded(url)
@@ -3814,8 +4126,6 @@ private fun BackdropLayer(
     leftGradient: ImageBitmap,
     bottomGradient: ImageBitmap,
 ) {
-    val pureDark = com.nuvio.tv.ui.v2.appearance.LocalV2Appearance.current?.visualStyle ==
-        com.nuvio.tv.domain.model.VisualStyle.PURE_LIQUID_DARK
     val isBackgroundTrailerPaused =
         isBackgroundTrailerPlaying && pauseBackgroundTrailerOnScroll && isScrolledPastHero
     val isBackgroundTrailerVisible = isBackgroundTrailerPlaying && !isBackgroundTrailerPaused
@@ -3863,7 +4173,6 @@ private fun BackdropLayer(
                 .fillMaxSize()
                 .drawWithCache {
                     onDrawBehind {
-                        if (pureDark && !isTrailerPlaying) drawRect(Color(0xFF03080D), alpha = 0.08f)
                         if (gradientAlphaState.value > 0f) {
                             val srcWidth = kotlin.math.ceil(leftGradient.width * LEFT_GRADIENT_FADE_FRACTION).toInt()
                                 .coerceIn(1, leftGradient.width)

@@ -3,6 +3,7 @@ package com.nuvio.tv.core.player
 import com.nuvio.tv.core.build.AppFeaturePolicy
 import com.nuvio.tv.data.local.StreamAutoPlayMode
 import com.nuvio.tv.data.local.StreamAutoPlaySource
+import com.nuvio.tv.data.local.StreamListSort
 import com.nuvio.tv.data.mediaserver.ServerItemRef
 import com.nuvio.tv.data.mediaserver.ServerPlaybackTarget
 import com.nuvio.tv.domain.model.AddonStreams
@@ -25,7 +26,8 @@ class StreamAutoPlaySelectorTest {
         installedAddonNames = setOf("AddonA", "AddonB"),
         selectedAddons = emptySet(),
         selectedPlugins = emptySet(),
-        preferredBingeGroup = null
+        preferredBingeGroup = null,
+        listSort = StreamListSort.SOURCE_ORDER
     )
 
     @Test
@@ -44,7 +46,8 @@ class StreamAutoPlaySelectorTest {
             selectedPlugins = baseInputs.selectedPlugins,
             preferredBingeGroup = baseInputs.preferredBingeGroup,
             preferBingeGroupInSelection = baseInputs.preferredBingeGroup != null,
-            debridStreamPreferences = null
+            debridStreamPreferences = null,
+            listSort = baseInputs.listSort
         )
         val viaExtraction = AutoPlaySelection.select(
             streams = streams,
@@ -304,6 +307,80 @@ class StreamAutoPlaySelectorTest {
 
         assertEquals(server, pick("BluRay"))
         assertNull(pick("WEB-DL"))
+    }
+
+    private fun serverStream(label: String, name: String, item: String) = stream(addonName = label, name = name).copy(
+        serverTarget = ServerPlaybackTarget(ServerItemRef("c-$label", item), "ms-$item")
+    )
+
+    @Test
+    fun `a media server left out of the allowed sources is not auto-played`() {
+        val plex = serverStream("Plex · Home", "2160p", "p1")
+        val addon = stream(addonName = "AddonA", url = "https://example.com/a.mkv", name = "1080p")
+        val inputs = baseInputs.copy(selectedAddons = setOf("AddonA"))
+
+        assertEquals(addon, AutoPlaySelection.select(listOf(plex, addon), inputs, null))
+        assertEquals(
+            addon,
+            AutoPlaySelection.select(listOf(plex, addon), inputs.copy(mode = StreamAutoPlayMode.QUALITY_RANK), null)
+        )
+        assertNull(AutoPlaySelection.select(listOf(plex), inputs, null))
+    }
+
+    @Test
+    fun `a media server ticked in the allowed sources is auto-played`() {
+        val plex = serverStream("Plex · Home", "2160p", "p1")
+        val addon = stream(addonName = "AddonA", url = "https://example.com/a.mkv", name = "1080p")
+
+        assertEquals(plex, AutoPlaySelection.select(listOf(plex, addon), baseInputs.copy(selectedAddons = setOf("Plex · Home", "AddonA")), null))
+        assertEquals(plex, AutoPlaySelection.select(listOf(plex, addon), baseInputs, null))
+    }
+
+    @Test
+    fun `every media server kind follows the allowed sources`() {
+        val addon = stream(addonName = "AddonA", url = "https://example.com/a.mkv", name = "1080p")
+        val inputs = baseInputs.copy(selectedAddons = setOf("AddonA", "Silo · Den"))
+        val jellyfin = serverStream("Jellyfin · Home", "2160p", "j1")
+        val emby = serverStream("Emby · Home", "2160p", "e1")
+        val silo = serverStream("Silo · Den", "2160p", "s1")
+
+        assertEquals(addon, AutoPlaySelection.select(listOf(jellyfin, emby, addon), inputs, null))
+        assertEquals(silo, AutoPlaySelection.select(listOf(jellyfin, emby, silo, addon), inputs, null))
+    }
+
+    @Test
+    fun `media servers stay in every source scope`() {
+        val plex = serverStream("Plex · Home", "2160p", "p1")
+        val plugin = stream(addonName = "Plugin", url = "https://example.com/p.mkv", name = "1080p")
+        // Plugins only hides the allowed sources row, so a narrowed list does not leave the server out there.
+        val pluginsOnly = baseInputs.copy(source = StreamAutoPlaySource.ENABLED_PLUGINS_ONLY, selectedAddons = setOf("AddonA"))
+
+        if (AppFeaturePolicy.pluginsEnabled) {
+            assertEquals(plex, AutoPlaySelection.select(listOf(plex, plugin), pluginsOnly, null))
+        }
+        assertEquals(
+            plex,
+            AutoPlaySelection.select(listOf(plex, plugin), baseInputs.copy(source = StreamAutoPlaySource.INSTALLED_ADDONS_ONLY), null)
+        )
+    }
+
+    @Test
+    fun `a server set to go first ranks its own copies even when the allowed sources leave it out`() {
+        val hd = serverStream("Plex · Home", "1080p", "p1")
+        val uhd = serverStream("Plex · Home", "2160p", "p2")
+        val addon = stream(addonName = "AddonA", url = "https://example.com/a.mkv", name = "2160p")
+        val inputs = baseInputs.copy(
+            mode = StreamAutoPlayMode.REGEX_MATCH,
+            regexPattern = "2160p",
+            selectedAddons = setOf("AddonA")
+        )
+        val first = setOf("Plex · Home")
+
+        assertEquals(uhd, serverFirstPick(listOf(hd, uhd, addon), first) { own ->
+            AutoPlaySelection.select(own, inputs.allowing(first), null)
+        })
+        assertEquals(setOf("AddonA", "Plex · Home"), inputs.allowing(first).selectedAddons)
+        assertEquals(emptySet<String>(), baseInputs.allowing(first).selectedAddons)
     }
 
     @Test
@@ -591,6 +668,23 @@ class StreamAutoPlaySelectorTest {
     }
 
     @Test
+    fun `first stream selects a nuvio app link`() {
+        val link = stream(addonName = "AddonA", name = "Open details", externalUrl = "nuvio://tmdb/movie/603")
+
+        val selected = StreamAutoPlaySelector.selectAutoPlayStream(
+            streams = listOf(link),
+            mode = StreamAutoPlayMode.FIRST_STREAM,
+            regexPattern = "",
+            source = StreamAutoPlaySource.ALL_SOURCES,
+            installedAddonNames = setOf("AddonA"),
+            selectedAddons = emptySet(),
+            selectedPlugins = emptySet()
+        )
+
+        assertEquals(link, selected)
+    }
+
+    @Test
     fun `first stream selects a stream that only has a YouTube id`() {
         // The two streams an addon such as Newsio returns for a YouTube video: the bare ytId,
         // then the watch page as an external link.
@@ -611,7 +705,7 @@ class StreamAutoPlaySelectorTest {
             selectedPlugins = emptySet()
         )
 
-        if (AppFeaturePolicy.inAppTrailerPlaybackEnabled) {
+        if (AppFeaturePolicy.youTubeTrailerPlaybackEnabled) {
             assertEquals(youTube, selected)
         } else {
             // Without in-app playback the video would open externally, like the watch page.
@@ -652,7 +746,7 @@ class StreamAutoPlaySelectorTest {
             selectedPlugins = emptySet()
         )
 
-        if (AppFeaturePolicy.inAppTrailerPlaybackEnabled) {
+        if (AppFeaturePolicy.youTubeTrailerPlaybackEnabled) {
             assertEquals(youTube, selected)
         } else {
             assertNull(selected)
@@ -835,16 +929,16 @@ class StreamAutoPlaySelectorTest {
     }
 
     @Test
-    fun `server streams stay eligible when auto-play is limited to chosen addons`() {
+    fun `server streams follow the chosen sources when auto-play is limited to installed addons`() {
         val addon = stream(addonName = "AddonA", url = "https://example.com/a.mkv")
         val server = serverStream("Jellyfin · Den", "1080p")
+        val limited = baseInputs.copy(source = StreamAutoPlaySource.INSTALLED_ADDONS_ONLY, selectedAddons = setOf("AddonA"))
 
-        val selected = AutoPlaySelection.select(
-            streams = listOf(server, addon),
-            inputs = baseInputs.copy(source = StreamAutoPlaySource.INSTALLED_ADDONS_ONLY, selectedAddons = setOf("AddonA")),
-            debridStreamPreferences = null
+        assertEquals(addon, AutoPlaySelection.select(listOf(server, addon), limited, null))
+        assertEquals(
+            server,
+            AutoPlaySelection.select(listOf(server, addon), limited.copy(selectedAddons = setOf("AddonA", "Jellyfin · Den")), null)
         )
-        assertEquals(server, selected)
     }
 
     @Test
@@ -1033,6 +1127,44 @@ class StreamAutoPlaySelectorTest {
             addons = setOf(com.nuvio.tv.core.usenet.BuiltInUsenetService.GROUP_NAME), plugins = setOf("Other")))
     }
 
+    @Test
+    fun `regex mode with brackets inside the exclusion group does not crash`() {
+        val uhd = stream(addonName = "AddonA", url = "https://example.com/a.mkv", name = "Film 2160p HDR10+ WEB-DL")
+        val hdr = stream(addonName = "AddonA", url = "https://example.com/b.mkv", name = "Film 1080p HDR10 WEB-DL")
+        val plain = stream(addonName = "AddonA", url = "https://example.com/c.mkv", name = "Film 1080p WEB-DL")
+        fun pick(pattern: String, vararg streams: Stream) = StreamAutoPlaySelector.selectAutoPlayStream(
+            streams = streams.toList(),
+            mode = StreamAutoPlayMode.REGEX_MATCH,
+            regexPattern = pattern,
+            source = StreamAutoPlaySource.ALL_SOURCES,
+            installedAddonNames = setOf("AddonA"),
+            selectedAddons = emptySet(),
+            selectedPlugins = emptySet(),
+            preferredBingeGroup = null,
+            preferBingeGroupInSelection = false
+        )
+
+        val viewer = "^(?!.*\\b(2160p|4K|UHD|720p|480p|DV|DoVi|Dolby[\\s._-]Vision|HDR(10\\+?)?)\\b).*1080p"
+        assertEquals(plain, pick(viewer, uhd, hdr, plain))
+        assertNull(pick(viewer, uhd, hdr))
+
+        assertEquals(plain, pick("^(?!.*(CAM|TS(\\d+)?)).*1080p", plain))
+        assertEquals(plain, pick("^(?!.*([(]CAM)).*1080p", plain))
+        assertEquals(hdr, pick("^(?!.*\\b(x264|(HD)?CAM)\\b).*1080p", hdr, plain))
+    }
+
+    @Test
+    fun `an exclusion regex that cannot be built is skipped`() {
+        val fragment = listOf("2160p", "4K", "UHD", "720p", "480p", "DV", "DoVi", "Dolby[\\s._-]Vision", "HDR(10\\+?")
+        assertNull(StreamAutoPlaySelector.exclusionRegex(fragment))
+        assertNull(StreamAutoPlaySelector.exclusionRegex(listOf("CAM", "[TS")))
+        assertNull(StreamAutoPlaySelector.exclusionRegex(emptyList()))
+
+        val built = StreamAutoPlaySelector.exclusionRegex(listOf("2160p", "Dolby[\\s._-]Vision"))
+        assertEquals(true, built?.containsMatchIn("Film Dolby.Vision 1080p"))
+        assertEquals(false, built?.containsMatchIn("Film 1080p"))
+    }
+
     private fun stream(
         addonName: String,
         url: String? = null,
@@ -1069,6 +1201,227 @@ class StreamAutoPlaySelectorTest {
             )
         }
     )
+
+    private val listRemux4k = stream(
+        addonName = "Tortoise",
+        url = "https://example.com/remux.mkv",
+        name = "2160p REMUX",
+        filename = "Movie.2023.2160p.UHD.BluRay.REMUX.TrueHD.7.1-FraMeSToR.mkv"
+    ).let { it.copy(behaviorHints = it.behaviorHints?.copy(videoSize = 20_000_000_000L)) }
+
+    private val listWeb4kBig = stream(
+        addonName = "AIOStreams",
+        url = "https://example.com/web4k-big.mkv",
+        name = "2160p WEB-DL",
+        filename = "Movie.2023.2160p.WEB-DL.DDP5.1-FLUX.mkv"
+    ).let { it.copy(behaviorHints = it.behaviorHints?.copy(videoSize = 40_000_000_000L)) }
+
+    private val listWeb720 = stream(
+        addonName = "AddonB",
+        url = "https://example.com/web720.mkv",
+        name = "720p",
+        filename = "Movie.2023.720p.WEB-DL.DDP5.1-FLUX.mkv"
+    )
+
+    private val listAddonA4k = stream(
+        addonName = "AddonA",
+        url = "https://example.com/addon-a-4k.mkv",
+        name = "2160p WEB-DL",
+        filename = "Movie.2023.2160p.WEB-DL.DDP5.1-NTb.mkv"
+    )
+
+    @Test
+    fun `first stream keeps the raw order when the list sort is source order`() {
+        val inputs = baseInputs.copy(listSort = StreamListSort.SOURCE_ORDER)
+        assertEquals(
+            listWeb720,
+            AutoPlaySelection.select(listOf(listWeb720, listWeb4kBig, listRemux4k), inputs, null)
+        )
+    }
+
+    @Test
+    fun `first stream follows best quality first when the list sort says so`() {
+        val inputs = baseInputs.copy(listSort = StreamListSort.BEST_QUALITY_FIRST)
+        assertEquals(
+            listRemux4k,
+            AutoPlaySelection.select(listOf(listWeb720, listWeb4kBig, listRemux4k), inputs, null)
+        )
+    }
+
+    @Test
+    fun `first stream follows resolution then size when the list sort says so`() {
+        val inputs = baseInputs.copy(listSort = StreamListSort.RESOLUTION_THEN_SIZE)
+        assertEquals(
+            listWeb4kBig,
+            AutoPlaySelection.select(listOf(listWeb720, listRemux4k, listWeb4kBig), inputs, null)
+        )
+    }
+
+    @Test
+    fun `a top ranked stream that is not playable is skipped for the next ranked one`() {
+        val notCached = listRemux4k.copy(
+            debridCacheStatus = StreamDebridCacheStatus(
+                providerId = "torbox",
+                providerName = "Torbox",
+                state = StreamDebridCacheState.NOT_CACHED
+            )
+        )
+        val streams = listOf(listWeb720, notCached, listWeb4kBig)
+        assertEquals(
+            listWeb4kBig,
+            AutoPlaySelection.select(streams, baseInputs.copy(listSort = StreamListSort.BEST_QUALITY_FIRST), null)
+        )
+        assertEquals(
+            listWeb4kBig,
+            AutoPlaySelection.select(streams, baseInputs.copy(listSort = StreamListSort.RESOLUTION_THEN_SIZE), null)
+        )
+    }
+
+    @Test
+    fun `an excluded top ranked stream is skipped for the best kept one`() {
+        val yify = stream(
+            addonName = "Tortoise",
+            url = "https://example.com/yify-4k.mkv",
+            name = "2160p YIFY",
+            filename = "Movie.2023.2160p.BluRay.x265-YIFY.mkv"
+        )
+        assertEquals(
+            listWeb4kBig,
+            AutoPlaySelection.select(
+                listOf(yify, listWeb720, listWeb4kBig),
+                baseInputs.copy(listSort = StreamListSort.BEST_QUALITY_FIRST),
+                null
+            )
+        )
+    }
+
+    @Test
+    fun `when every candidate is excluded the best ranked one is still picked`() {
+        val yifyRemux = stream(
+            addonName = "Tortoise",
+            url = "https://example.com/yify-remux.mkv",
+            name = "2160p REMUX YIFY",
+            filename = "Movie.2023.2160p.UHD.BluRay.REMUX.TrueHD.7.1-YIFY.mkv"
+        )
+        val yifyWeb = stream(
+            addonName = "AIOStreams",
+            url = "https://example.com/yify-web.mkv",
+            name = "2160p WEB-DL YIFY",
+            filename = "Movie.2023.2160p.WEB-DL.DDP5.1-YIFY.mkv"
+        )
+        assertEquals(
+            yifyRemux,
+            AutoPlaySelection.select(
+                listOf(yifyWeb, yifyRemux),
+                baseInputs.copy(listSort = StreamListSort.BEST_QUALITY_FIRST),
+                null
+            )
+        )
+    }
+
+    @Test
+    fun `selected add-on scope still filters before the list sort`() {
+        val web1080 = stream(
+            addonName = "AddonB",
+            url = "https://example.com/web1080.mkv",
+            name = "1080p",
+            filename = "Movie.2023.1080p.WEB-DL.DDP5.1-FLUX.mkv"
+        )
+        val inputs = baseInputs.copy(selectedAddons = setOf("AddonB"))
+        val streams = listOf(listAddonA4k, listWeb720, web1080)
+        assertEquals(
+            web1080,
+            AutoPlaySelection.select(streams, inputs.copy(listSort = StreamListSort.BEST_QUALITY_FIRST), null)
+        )
+        assertEquals(
+            web1080,
+            AutoPlaySelection.select(streams, inputs.copy(listSort = StreamListSort.RESOLUTION_THEN_SIZE), null)
+        )
+    }
+
+    @Test
+    fun `quality rank does not depend on the list sort`() {
+        val streams = listOf(listWeb720, listWeb4kBig, listRemux4k)
+        val inputs = baseInputs.copy(mode = StreamAutoPlayMode.QUALITY_RANK)
+        val sourceOrder = AutoPlaySelection.select(
+            streams,
+            inputs.copy(listSort = StreamListSort.SOURCE_ORDER),
+            null
+        )
+        assertEquals(listRemux4k, sourceOrder)
+        assertEquals(
+            sourceOrder,
+            AutoPlaySelection.select(streams, inputs.copy(listSort = StreamListSort.RESOLUTION_THEN_SIZE), null)
+        )
+    }
+
+    private val listUsenetRemux = stream(
+        addonName = "Built-in Usenet",
+        url = null,
+        name = "4K Remux",
+        filename = "Movie.2023.2160p.UHD.BluRay.REMUX.DV.HDR.TrueHD.7.1-FraMeSToR.mkv"
+    ).copy(
+        title = "Movie.2023.2160p.UHD.BluRay.REMUX.DV.HDR.TrueHD.7.1-FraMeSToR\n66 GB",
+        nzbUrl = "https://indexer.example/nzb/1"
+    ).let { it.copy(behaviorHints = it.behaviorHints?.copy(videoSize = 66_000_000_000L)) }
+
+    private val listRemuxCopy = stream(
+        addonName = "Tortoise",
+        url = "https://example.com/remux-copy.mkv",
+        name = "2160p REMUX",
+        filename = "Movie.2023.2160p.UHD.BluRay.REMUX.DV.HDR.TrueHD.7.1-FraMeSToR.mkv"
+    ).let { it.copy(behaviorHints = it.behaviorHints?.copy(videoSize = 20_000_000_000L)) }
+
+    @Test
+    fun `first stream swaps a usenet top for the same-release instant copy`() {
+        val streams = listOf(listUsenetRemux, listRemuxCopy, listWeb720)
+        val bestQuality = baseInputs.copy(listSort = StreamListSort.BEST_QUALITY_FIRST)
+        val resolutionThenSize = baseInputs.copy(listSort = StreamListSort.RESOLUTION_THEN_SIZE)
+        assertEquals(listRemuxCopy, AutoPlaySelection.select(streams, bestQuality, null))
+        assertEquals(listRemuxCopy, AutoPlaySelection.select(streams, resolutionThenSize, null))
+        assertEquals(
+            AutoPlaySelection.select(streams, baseInputs.copy(mode = StreamAutoPlayMode.QUALITY_RANK), null),
+            AutoPlaySelection.select(streams, bestQuality, null)
+        )
+    }
+
+    @Test
+    fun `first stream keeps usenet for source order`() {
+        assertEquals(
+            listUsenetRemux,
+            AutoPlaySelection.select(
+                listOf(listUsenetRemux, listRemuxCopy, listWeb720),
+                baseInputs.copy(listSort = StreamListSort.SOURCE_ORDER),
+                null
+            )
+        )
+    }
+
+    @Test
+    fun `first stream keeps a usenet top over another group's copy`() {
+        val otherGroupCopy = listRemuxCopy.copy(
+            behaviorHints = listRemuxCopy.behaviorHints?.copy(
+                filename = "Movie.2023.2160p.UHD.BluRay.REMUX.DV.HDR.TrueHD.7.1-OTHER.mkv"
+            )
+        )
+        val streams = listOf(listUsenetRemux, otherGroupCopy, listWeb720)
+        assertEquals(
+            listUsenetRemux,
+            AutoPlaySelection.select(
+                streams,
+                baseInputs.copy(listSort = StreamListSort.BEST_QUALITY_FIRST),
+                null
+            )
+        )
+        assertEquals(
+            listUsenetRemux,
+            AutoPlaySelection.select(
+                streams,
+                baseInputs.copy(listSort = StreamListSort.RESOLUTION_THEN_SIZE),
+                null
+            )
+        )
+    }
 
     private fun addonStreams(
         addonName: String,

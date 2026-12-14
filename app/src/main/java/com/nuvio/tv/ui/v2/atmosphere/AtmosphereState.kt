@@ -17,6 +17,7 @@ import com.nuvio.tv.core.atmosphere.AtmosphereBudget
 import com.nuvio.tv.core.atmosphere.AtmosphereCalendar
 import com.nuvio.tv.core.atmosphere.AtmosphereClock
 import com.nuvio.tv.core.atmosphere.AtmospherePhase
+import com.nuvio.tv.core.atmosphere.AtmosphereReadout
 import com.nuvio.tv.core.atmosphere.AtmosphereResolver
 import com.nuvio.tv.core.atmosphere.AtmosphereSurroundings
 import com.nuvio.tv.core.atmosphere.motion.AtmosMotions
@@ -39,6 +40,9 @@ val LocalAtmosphere = compositionLocalOf<AtmosphereScene?> { null }
 
 /** The active profile's stored settings once they are read, also while nothing is active; null until then. */
 val LocalAtmosphereSettings = compositionLocalOf<AtmosphereSettings?> { null }
+
+/** True while a theme is being tried on Home: Home holds its trailers back so the theme can be seen. */
+val LocalAtmosphereTrying = compositionLocalOf { false }
 
 internal fun atmosphereBudget(tier: VisualQualityTier, loadLevel: HomeLoadLevel): AtmosphereBudget = when {
     loadLevel == HomeLoadLevel.Small -> AtmosphereBudget.STATIC
@@ -106,8 +110,8 @@ fun rememberAtmosphere(settings: AtmosphereSettings, profileName: String?, at: L
             southern = AtmosphereCalendar.southern(ZoneId.systemDefault(), Locale.getDefault().country),
             roomForBackgroundSound = context.roomForBackgroundSound()
         )
-        AtmosphereResolver.resolve(settings, hour, around)
-            ?.takeIf { AtmosMotions.has(it.theme) }
-            ?.let { AtmosphereScene(it, profileName.orEmpty()) }
+        val active = AtmosphereResolver.resolve(settings, hour, around)?.takeIf { AtmosMotions.has(it.theme) }
+        if (at == null) AtmosphereReadout.scene(around.budget, around.reducedMotion, active?.moving, around.v2Interface)
+        active?.let { AtmosphereScene(it, profileName.orEmpty()) }
     }
 }

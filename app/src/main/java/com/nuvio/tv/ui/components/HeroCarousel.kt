@@ -57,8 +57,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,6 +84,18 @@ import androidx.compose.runtime.snapshotFlow
 private const val AUTO_ADVANCE_INTERVAL_MS = 10000L
 private val YEAR_REGEX = Regex("""\b\d{4}\b""")
 
+internal fun resolveHeroActiveIndex(activeIndex: Int, itemCount: Int): Int {
+    if (itemCount <= 0) return -1
+    return activeIndex.coerceIn(0, itemCount - 1)
+}
+
+internal fun resolveHeroNextIndex(activeIndex: Int, itemCount: Int, delta: Int): Int? {
+    val current = resolveHeroActiveIndex(activeIndex, itemCount)
+    if (current < 0) return null
+    val target = current + delta
+    return target.takeIf { it in 0 until itemCount }
+}
+
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun HeroCarousel(
@@ -108,28 +118,36 @@ fun HeroCarousel(
     val currentOnItemClick by rememberUpdatedState(onItemClick)
     val currentOnItemFocus by rememberUpdatedState(onItemFocus)
     val currentOnActiveItemChanged by rememberUpdatedState(onActiveItemChanged)
-    var activeIndex by remember { mutableIntStateOf(initialActiveIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))) }
+    var activeIndex by remember { mutableIntStateOf(resolveHeroActiveIndex(initialActiveIndex, items.size)) }
+    val safeActiveIndex = resolveHeroActiveIndex(activeIndex, items.size)
     var isFocused by remember { mutableStateOf(false) }
     // Slide whose description is still on its first scroll pass, or -1.
     var descriptionScrollHoldIndex by remember { mutableIntStateOf(-1) }
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
-    LaunchedEffect(activeIndex, isFocused) {
-        if (!isFocused) return@LaunchedEffect
-        items.getOrNull(activeIndex)?.let { currentOnItemFocus(it) }
+    LaunchedEffect(items.size) {
+        val coerced = resolveHeroActiveIndex(activeIndex, items.size)
+        if (coerced >= 0 && activeIndex != coerced) {
+            activeIndex = coerced
+        }
     }
 
-    LaunchedEffect(activeIndex, items) {
-        items.getOrNull(activeIndex)?.let { currentOnActiveItemChanged(it) }
+    LaunchedEffect(safeActiveIndex, isFocused) {
+        if (!isFocused) return@LaunchedEffect
+        items.getOrNull(safeActiveIndex)?.let { currentOnItemFocus(it) }
+    }
+
+    LaunchedEffect(safeActiveIndex, items) {
+        items.getOrNull(safeActiveIndex)?.let { currentOnActiveItemChanged(it) }
     }
 
     // Auto-advance, focused or not; each slide change restarts the interval.
-    LaunchedEffect(activeIndex, items.size) {
+    LaunchedEffect(safeActiveIndex, items.size) {
         if (items.size <= 1) return@LaunchedEffect
         delay(AUTO_ADVANCE_INTERVAL_MS)
         // Let a long description finish scrolling before the slide is replaced.
-        snapshotFlow { descriptionScrollHoldIndex == activeIndex }.first { !it }
-        activeIndex = (activeIndex + 1) % items.size
+        snapshotFlow { descriptionScrollHoldIndex == safeActiveIndex }.first { !it }
+        activeIndex = (safeActiveIndex + 1) % items.size
     }
 
     Box(
@@ -145,13 +163,13 @@ fun HeroCarousel(
             .onFocusChanged {
                 isFocused = it.hasFocus || it.isFocused
             }
-            .semantics { this.contentDescription = items.getOrNull(activeIndex)?.name.orEmpty() }
             .focusable()
             .semantics {
                 role = Role.Button
-                contentDescription = items[activeIndex].name
+                contentDescription = items.getOrNull(safeActiveIndex)?.name.orEmpty()
                 onClick {
-                    currentOnItemClick(items[activeIndex])
+                    val item = items.getOrNull(resolveHeroActiveIndex(activeIndex, items.size)) ?: return@onClick false
+                    currentOnItemClick(item)
                     true
                 }
             }
@@ -159,25 +177,21 @@ fun HeroCarousel(
                 if (event.type == KeyEventType.KeyDown) {
                     when (event.key) {
                         Key.DirectionLeft -> {
-                            if (isRtl) {
-                                if (activeIndex < items.size - 1) { activeIndex++; true } else false
-                            } else {
-                                if (activeIndex > 0) { activeIndex--; true } else false
-                            }
+                            val next = resolveHeroNextIndex(activeIndex, items.size, delta = if (isRtl) 1 else -1)
+                            if (next != null) { activeIndex = next; true } else false
                         }
                         Key.DirectionRight -> {
-                            if (isRtl) {
-                                if (activeIndex > 0) { activeIndex--; true } else false
-                            } else {
-                                if (activeIndex < items.size - 1) { activeIndex++; true } else false
-                            }
+                            val next = resolveHeroNextIndex(activeIndex, items.size, delta = if (isRtl) -1 else 1)
+                            if (next != null) { activeIndex = next; true } else false
                         }
                         else -> false
                     }
                 } else if (event.type == KeyEventType.KeyUp &&
                     (event.key == Key.DirectionCenter || event.key == Key.Enter)
                 ) {
-                    currentOnItemClick(items[activeIndex])
+                    val item = items.getOrNull(resolveHeroActiveIndex(activeIndex, items.size))
+                        ?: return@onPreviewKeyEvent false
+                    currentOnItemClick(item)
                     true
                 } else {
                     false
@@ -186,7 +200,7 @@ fun HeroCarousel(
     ) {
         // Crossfade between slides
         Crossfade(
-            targetState = activeIndex,
+            targetState = safeActiveIndex,
             animationSpec = tween(300),
             label = "heroSlide"
         ) { index ->
@@ -221,7 +235,7 @@ fun HeroCarousel(
             horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
         ) {
             repeat(items.size) { index ->
-                val isActive = index == activeIndex
+                val isActive = index == safeActiveIndex
                 val useGradient = isActive
                 val dotColor = when {
                     isActive -> null // use gradient brush
@@ -276,7 +290,7 @@ private fun HeroCarouselSlide(
         }
     }
     var logoLoadFailed by remember(item.logo) { mutableStateOf(false) }
-    val showLogo = !item.logo.isNullOrBlank() && !logoLoadFailed
+    val showLogo = !item.logo.isNullOrBlank() && !logoLoadFailed && !com.nuvio.tv.ui.components.titlesAsText()
     val contentTypeText = remember(context, item.apiType) {
         localizedContentType(context, item.apiType).takeIf { it.isNotBlank() }
     }
@@ -297,11 +311,21 @@ private fun HeroCarouselSlide(
     val trailingMetadata = remember(runtimeText, releaseYear) {
         listOfNotNull(runtimeText, releaseYear)
     }
+    val ageRatingBadge = remember(item.ageRating) { heroAgeRatingBadgeText(item.ageRating) }
+    val statusBadge = rememberHeroStatusBadgeText(
+        status = item.status,
+        isSeries = item.apiType.equals("series", ignoreCase = true) || item.apiType.equals("tv", ignoreCase = true)
+    )
     val ratingText = remember(item.imdbRating, showImdbRatings) {
         item.imdbRating
             ?.takeIf { showImdbRatings }
             ?.let { String.format("%.1f", it) }
     }
+    val hasMdbListRatings = mdbListShowOnHero && item.mdbListRatings?.isEmpty() == false
+    val hasMetaBadge = ageRatingBadge != null || statusBadge != null
+    // As in the Modern hero: MDBList replaces the IMDb entry, and badges pull IMDb into the second row.
+    val showImdb = ratingText != null && !hasMdbListRatings
+    val showImdbInPrimary = showImdb && !hasMetaBadge
 
     Box(
         modifier = Modifier
@@ -338,20 +362,20 @@ private fun HeroCarouselSlide(
             } else {
                 Text(
                     text = item.name,
-                    style = MaterialTheme.typography.headlineLarge,
+                    style = com.nuvio.tv.ui.components.titleStyle(MaterialTheme.typography.headlineLarge),
                     color = NuvioTheme.colors.TextPrimary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            if (leadingMetaText.isNotBlank() || trailingMetadata.isNotEmpty() || ratingText != null) {
+            if (leadingMetaText.isNotBlank() || trailingMetadata.isNotEmpty() || showImdbInPrimary) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val hasTrailingMeta = trailingMetadata.isNotEmpty() || ratingText != null
+                    val hasTrailingMeta = trailingMetadata.isNotEmpty() || showImdbInPrimary
                     if (leadingMetaText.isNotBlank()) {
                         Text(
                             text = leadingMetaText,
@@ -381,40 +405,36 @@ private fun HeroCarouselSlide(
                                     maxLines = 1
                                 )
                             }
-                            if (ratingText != null) {
-                                val mdbRatings = item.mdbListRatings
-                                if (mdbListShowOnHero && mdbRatings != null && !mdbRatings.isEmpty()) {
-                                } else {
-                                    if (trailingMetadata.isNotEmpty()) HeroCarouselMetaDivider()
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xs)
-                                    ) {
-                                        ImdbRatingSourceLabel(
-                                            logoModifier = Modifier.size(NuvioTheme.spacing.xl),
-                                            textStyle = MaterialTheme.typography.labelMedium,
-                                            textColor = NuvioTheme.colors.TextSecondary
-                                        )
-                                        Text(
-                                            text = ratingText,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = NuvioTheme.colors.TextSecondary,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
+                            if (showImdbInPrimary) {
+                                if (trailingMetadata.isNotEmpty()) HeroCarouselMetaDivider()
+                                HeroCarouselImdbMeta(ratingText.orEmpty())
                             }
                         }
                     }
                 }
             }
 
-            if (mdbListShowOnHero && item.mdbListRatings != null && !item.mdbListRatings.isEmpty()) {
-                MDBListRatingsRow(
-                    ratings = item.mdbListRatings,
-                    order = mdbListRatingOrder,
-                    maxItems = 6
-                )
+            if (hasMetaBadge || hasMdbListRatings) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
+                ) {
+                    HeroAgeRatingStatusBadges(
+                        ageRatingBadge = ageRatingBadge,
+                        statusBadge = statusBadge,
+                        textStyle = MaterialTheme.typography.labelMedium,
+                        contentColor = NuvioTheme.colors.TextPrimary
+                    )
+                    if (hasMetaBadge && (showImdb || hasMdbListRatings)) HeroCarouselMetaDivider()
+                    if (showImdb) HeroCarouselImdbMeta(ratingText.orEmpty())
+                    if (hasMdbListRatings) {
+                        MDBListRatingsRow(
+                            ratings = item.mdbListRatings!!,
+                            order = mdbListRatingOrder,
+                            maxItems = 3
+                        )
+                    }
+                }
             }
 
             item.description?.takeIf { it.isNotBlank() }?.let { description ->
@@ -430,6 +450,26 @@ private fun HeroCarouselSlide(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun HeroCarouselImdbMeta(ratingText: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xs)
+    ) {
+        ImdbRatingSourceLabel(
+            logoModifier = Modifier.size(NuvioTheme.spacing.xl),
+            textStyle = MaterialTheme.typography.labelMedium,
+            textColor = NuvioTheme.colors.TextSecondary
+        )
+        Text(
+            text = ratingText,
+            style = MaterialTheme.typography.labelMedium,
+            color = NuvioTheme.colors.TextSecondary,
+            maxLines = 1
+        )
     }
 }
 

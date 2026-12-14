@@ -44,7 +44,9 @@ data class ServersUiState(
     val revision: Int = 0,
     val syncEnabled: Boolean = false,
     val fullSourceText: Boolean = false,
-    val showServerLogos: Boolean = true
+    val showServerLogos: Boolean = true,
+    /** The profile whose saved servers these are; null before any list is read. */
+    val profileId: Int? = null
 ) {
     val enabledConnections: List<ServerConnection>
         get() = connections.filter { it.enabled }
@@ -421,13 +423,15 @@ class ServerRepository(
         val draftSession = ServerSession(draft, signIn.token, signIn.address)
         val libraries = provider.libraries(draftSession)
         val homeRows = homeRowsOrNull(provider, draftSession)
+        val offersHomeRows = offersHomeRowsOrNull(provider, draftSession)
         if (startedGeneration != generation || profileId != loadedProfileId) {
             throw CancellationException("Server scope changed")
         }
         val connection = draft.copy(
             libraries = mergeLibraries(existing?.libraries.orEmpty(), libraries, byName = matching == null && previous != null),
             homeRows = homeRows ?: matching?.homeRows.orEmpty(),
-            showHomeRows = existing?.showHomeRows ?: true
+            showHomeRows = existing?.showHomeRows ?: true,
+            offersHomeRows = offersHomeRows ?: existing?.offersHomeRows
         )
         store(connection, signIn.token, replacedCredential = matching?.credentialRef)
         return connection
@@ -448,21 +452,34 @@ class ServerRepository(
     suspend fun refreshLibraries(connectionId: String) {
         val libraries = call(connectionId) { provider, session -> provider.libraries(session) }
         val homeRows = call(connectionId) { provider, session -> homeRowsOrNull(provider, session) }
+        val offersHomeRows = call(connectionId) { provider, session -> offersHomeRowsOrNull(provider, session) }
         updateConnection(connectionId) { connection ->
-            connection.copy(libraries = mergeLibraries(connection.libraries, libraries), homeRows = homeRows ?: connection.homeRows)
+            connection.copy(
+                libraries = mergeLibraries(connection.libraries, libraries),
+                homeRows = homeRows ?: connection.homeRows,
+                offersHomeRows = offersHomeRows ?: connection.offersHomeRows
+            )
         }
     }
 
     /** Reads the server's own home rows again; they change with its settings and the profile in use. */
     suspend fun refreshHomeRows(connectionId: String) {
-        val homeRows = call(connectionId) { provider, session -> homeRowsOrNull(provider, session) } ?: return
+        val (homeRows, offersHomeRows) = call(connectionId) { provider, session ->
+            homeRowsOrNull(provider, session) to offersHomeRowsOrNull(provider, session)
+        }
+        if (homeRows == null && offersHomeRows == null) return
         if (loadedProfileId == null) return
         var changed = false
         val state = mutableState.updateAndGet { state ->
             val connections = state.connections.map { connection ->
-                if (connection.id != connectionId || connection.homeRows == homeRows) return@map connection
+                if (connection.id != connectionId) return@map connection
+                val updated = connection.copy(
+                    homeRows = homeRows ?: connection.homeRows,
+                    offersHomeRows = offersHomeRows ?: connection.offersHomeRows
+                )
+                if (updated == connection) return@map connection
                 changed = true
-                connection.copy(homeRows = homeRows)
+                updated
             }
             if (changed) state.copy(connections = connections) else state
         }
@@ -476,6 +493,15 @@ class ServerRepository(
     } catch (error: ServerException) {
         if (error.failure == ServerFailure.AUTH_REQUIRED) throw error
         Log.w(TAG, "Home rows not read: ${error.forLog()}")
+        null
+    }
+
+    private suspend fun offersHomeRowsOrNull(provider: ServerProvider, session: ServerSession): Boolean? = try {
+        provider.offersHomeRows(session)
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: ServerException) {
+        if (error.failure == ServerFailure.AUTH_REQUIRED) throw error
         null
     }
 
@@ -610,7 +636,10 @@ class ServerRepository(
                     autoPlayFirst = local?.autoPlayFirst ?: false,
                     alternateAddress = local?.alternateAddress,
                     lastGoodAddress = local?.lastGoodAddress,
-                    tlsPins = local?.tlsPins.orEmpty()
+                    tlsPins = local?.tlsPins.orEmpty(),
+                    homeRows = local?.homeRows.orEmpty(),
+                    showHomeRows = local?.showHomeRows ?: true,
+                    offersHomeRows = local?.offersHomeRows
                 )
         }
         val offered = snapshot.servers.mapTo(mutableSetOf()) { it.key }
@@ -637,6 +666,47 @@ class ServerRepository(
         syncedKeys = snapshot.servers.mapTo(mutableSetOf()) { it.key }
         if (localVersion == snapshot.version) pendingPush = false
         persist(mutableState.value.connections, synchronized(lock) { tokens })
+    }
+
+    /**
+     * Adds the servers [sourceProfileId] is signed in to that [targetProfileId] is not, without their sign-in, so
+     * the target asks for its own. False when there was nothing to add.
+     */
+    fun copyConnections(sourceProfileId: Int, targetProfileId: Int): Boolean = synchronized(lock) {
+        require(sourceProfileId != targetProfileId)
+        val (source, sourceUnreadable) = readStored(sourceProfileId)
+        check(!sourceUnreadable) { "Saved servers cannot be read" }
+        if (loadedProfileId == targetProfileId && unreadableProfileId != targetProfileId) {
+            val current = StoredServers(
+                mutableState.value.connections,
+                tokens,
+                pendingPush,
+                syncedKeys?.toList(),
+                syncEnabled,
+                fullSourceText,
+                showServerLogos
+            )
+            val merged = mergeCopiedServers(source, current, ::newId) ?: return false
+            syncEnabled = merged.syncEnabled
+            fullSourceText = merged.fullSourceText
+            showServerLogos = merged.showServerLogos
+            save(merged.connections, merged.tokens, local = false)
+            val unsigned = merged.connections.filter { it.enabled && merged.tokens[it.credentialRef] == null }
+            mutableState.update { state ->
+                state.copy(
+                    syncEnabled = syncEnabled,
+                    fullSourceText = fullSourceText,
+                    showServerLogos = showServerLogos,
+                    failures = state.failures + unsigned.associate { it.id to ServerFailure.AUTH_REQUIRED }
+                )
+            }
+            return true
+        }
+        val (target, targetUnreadable) = readStored(targetProfileId)
+        check(!targetUnreadable) { "Saved servers cannot be read" }
+        val merged = mergeCopiedServers(source, target, ::newId) ?: return false
+        persistence.write(targetProfileId, json.encodeToString(StoredServers.serializer(), merged))
+        true
     }
 
     override fun removeProfile(profileId: Int) {
@@ -684,7 +754,11 @@ class ServerRepository(
             revision = mutableState.value.revision + 1,
             syncEnabled = stored.syncEnabled,
             fullSourceText = stored.fullSourceText,
-            showServerLogos = stored.showServerLogos
+            showServerLogos = stored.showServerLogos,
+            profileId = profileId.takeUnless { unreadable },
+            failures = stored.connections
+                .filter { it.enabled && stored.tokens[it.credentialRef] == null }
+                .associate { it.id to ServerFailure.AUTH_REQUIRED }
         )
         publishTrust()
     }

@@ -22,7 +22,9 @@ data class DebridSettings(
     val streamCodecFilter: DebridStreamCodecFilter = DebridStreamCodecFilter.ANY,
     val streamPreferences: DebridStreamPreferences = DebridStreamPreferences(),
     val streamNameTemplate: String = DebridStreamFormatterDefaults.NAME_TEMPLATE,
-    val streamDescriptionTemplate: String = DebridStreamFormatterDefaults.DESCRIPTION_TEMPLATE
+    val streamDescriptionTemplate: String = DebridStreamFormatterDefaults.DESCRIPTION_TEMPLATE,
+    /** On: media server results are shown with the stream templates too, instead of their usual details. */
+    val formatServerResults: Boolean = false
 ) {
     val hasAnyApiKey: Boolean
         get() = DebridProviders.configuredServices(this).isNotEmpty()
@@ -94,6 +96,7 @@ data class DebridStreamPreferences(
     val maxResults: Int = 8,
     val maxPerResolution: Int = 0,
     val maxPerQuality: Int = 0,
+    val maxPerResolutionQuality: Int = 0,
     val sizeMinGb: Int = 0,
     val sizeMaxGb: Int = 0,
     val preferredResolutions: List<DebridStreamResolution> = DebridStreamResolution.defaultOrder,

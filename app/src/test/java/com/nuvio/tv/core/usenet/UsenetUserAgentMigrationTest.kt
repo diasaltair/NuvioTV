@@ -66,7 +66,7 @@ class UsenetUserAgentMigrationTest {
         settings.update(settings.settings.value.copy(downloadUserAgent = " $USENET_USER_AGENT "))
         val restored = UsenetSettings(context).settings.value
         assertEquals("ExistingClient/1.0", restored.searchAgent)
-        assertEquals(USENET_USER_AGENT, restored.downloadAgent)
+        assertEquals(USENET_DOWNLOAD_AGENT, restored.downloadAgent)
         assertEquals("", restored.downloadUserAgent)
     }
 
@@ -76,13 +76,34 @@ class UsenetUserAgentMigrationTest {
         values["downloadUserAgent"] = ""
         val restored = UsenetSettings.read(context)
         assertEquals(USENET_USER_AGENT, restored.searchAgent)
-        assertEquals(USENET_USER_AGENT, restored.downloadAgent)
+        assertEquals(USENET_DOWNLOAD_AGENT, restored.downloadAgent)
+    }
+
+    @Test fun `old default names saved by earlier builds follow the new default`() {
+        values["userAgent"] = "Sonarr"
+        assertEquals(USENET_DOWNLOAD_AGENT, UsenetSettings.read(context).downloadAgent)
+        values["searchUserAgent"] = "Radarr/7.0"
+        values["downloadUserAgent"] = " NZBHydra2 "
+        val restored = UsenetSettings.read(context)
+        assertEquals("", restored.searchUserAgent)
+        assertEquals("NZBHydra2 9.4.0", restored.searchAgent)
+        assertEquals(USENET_DOWNLOAD_AGENT, restored.downloadAgent)
+    }
+
+    @Test fun `saved previous hydra default reads back as the current default`() {
+        values["searchUserAgent"] = "NZBHydra2 9.3.4"
+        values["downloadUserAgent"] = "NZBHydra2 9.3.4"
+        val restored = UsenetSettings.read(context)
+        assertEquals("", restored.searchUserAgent)
+        assertEquals("NZBHydra2 9.4.0", restored.searchAgent)
+        assertEquals(USENET_DOWNLOAD_AGENT, restored.downloadAgent)
+        assertEquals("", restored.downloadUserAgent)
     }
 
     @Test fun `invalid legacy override falls back to the default for both fields`() {
         values["userAgent"] = "a\r\nb: c"
         val restored = UsenetSettings.read(context)
         assertEquals(USENET_USER_AGENT, restored.searchAgent)
-        assertEquals(USENET_USER_AGENT, restored.downloadAgent)
+        assertEquals(USENET_DOWNLOAD_AGENT, restored.downloadAgent)
     }
 }

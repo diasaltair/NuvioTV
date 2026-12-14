@@ -60,7 +60,7 @@ data class AskAsked(val question: String, val posters: List<String>, val rowId: 
 data class AskUiState(
     val stage: AskStage = AskStage.ASK,
     val keys: AskKeys = AskKeys(),
-    val selected: AskProvider = AskProvider.GEMINI,
+    val selected: AskProvider = AskProvider.OPENROUTER,
     val testing: Boolean = false,
     val testMessage: String? = null,
     val testGood: Boolean = false,
@@ -102,11 +102,11 @@ data class AskUiState(
 }
 
 internal fun AskProvider.displayName(): String = when (this) {
+    AskProvider.OPENROUTER -> "OpenRouter"
     AskProvider.GEMINI -> "Gemini"
     AskProvider.GROQ -> "Groq"
     AskProvider.CHATGPT -> "OpenAI"
     AskProvider.CLAUDE -> "Claude"
-    AskProvider.OTHER -> "AI"
 }
 
 @HiltViewModel
@@ -127,6 +127,8 @@ class AskViewModel @Inject constructor(
     private val token = newAskPhoneToken()
     private val startQuestion: String? = savedStateHandle.get<String>(ARG_QUESTION)
     val leavesWithBack: Boolean get() = startQuestion != null
+    /** Opened from Settings to add or change AI keys only. */
+    val keysOnly: Boolean = savedStateHandle.get<Boolean>(ARG_KEYS_ONLY) == true
     @Volatile
     private var server: AskPhoneServer? = null
     @Volatile
@@ -140,10 +142,10 @@ class AskViewModel @Inject constructor(
                 it.copy(
                     keys = keys,
                     selected = keys.active ?: it.selected,
-                    stage = if (keys.activeConfig == null) AskStage.CHOOSE_AI else AskStage.ASK
+                    stage = if (keysOnly || keys.activeConfig == null) AskStage.CHOOSE_AI else AskStage.ASK
                 )
             }
-            if (keys.activeConfig != null) startQuestion?.let(::ask)
+            if (keys.activeConfig != null && !keysOnly) startQuestion?.let(::ask)
         }
         viewModelScope.launch { rows.recent.collect { list -> _state.update { it.copy(recent = list) } } }
         viewModelScope.launch { rows.recentArt.collect { art -> _state.update { it.copy(recentArt = art) } } }
@@ -265,7 +267,8 @@ class AskViewModel @Inject constructor(
     }
 
     private fun acceptKey(config: AskConfig): Boolean {
-        vault.save(config)
+        // From Settings the page only collects keys: Scout keeps the AI it already uses.
+        vault.save(config, makeActive = !keysOnly || vault.current().active == null)
         val keys = vault.current()
         _state.update { it.copy(keys = keys, selected = config.provider, testMessage = null, testGood = false) }
         runTest(config, advanceWhenGood = true)
@@ -320,7 +323,7 @@ class AskViewModel @Inject constructor(
                     testing = false,
                     testMessage = message,
                     testGood = good,
-                    stage = if (good && advanceWhenGood && it.stage == AskStage.CHOOSE_AI) AskStage.ASK else it.stage
+                    stage = if (good && advanceWhenGood && !keysOnly && it.stage == AskStage.CHOOSE_AI) AskStage.ASK else it.stage
                 )
             }
         }
@@ -398,6 +401,7 @@ class AskViewModel @Inject constructor(
 }
 
 internal const val ARG_QUESTION = "q"
+internal const val ARG_KEYS_ONLY = "keysOnly"
 private const val WALL_POSTERS = 16
 private val STARTER_TITLES = listOf(
     AskPick("Interstellar", 2014, false, ""),
@@ -423,4 +427,5 @@ internal fun failureText(failure: AskFailure): Int = when (failure) {
     AskFailure.BAD_ANSWER -> R.string.scout_question_error_answer
     AskFailure.NOTHING_FOUND -> R.string.scout_question_error_nothing
     AskFailure.REJECTED -> R.string.scout_question_error_rejected
+    AskFailure.DAILY_LIMIT -> R.string.scout_question_error_daily_limit
 }

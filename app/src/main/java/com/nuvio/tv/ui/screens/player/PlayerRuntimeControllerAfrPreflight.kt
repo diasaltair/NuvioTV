@@ -60,18 +60,28 @@ private fun PlayerRuntimeController.seedFrameRateFromPrewarmedHead(url: String, 
         return null
     }
     val snapped = FrameRateUtils.snapToStandardRate(hint.rawFps)
+    val interlaced = com.nuvio.tv.core.player.MatroskaAfrProbe.parseVideoInterlaceFromHead(head)
     afrSeededRateRaw = hint.rawFps
+    afrSeededInterlaced = interlaced
     Log.i(PlayerRuntimeController.TAG, "AFR seed: fps=${hint.rawFps} snapped=$snapped ${hint.width}x${hint.height} (provisional, from prewarm head)")
     return FrameRateUtils.FrameRateDetection(
         raw = hint.rawFps,
         snapped = snapped,
         videoWidth = hint.width,
-        videoHeight = hint.height
+        videoHeight = hint.height,
+        interlaced = interlaced
     )
 }
 
 internal val PlayerRuntimeController.afrAllowSeamlessSwitch: Boolean
     get() = lastAppliedPlayerSettings?.afrAllowSeamlessSwitch == true
+
+internal fun PlayerRuntimeController.afrOtherSizes(
+    dynamicRange: FrameRateUtils.FilmDynamicRange
+): FrameRateUtils.OtherSizes = FrameRateUtils.OtherSizes(
+    enabled = lastAppliedPlayerSettings?.afrAllowOtherSizes == true,
+    dynamicRange = dynamicRange
+)
 
 internal suspend fun PlayerRuntimeController.runAfrCachePreflightIfEnabled(
     url: String,
@@ -108,7 +118,10 @@ internal suspend fun PlayerRuntimeController.runAfrCachePreflightIfEnabled(
     // known, the same rule the writers use, so the two sides never disagree.
     val saved = FrameRateUtils.getCachedFrameRate(url, headers, currentFilename)
     // A saved rate is checked against the track like a seed: another file can share the filename.
-    if (saved != null) afrSeededRateRaw = saved.raw
+    if (saved != null) {
+        afrSeededRateRaw = saved.raw
+        afrSeededInterlaced = saved.interlaced
+    }
     val cached = saved
         ?: seedFrameRateFromPrewarmedHead(url, headers)
         ?: run {
@@ -128,7 +141,11 @@ internal suspend fun PlayerRuntimeController.runAfrCachePreflightIfEnabled(
     val targetFrameRate = FrameRateUtils.refineFrameRateForDisplay(
         activity = activity,
         detectedFps = cached.snapped,
-        prefer23976Near24 = prefer23976ProbeBias
+        prefer23976Near24 = prefer23976ProbeBias,
+        videoWidth = cached.videoWidth,
+        videoHeight = cached.videoHeight,
+        resolutionMatchingEnabled = resolutionMatchingEnabled,
+        otherSizes = afrOtherSizes(cached.dynamicRange)
     )
     val initialDisplayModeId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
         withContext(Dispatchers.Main) {
@@ -145,7 +162,9 @@ internal suspend fun PlayerRuntimeController.runAfrCachePreflightIfEnabled(
         videoWidth = cached.videoWidth,
         videoHeight = cached.videoHeight,
         resolutionMatchingEnabled = resolutionMatchingEnabled,
-        allowSeamlessSwitch = afrAllowSeamlessSwitch
+        allowSeamlessSwitch = afrAllowSeamlessSwitch,
+        interlaced = cached.interlaced,
+        otherSizes = afrOtherSizes(cached.dynamicRange)
     )
     if (isStale()) return
 
@@ -239,7 +258,11 @@ internal suspend fun PlayerRuntimeController.runAfrPreflightIfEnabled(
             val targetFrameRate = FrameRateUtils.refineFrameRateForDisplay(
                 activity = activity,
                 detectedFps = cached.snapped,
-                prefer23976Near24 = prefer23976ProbeBias
+                prefer23976Near24 = prefer23976ProbeBias,
+                videoWidth = cached.videoWidth,
+                videoHeight = cached.videoHeight,
+                resolutionMatchingEnabled = resolutionMatchingEnabled,
+                otherSizes = afrOtherSizes(cached.dynamicRange)
             )
             val initialDisplayModeId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 withContext(Dispatchers.Main) {
@@ -256,7 +279,9 @@ internal suspend fun PlayerRuntimeController.runAfrPreflightIfEnabled(
                 videoWidth = cached.videoWidth,
                 videoHeight = cached.videoHeight,
                 resolutionMatchingEnabled = resolutionMatchingEnabled,
-                allowSeamlessSwitch = afrAllowSeamlessSwitch
+                allowSeamlessSwitch = afrAllowSeamlessSwitch,
+                interlaced = cached.interlaced,
+                otherSizes = afrOtherSizes(cached.dynamicRange)
             )
             if (isStale()) return
 
@@ -375,7 +400,11 @@ internal suspend fun PlayerRuntimeController.runAfrPreflightIfEnabled(
         val targetFrameRate = FrameRateUtils.refineFrameRateForDisplay(
             activity = activity,
             detectedFps = detection.snapped,
-            prefer23976Near24 = prefer23976ProbeBias
+            prefer23976Near24 = prefer23976ProbeBias,
+            videoWidth = detection.videoWidth,
+            videoHeight = detection.videoHeight,
+            resolutionMatchingEnabled = resolutionMatchingEnabled,
+            otherSizes = afrOtherSizes(detection.dynamicRange)
         )
         val initialDisplayModeId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             withContext(Dispatchers.Main) {
@@ -392,7 +421,9 @@ internal suspend fun PlayerRuntimeController.runAfrPreflightIfEnabled(
             videoWidth = detection.videoWidth,
             videoHeight = detection.videoHeight,
             resolutionMatchingEnabled = resolutionMatchingEnabled,
-            allowSeamlessSwitch = afrAllowSeamlessSwitch
+            allowSeamlessSwitch = afrAllowSeamlessSwitch,
+            interlaced = detection.interlaced,
+            otherSizes = afrOtherSizes(detection.dynamicRange)
         )
         if (isStale()) return
 

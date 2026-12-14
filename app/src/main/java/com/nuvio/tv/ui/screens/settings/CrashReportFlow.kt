@@ -27,6 +27,8 @@ import com.nuvio.tv.data.repository.AppReportChoices
 import com.nuvio.tv.data.repository.AppReportKind
 import com.nuvio.tv.data.repository.AppReportRepository
 import com.nuvio.tv.data.repository.ArcExitReports
+import com.nuvio.tv.data.repository.ExitFinding
+import com.nuvio.tv.data.repository.ExitRules
 import com.nuvio.tv.data.repository.UnexpectedExit
 import com.nuvio.tv.data.repository.UnexpectedExitKind
 import com.nuvio.tv.ui.components.NuvioDialog
@@ -36,6 +38,7 @@ import com.nuvio.tv.ui.screens.player.ReportEyebrow
 import com.nuvio.tv.ui.screens.player.ReportHeading
 import com.nuvio.tv.ui.screens.player.ReportNoteDialog
 import com.nuvio.tv.ui.screens.player.ReportSentDialog
+import com.nuvio.tv.ui.screens.player.WhatArcFoundStep
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.delay
@@ -60,6 +63,12 @@ class CrashReportViewModel @Inject constructor(
     private val _send = MutableStateFlow(ReportSendState())
     val send: StateFlow<ReportSendState> = _send.asStateFlow()
 
+    private val _boxRuntime = MutableStateFlow(false)
+    internal val boxRuntime: StateFlow<Boolean> = _boxRuntime.asStateFlow()
+
+    private val _found = MutableStateFlow<ExitFinding?>(null)
+    internal val found: StateFlow<ExitFinding?> = _found.asStateFlow()
+
     private val _answer = MutableStateFlow<CrashCheckAnswer?>(null)
     internal val answer: StateFlow<CrashCheckAnswer?> = _answer.asStateFlow()
 
@@ -81,7 +90,15 @@ class CrashReportViewModel @Inject constructor(
         exits.markOffered(exit)
         nothingToOffer = true
         _send.value = ReportSendState()
+        _boxRuntime.value = false
+        _found.value = null
         _exit.value = exit
+        if (exit.kind == UnexpectedExitKind.NativeCrash) {
+            viewModelScope.launch { _boxRuntime.value = exits.boxRuntimeCrash(exit) }
+        }
+        if (exit.kind == UnexpectedExitKind.NativeCrash || exit.kind == UnexpectedExitKind.LowMemory) {
+            viewModelScope.launch { _found.value = exits.whatArcFound(exit) }
+        }
     }
 
     fun openFromSettings() {
@@ -95,7 +112,7 @@ class CrashReportViewModel @Inject constructor(
         }
     }
 
-    fun send(note: String, includeTrace: Boolean) {
+    fun send(note: String, includeTrace: Boolean, checkShown: String?) {
         val exit = _exit.value ?: return
         if (_send.value.status == PlaybackIssueReportStatus.Sending) return
         _send.value = ReportSendState(PlaybackIssueReportStatus.Sending)
@@ -105,7 +122,7 @@ class CrashReportViewModel @Inject constructor(
                     kind = AppReportKind.Crash,
                     note = note.takeIf { it.isNotBlank() },
                     includeLog = includeTrace,
-                    crash = exits.details(exit, includeTrace)
+                    crash = exits.details(exit, includeTrace, checkShown = checkShown)
                 )
             )
             result.onSuccess { exits.markReported(exit) }
@@ -126,9 +143,18 @@ class CrashReportViewModel @Inject constructor(
     fun close() {
         _exit.value = null
         _answer.value = null
+        _boxRuntime.value = false
+        _found.value = null
         _send.value = ReportSendState()
     }
 }
+
+/** A box that ran short while Arc was normal is proven outside Arc: no report, as on Home where the prompt stays quiet. */
+internal fun crashFindingAllowsSend(finding: ExitFinding): Boolean = finding !is ExitFinding.LowMemory
+
+/** The check shown before sending, by its report key; the box runtime notice comes first when both apply. */
+internal fun crashCheckKey(boxRuntime: Boolean, found: ExitFinding?): String? =
+    if (boxRuntime) ExitRules.BOX_RUNTIME_CHECK else found?.key
 
 @StringRes
 internal fun exitReasonText(kind: UnexpectedExitKind): Int = when (kind) {
@@ -185,10 +211,14 @@ internal fun CrashPromptHost(
 internal fun CrashReportDialogs(viewModel: CrashReportViewModel) {
     val exit by viewModel.exit.collectAsStateWithLifecycle()
     val send by viewModel.send.collectAsStateWithLifecycle()
+    val boxRuntime by viewModel.boxRuntime.collectAsStateWithLifecycle()
+    val found by viewModel.found.collectAsStateWithLifecycle()
     exit?.let { current ->
         CrashReportFlow(
             exit = current,
             send = send,
+            boxRuntime = boxRuntime,
+            found = found,
             onSend = viewModel::send,
             onDontAsk = viewModel::dontAskAgain,
             onClose = viewModel::close
@@ -196,13 +226,15 @@ internal fun CrashReportDialogs(viewModel: CrashReportViewModel) {
     }
 }
 
-private enum class CrashStep { Offer, Ready }
+private enum class CrashStep { Offer, Check, Found, Ready }
 
 @Composable
 private fun CrashReportFlow(
     exit: UnexpectedExit,
     send: ReportSendState,
-    onSend: (String, Boolean) -> Unit,
+    boxRuntime: Boolean,
+    found: ExitFinding?,
+    onSend: (String, Boolean, String?) -> Unit,
     onDontAsk: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -211,6 +243,7 @@ private fun CrashReportFlow(
         return
     }
     var step by remember(exit) { mutableStateOf(CrashStep.Offer) }
+    var checkShown by remember(exit) { mutableStateOf<String?>(null) }
     var note by remember(exit) { mutableStateOf("") }
     var includeTrace by remember(exit) { mutableStateOf(exit.hasTrace) }
     var noteOpen by remember(exit) { mutableStateOf(false) }
@@ -219,7 +252,7 @@ private fun CrashReportFlow(
     NuvioDialog(
         onDismiss = dismiss@{
             if (sending) return@dismiss
-            if (step == CrashStep.Ready) step = CrashStep.Offer else onClose()
+            if (step != CrashStep.Offer) step = CrashStep.Offer else onClose()
         },
         title = "",
         width = 640.dp,
@@ -227,7 +260,34 @@ private fun CrashReportFlow(
         solidWithoutBlur = true
     ) {
         when (step) {
-            CrashStep.Offer -> CrashOfferStep(exit, onReport = { step = CrashStep.Ready }, onNotNow = onClose, onDontAsk = onDontAsk)
+            CrashStep.Offer -> CrashOfferStep(
+                exit,
+                onReport = {
+                    checkShown = crashCheckKey(boxRuntime, found)
+                    step = when {
+                        boxRuntime -> CrashStep.Check
+                        found != null -> CrashStep.Found
+                        else -> CrashStep.Ready
+                    }
+                },
+                onNotNow = onClose,
+                onDontAsk = onDontAsk
+            )
+            CrashStep.Check -> BoxRuntimeCheckStep(onSendAnyway = { step = CrashStep.Ready }, onCancel = onClose)
+            CrashStep.Found -> found?.let { finding ->
+                ReportEyebrow()
+                val sendOk = crashFindingAllowsSend(finding)
+                WhatArcFoundStep(
+                    title = stringResource(finding.titleRes()),
+                    detail = finding.detail(),
+                    hint = stringResource(if (sendOk) R.string.report_check_hint else R.string.report_check_blocked_hint_here),
+                    row = null,
+                    sendAllowed = sendOk,
+                    onRow = {},
+                    onSendAnyway = { step = CrashStep.Ready },
+                    onCancel = onClose
+                )
+            }
             CrashStep.Ready -> {
                 ReportEyebrow()
                 ReadyToSendStep(
@@ -245,7 +305,7 @@ private fun CrashReportFlow(
                     sending = sending,
                     failed = send.status == PlaybackIssueReportStatus.Failed,
                     error = send.error,
-                    onSend = { onSend(note, includeTrace) },
+                    onSend = { onSend(note, includeTrace, checkShown) },
                     onCancel = onClose
                 )
             }
@@ -260,6 +320,43 @@ private fun CrashReportFlow(
                 noteOpen = false
             },
             onDismiss = { noteOpen = false }
+        )
+    }
+}
+
+@StringRes
+private fun ExitFinding.titleRes(): Int = when (this) {
+    is ExitFinding.LowMemory -> R.string.report_found_memory_title
+    is ExitFinding.FirmwareCrash -> R.string.report_found_firmware_title
+}
+
+@Composable
+private fun ExitFinding.detail(): String = when (this) {
+    is ExitFinding.LowMemory -> stringResource(R.string.report_found_memory) + "\n" +
+        stringResource(R.string.report_found_memory_facts, arcMb, (boxTotalMb + 512L) / 1024L, spareMb)
+    is ExitFinding.FirmwareCrash -> stringResource(
+        if (testFirmware) R.string.report_found_firmware_test else R.string.report_found_firmware, thread
+    ) + "\n" + listOfNotNull(
+        boxName,
+        stringResource(R.string.report_found_firmware_test_label).takeIf { testFirmware },
+        thread
+    ).joinToString(" · ")
+}
+
+@Composable
+private fun BoxRuntimeCheckStep(onSendAnyway: () -> Unit, onCancel: () -> Unit) {
+    val sendButton = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        runCatching { sendButton.requestFocus() }
+    }
+    ReportHeading(stringResource(R.string.report_check_title), stringResource(R.string.report_check_box_runtime))
+    SettingsDialogActionRow {
+        SettingsDialogActionButton(text = stringResource(R.string.action_cancel), onClick = onCancel)
+        SettingsDialogActionButton(
+            text = stringResource(R.string.report_check_send_anyway),
+            onClick = onSendAnyway,
+            modifier = Modifier.focusRequester(sendButton)
         )
     }
 }

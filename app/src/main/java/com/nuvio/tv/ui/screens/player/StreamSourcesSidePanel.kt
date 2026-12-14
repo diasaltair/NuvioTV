@@ -6,6 +6,7 @@
 package com.nuvio.tv.ui.screens.player
 
 import com.nuvio.tv.ui.components.PanelEyebrow
+import com.nuvio.tv.ui.util.isRtlLayout
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -64,6 +65,8 @@ import androidx.compose.ui.res.stringResource
 import com.nuvio.tv.R
 import com.nuvio.tv.ui.util.localizeEpisodeTitle
 import androidx.compose.ui.platform.LocalContext
+import com.nuvio.tv.ui.v2.components.arcSurface
+import com.nuvio.tv.ui.v2.components.SurfaceKind
 
 @Composable
 internal fun StreamSourcesSidePanel(
@@ -77,7 +80,7 @@ internal fun StreamSourcesSidePanel(
     onExpandStreams: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    val isRtl = isRtlLayout()
     val streamListState = rememberLazyListState()
     var userMovedFromFirstResult by remember { mutableStateOf(false) }
     var firstResultFocusAssigned by remember { mutableStateOf(false) }
@@ -278,7 +281,7 @@ internal fun StreamSourcesSidePanel(
             .width(if (LocalV2Appearance.current != null) 520.dp else 440.dp)
             .clip(RoundedCornerShape(topStart = NuvioTheme.spacing.lg, bottomStart = NuvioTheme.spacing.lg))
             .then(if (LocalV2Appearance.current != null) Modifier.v2PlayerPanel()
-                else Modifier.background(Color.Black.copy(alpha = 0.85f)))
+                else Modifier.arcSurface(SurfaceKind.PLAYER_PANEL, RoundedCornerShape(topStart = NuvioTheme.spacing.lg, bottomStart = NuvioTheme.spacing.lg), Color.Black.copy(alpha = 0.85f)))
     ) {
         Column(modifier = Modifier.padding(NuvioTheme.spacing.lg)) {
             PanelEyebrow(text = stringResource(R.string.sources_title))
@@ -506,6 +509,8 @@ internal fun StreamSourcesSidePanel(
                                 showFileSizeBadges = uiState.showFileSizeBadges,
                                 showAddonLogo = uiState.showAddonLogo,
                                 badgePlacement = uiState.streamBadgePlacement,
+                                reserveBadgeSpace = uiState.hasStreamBadgeRules && stream.badges.isEmpty(),
+                                showBadges = uiState.showPlayerBadges,
                                 onClick = { onStreamSelected(stream) },
                                 onFocusChanged = { focused ->
                                     if (focused) {

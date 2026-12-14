@@ -474,14 +474,14 @@ private fun PlaybackNavHost(
                 },
                 onContinueWatchingClick = onContinueWatchingClick@{ item ->
                     if (!playbackAvailability.canStream(item)) {
-                        Toast.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
+                        com.nuvio.tv.ui.components.ArcNotice.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
                         return@onContinueWatchingClick
                     }
                     navController.navigate(createContinueWatchingRoute(item))
                 },
                 onContinueWatchingStartFromBeginning = onContinueWatchingStartFromBeginning@{ item ->
                     if (!playbackAvailability.canStream(item)) {
-                        Toast.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
+                        com.nuvio.tv.ui.components.ArcNotice.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
                         return@onContinueWatchingStartFromBeginning
                     }
                     navController.navigate(
@@ -490,7 +490,7 @@ private fun PlaybackNavHost(
                 },
                 onContinueWatchingPlayManually = onContinueWatchingPlayManually@{ item ->
                     if (!playbackAvailability.canStream(item)) {
-                        Toast.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
+                        com.nuvio.tv.ui.components.ArcNotice.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
                         return@onContinueWatchingPlayManually
                     }
                     navController.navigate(
@@ -564,6 +564,10 @@ private fun PlaybackNavHost(
                     nullable = true
                     defaultValue = null
                 },
+                navArgument("returnFocusAllowSeasonAdvance") {
+                    type = NavType.BoolType
+                    defaultValue = true
+                },
                 navArgument("returnToHomeOnBack") {
                     type = NavType.StringType
                     nullable = true
@@ -610,6 +614,10 @@ private fun PlaybackNavHost(
             val returnFocusEpisode by savedState.getStateFlow(
                 "returnFocusEpisode", detailArgs?.getString("returnFocusEpisode")?.toIntOrNull()
             ).collectAsState()
+            val returnFocusAllowSeasonAdvance by savedState.getStateFlow(
+                "returnFocusAllowSeasonAdvance",
+                detailArgs?.getBoolean("returnFocusAllowSeasonAdvance", true) ?: true
+            ).collectAsState()
             val heroRestoreToken by savedState.getStateFlow(
                 "heroRestoreToken", 0
             ).collectAsState()
@@ -647,6 +655,7 @@ private fun PlaybackNavHost(
                 onDownload = download,
                 returnFocusSeason = returnFocusSeason,
                 returnFocusEpisode = returnFocusEpisode,
+                returnFocusAllowSeasonAdvance = returnFocusAllowSeasonAdvance,
                 heroRestoreToken = heroRestoreToken,
                 heroBackdropUrl = heroBackdropUrl,
                 heroLogoUrl = detailArgs?.getString("heroLogoUrl")?.takeIf { it.isNotBlank() },
@@ -655,6 +664,7 @@ private fun PlaybackNavHost(
                 onReturnFocusConsumed = {
                     savedState["returnFocusSeason"] = null
                     savedState["returnFocusEpisode"] = null
+                    savedState["returnFocusAllowSeasonAdvance"] = true
                 },
                 onBackPress = {
                     if (returnToHomeOnBack) {
@@ -909,6 +919,7 @@ private fun PlaybackNavHost(
                 }
             )
         ) { backStackEntry ->
+            com.nuvio.tv.ui.v2.appearance.HoldArtworkAccent()
             val streamArgs = backStackEntry.arguments
             val streamSavedState = backStackEntry.savedStateHandle
             val restoreSourceSelection by streamSavedState.getStateFlow(
@@ -944,6 +955,7 @@ private fun PlaybackNavHost(
                         if (detailEntry != null) {
                             detailEntry.savedStateHandle["returnFocusSeason"] = season
                             detailEntry.savedStateHandle["returnFocusEpisode"] = episode
+                            detailEntry.savedStateHandle["returnFocusAllowSeasonAdvance"] = false
                             navController.popBackStack(Screen.Detail.route, inclusive = false)
                         } else {
                             navController.navigate(
@@ -953,6 +965,7 @@ private fun PlaybackNavHost(
                                     addonBaseUrl = null,
                                     returnFocusSeason = season,
                                     returnFocusEpisode = episode,
+                                    returnFocusAllowSeasonAdvance = false,
                                     returnToHomeOnBack = returnToHomeOnBack,
                                     heroBackdropUrl = streamArgs?.getString("backdrop")
                                 )
@@ -1247,6 +1260,7 @@ private fun PlaybackNavHost(
                 }
             )
         ) { backStackEntry ->
+            com.nuvio.tv.ui.v2.appearance.HoldArtworkAccent()
             fun popBackToStream(): Boolean {
                 val autoPlayNavigation = backStackEntry.arguments
                     ?.getString("autoPlayNav")
@@ -1325,6 +1339,7 @@ private fun PlaybackNavHost(
                         if (detailEntry != null) {
                             detailEntry.savedStateHandle["returnFocusSeason"] = focusSeason
                             detailEntry.savedStateHandle["returnFocusEpisode"] = focusEpisode
+                            detailEntry.savedStateHandle["returnFocusAllowSeasonAdvance"] = playbackCompleted
                             navController.popBackStack(Screen.Detail.route, inclusive = false)
                         } else {
                             navController.navigate(
@@ -1334,6 +1349,7 @@ private fun PlaybackNavHost(
                                     addonBaseUrl = null,
                                     returnFocusSeason = focusSeason,
                                     returnFocusEpisode = focusEpisode,
+                                    returnFocusAllowSeasonAdvance = playbackCompleted,
                                     returnToHomeOnBack = returnToHomeOnBack,
                                     heroBackdropUrl = args?.getString("backdrop")
                                 )
@@ -1365,6 +1381,7 @@ private fun PlaybackNavHost(
                                     ?.let { state ->
                                         state["returnFocusSeason"] = focusSeason
                                         state["returnFocusEpisode"] = focusEpisode
+                                        state["returnFocusAllowSeasonAdvance"] = playbackCompleted
                                     }
                             } else {
                                 navController.popBackStack()
@@ -1461,6 +1478,7 @@ private fun PlaybackNavHost(
                             if (detailEntry != null) {
                                 detailEntry.savedStateHandle["returnFocusSeason"] = null
                                 detailEntry.savedStateHandle["returnFocusEpisode"] = null
+                                detailEntry.savedStateHandle["returnFocusAllowSeasonAdvance"] = true
                                 val token = (detailEntry.savedStateHandle.get<Int>("heroRestoreToken") ?: 0) + 1
                                 detailEntry.savedStateHandle["heroRestoreToken"] = token
                                 navController.popBackStack(Screen.Detail.route, inclusive = false)
@@ -1508,6 +1526,7 @@ private fun PlaybackNavHost(
                                 if (detailEntry != null) {
                                     detailEntry.savedStateHandle["returnFocusSeason"] = focusSeason
                                     detailEntry.savedStateHandle["returnFocusEpisode"] = focusEpisode
+                                    detailEntry.savedStateHandle["returnFocusAllowSeasonAdvance"] = true
                                     navController.popBackStack(Screen.Detail.route, inclusive = false)
                                 } else {
                                     navController.navigate(
@@ -1546,6 +1565,12 @@ private fun PlaybackNavHost(
                         recommendation = recommendation,
                         playOnLoad = false
                     )
+                },
+                onOpenVideoSettings = {
+                    navController.navigate(Screen.VideoSettings.route) {
+                        popUpTo(Screen.Player.route) { inclusive = true }
+                        launchSingleTop = true
+                    }
                 },
                 onPlaybackErrorBack = {
                     val returnedToStream = popBackToStream()
@@ -1596,6 +1621,16 @@ private fun PlaybackNavHost(
                 onOpenTitle = { itemId, itemType ->
                     navController.navigate(Screen.Detail.createRoute(itemId = itemId, itemType = itemType))
                 },
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(
+            route = Screen.AiKeys.route,
+            arguments = listOf(navArgument("keysOnly") { type = NavType.BoolType; defaultValue = true })
+        ) {
+            com.nuvio.tv.ui.screens.scout.ask.AskScreen(
+                onOpenTitle = { _, _ -> },
                 onBack = { navController.popBackStack() }
             )
         }
@@ -2149,6 +2184,13 @@ private fun PlaybackNavHost(
         composable(Screen.PlaybackSettings.route) {
             PlaybackSettingsScreen(
                 onBackPress = { navController.popBackStack() }
+            )
+        }
+
+        composable(Screen.VideoSettings.route) {
+            PlaybackSettingsScreen(
+                onBackPress = { navController.popBackStack() },
+                showResolutionMatching = true
             )
         }
 

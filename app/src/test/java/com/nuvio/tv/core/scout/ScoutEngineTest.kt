@@ -31,6 +31,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -70,7 +71,8 @@ class ScoutEngineTest {
         ceiling: Int? = null,
         levels: Map<String, Int?> = emptyMap(),
         improved: ScoutImproved? = null,
-        limit: com.nuvio.tv.core.ratinglimit.RatingLimit? = null
+        limit: com.nuvio.tv.core.ratinglimit.RatingLimit? = null,
+        playing: MutableStateFlow<Boolean> = MutableStateFlow(false)
     ): ScoutEngine {
         val gate = mockk<com.nuvio.tv.core.ratinglimit.RatingLimitGate> {
             every { limitFor(any()) } returns limit
@@ -92,7 +94,8 @@ class ScoutEngineTest {
             coEvery { ageCeiling(any(), any(), any()) } returns ceiling
             every { knownAgeLevels(any()) } returns levels
         }
-        return ScoutEngine(context, tmdb, service, settings, dagger.Lazy { progress }, mockk(relaxed = true), dagger.Lazy { mockk(relaxed = true) }, store, profiles, support, picks, dagger.Lazy { mockk<ScoutMoodCheck>(relaxed = true) }, dagger.Lazy { gate })
+        return ScoutEngine(context, tmdb, service, settings, dagger.Lazy { progress }, mockk(relaxed = true), dagger.Lazy { mockk(relaxed = true) }, store, profiles, support, picks, dagger.Lazy { mockk<ScoutMoodCheck>(relaxed = true) }, dagger.Lazy { gate }, dagger.Lazy { mockk<ScoutAiTags>(relaxed = true) },
+            dagger.Lazy { mockk<com.nuvio.tv.core.player.ScreensaverController> { every { playbackActive } returns playing } })
     }
 
     private fun watched(id: String, name: String, at: Long, year: String? = "2019") =
@@ -147,6 +150,17 @@ class ScoutEngineTest {
     }
 
     @Test
+    fun `a watched title is matched by its IMDb id when its name differs`() = runBlocking {
+        stubRecs(rec(2, "Other"), rec(3, "Free"))
+        stubDiscover(emptyList())
+        val known = mapOf("tt7:movie" to 2, "tt8:tv" to 3)
+        coEvery { service.knownTmdbIdLookup() } returns { imdb: String, type: String -> known["$imdb:$type"] }
+        val e = engine(seeded() + watched("tt7", "Uno", 0, "1999") + watched("tt8", "Free", 0, "1980"))
+        e.refreshIfDue(now)
+        assertEquals(listOf("Free"), e.pool.value!!.picked.map { it.name })
+    }
+
+    @Test
     fun `plan to watch and watching are never offered`() = runBlocking {
         stubRecs(rec(1, "Listed by id"), rec(2, "Listed by name"), rec(3, "Free"))
         stubDiscover(emptyList())
@@ -174,6 +188,56 @@ class ScoutEngineTest {
         second.refreshIfDue(now + 1000)
         assertEquals(60, second.pool.value!!.picked.size)
         coVerify(exactly = 3) { tmdb.getMovieRecommendations(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `saved picks show before the first check and the check leaves them as they are`() = runBlocking {
+        stubRecs(*(1..60).map { rec(it) }.toTypedArray())
+        stubDiscover(emptyList())
+        engine(seeded()).refreshIfDue(now)
+        val second = engine(seeded())
+        second.loadSaved()
+        val early = second.pool.value
+        assertEquals(60, early!!.picked.size)
+        second.refreshIfDue(now + 1000)
+        assertSame(early, second.pool.value)
+        coVerify(exactly = 3) { tmdb.getMovieRecommendations(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a switch before the first check swaps in the new profile's saved picks`() = runBlocking {
+        savePool(1, "Adult")
+        savePool(2, "Kids")
+        val active = MutableStateFlow(1)
+        val e = engine(seeded(), activeProfile = active)
+        e.loadSaved()
+        assertEquals("Adult", e.pool.value?.picked?.first()?.name)
+        val job = launch(kotlinx.coroutines.Dispatchers.Default) { e.followSaved() }
+        active.value = 2
+        e.awaitFirst("Kids")
+        job.cancel()
+    }
+
+    @Test
+    fun `an old format pool is not shown early and a switch to it clears the last profile's picks`() = runBlocking {
+        savePool(1, "Adult")
+        savePool(2, "Kids")
+        val old = java.io.File(folder.root, "scout/pool_2.json")
+        old.writeText(old.readText().replace("\"version\":${com.nuvio.tv.domain.model.SCOUT_POOL_VERSION}", "\"version\":0"))
+        val active = MutableStateFlow(1)
+        val e = engine(seeded(), activeProfile = active)
+        val job = launch(kotlinx.coroutines.Dispatchers.Default) { e.followSaved() }
+        e.awaitFirst("Adult")
+        active.value = 2
+        e.awaitFirst(null)
+        job.cancel()
+    }
+
+    @Test
+    fun `no saved picks leaves the pool empty until the first check`() = runBlocking {
+        val e = engine(seeded())
+        e.loadSaved()
+        assertNull(e.pool.value)
     }
 
     @Test
@@ -212,6 +276,50 @@ class ScoutEngineTest {
 
     private suspend fun ScoutEngine.awaitFirst(title: String?) = withTimeout(5_000) {
         while (pool.value?.picked?.firstOrNull()?.name != title) delay(10)
+    }
+
+    private val hiddenEverywhere = ScoutSettings(
+        menuVisible = false, pickedRow = false, genreRows = false, becauseRow = false,
+        gemsRow = false, tilesRow = false, mixesRow = false
+    )
+
+    @Test
+    fun `picks count as shown while the menu entry or any Scout row is on`() {
+        assertFalse(scoutPicksShown(hiddenEverywhere))
+        listOf(
+            hiddenEverywhere.copy(menuVisible = true),
+            hiddenEverywhere.copy(pickedRow = true),
+            hiddenEverywhere.copy(genreRows = true),
+            hiddenEverywhere.copy(becauseRow = true),
+            hiddenEverywhere.copy(gemsRow = true),
+            hiddenEverywhere.copy(tilesRow = true),
+            hiddenEverywhere.copy(mixesRow = true)
+        ).forEach { assertTrue(scoutPicksShown(it)) }
+    }
+
+    @Test
+    fun `picks are not rebuilt in the background while something plays`() = runBlocking {
+        stubDiscover((1..30).map { disc(it) })
+        val playing = MutableStateFlow(true)
+        val e = engine(emptyList(), playing = playing)
+        val job = launch(Dispatchers.Default) { e.followProfiles(checkEveryMs = 60_000) }
+        delay(300)
+        assertNull(e.pool.value)
+        playing.value = false
+        withTimeout(5_000) { while (e.pool.value == null) delay(10) }
+        job.cancel()
+    }
+
+    @Test
+    fun `picks are not rebuilt in the background while Scout is hidden everywhere`() = runBlocking {
+        stubDiscover((1..30).map { disc(it) })
+        val e = engine(emptyList(), profile = ScoutProfile(settings = hiddenEverywhere))
+        val job = launch(Dispatchers.Default) { e.followProfiles(checkEveryMs = 60_000) }
+        delay(300)
+        assertNull(e.pool.value)
+        job.cancel()
+        e.refreshIfDue(now)
+        assertNotNull(e.pool.value)
     }
 
     @Test

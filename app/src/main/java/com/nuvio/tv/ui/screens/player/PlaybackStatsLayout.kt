@@ -203,6 +203,77 @@ internal fun flowStatsColumns(
     return columns.filter { it.isNotEmpty() }
 }
 
+/** Columns start at the panel's own screen edge and grow towards the middle. */
+internal fun statsColumnX(column: Int, width: Int, panelWidth: Int, columnGap: Int, fromEnd: Boolean): Int =
+    if (fromEnd) width - (column + 1) * panelWidth - column * columnGap else column * (panelWidth + columnGap)
+
+internal fun statsPanelOverflows(columnHeights: List<Int>, available: Int): Boolean =
+    (columnHeights.maxOrNull() ?: 0) > available
+
+/** How far a panel in a bottom corner sits above the screen edge: clear of the controls, the button or card beside it, and the seek bar. */
+internal fun statsBottomClearance(controlsPx: Float, besidePx: Float, seekPx: Float): Float =
+    maxOf(controlsPx, besidePx, seekPx, 0f)
+
+/**
+ * Top of the subtitle area above the screen edge, from the same bottom offset the player view applies, with room for
+ * two lines at the current text size. A bottom stats panel stays above it.
+ */
+internal fun statsSubtitleClearance(
+    screenHeightPx: Float,
+    verticalOffset: Int,
+    textSizePx: Float,
+    innerPaddingPx: Float,
+    gapPx: Float
+): Float {
+    if (screenHeightPx <= 0f) return 0f
+    val extra = (screenHeightPx * (verticalOffset / 400f)).coerceAtLeast(0f)
+    val fraction = (0.06f + verticalOffset / 250f).coerceIn(0f, 0.4f)
+    val bottom = extra + fraction * (screenHeightPx - extra)
+    val block = SUBTITLE_LINES_KEPT_CLEAR * textSizePx * SUBTITLE_LINE_HEIGHT + 2 * innerPaddingPx
+    return bottom + block + gapPx
+}
+
+private const val SUBTITLE_LINES_KEPT_CLEAR = 2
+private const val SUBTITLE_LINE_HEIGHT = 1.25f
+
+/** Width of each of the strip's [columns] across [width]; the strip keeps all of them at any scale or font size. */
+internal fun statsStripColumnWidth(width: Int, columns: Int, columnGap: Int): Int =
+    ((width - (columns - 1) * columnGap) / columns).coerceAtLeast(0)
+
+/** The strip's label column: its widest label, but never more than a share of the row, so the values keep their room. */
+internal fun statsStripLabelWidth(widestLabel: Int, rowWidth: Int): Int =
+    minOf(widestLabel, (rowWidth * STRIP_LABEL_SHARE).toInt())
+
+private const val STRIP_LABEL_SHARE = 0.36f
+
+/** The lowest split of [blocks] into [columns] that fits under [limit], or null when none does. */
+internal fun balancedStatsColumns(
+    blocks: List<StatsBlockHeights>,
+    gap: Int,
+    padding: Int,
+    columns: Int,
+    limit: Int
+): List<List<StatsChunk>>? {
+    fun fits(height: Int): List<List<StatsChunk>>? =
+        flowStatsColumns(blocks, height, gap, padding, columns).takeIf { split ->
+            split.size <= columns && split.all { statsColumnHeight(blocks, it, gap, padding) <= height }
+        }
+    var best = fits(limit) ?: return null
+    var low = statsColumnHeight(blocks, statsSingleColumn(blocks), gap, padding) / columns.coerceAtLeast(1)
+    var high = limit
+    while (low < high) {
+        val mid = (low + high) / 2
+        val split = fits(mid)
+        if (split != null) {
+            best = split
+            high = mid
+        } else {
+            low = mid + 1
+        }
+    }
+    return best
+}
+
 /** The column each block starts in, kept for the next layout pass. */
 internal fun statsColumnOf(blocks: List<StatsBlockHeights>, columns: List<List<StatsChunk>>): Map<String, Int> =
     buildMap {
@@ -210,3 +281,25 @@ internal fun statsColumnOf(blocks: List<StatsBlockHeights>, columns: List<List<S
             chunks.forEach { putIfAbsent(blocks[it.block].key, column) }
         }
     }
+
+private val NUMBER_BEFORE_UNIT = Regex("""(\d)\s(?=(?:nits|MB|GB|KB|fps|Hz|kHz|MHz|GHz|ms|s|ms/s|Mbit/s|kbit/s|kbps|Mbps|dB|°C|%|ch)(?![\p{L}\d]))""")
+
+/**
+ * A value that may wrap breaks between its parts, never between a number and its unit, and a continued line starts
+ * with the separator instead of a line ending on it.
+ */
+internal fun statsWrapFriendly(value: String): String =
+    value.replace(NUMBER_BEFORE_UNIT, "$1\u00A0").replace(" · ", " ·\u00A0")
+
+/** Where the title block above the player controls starts, measured up from the bottom edge, and which half it sits in. */
+data class ControlsTitleBlock(val clearancePx: Float, val onLeft: Boolean)
+
+/** A bottom panel on the same side as the title sits above it, so the logo, details line and badges stay readable. */
+internal fun statsTitleClearance(panelOnLeft: Boolean, title: ControlsTitleBlock?, gapPx: Float): Float =
+    if (title == null || title.clearancePx <= 0f || title.onLeft != panelOnLeft) 0f else title.clearancePx + gapPx
+
+/** A start-aligned title sits on the left in left-to-right layouts and on the right in right-to-left ones. */
+internal fun titleBlockOnLeft(rightToLeft: Boolean): Boolean = !rightToLeft
+
+/** A narrow block is on the side whose screen edge it is nearer to. */
+internal fun controlsBlockOnLeft(left: Float, right: Float, rootWidth: Float): Boolean = left <= rootWidth - right

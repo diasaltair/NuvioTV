@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -40,6 +41,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.focus.FocusRequester
@@ -49,7 +52,13 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -65,6 +74,10 @@ import com.nuvio.tv.ui.v2.components.nuvioGlass
 import com.nuvio.tv.ui.v2.components.nuvioV2Focus
 import java.time.LocalDate
 import java.time.YearMonth
+import com.nuvio.tv.ui.v2.components.arcSurface
+import com.nuvio.tv.ui.v2.components.SurfaceKind
+import com.nuvio.tv.ui.v2.components.ObsidianGlass
+import com.nuvio.tv.ui.v2.components.arcOriginalFocusContent
 
 @Composable
 internal fun CalendarMonthView(
@@ -82,10 +95,13 @@ internal fun CalendarMonthView(
     val focusedDay = monthState.focusedDay(today)
     val gridRequester = remember { FocusRequester() }
     val dayListRequester = remember { FocusRequester() }
+    val monthArrowRequester = remember { FocusRequester() }
     var gridFocused by remember { mutableStateOf(false) }
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val grid = remember(month, formats.firstDayOfWeek) { calendarMonthGrid(month, formats.firstDayOfWeek) }
     val dayRows = uiState.days[focusedDay].orEmpty()
+    // A month turn changes every day number; measured once, they are drawn from this cache instead of laid out again.
+    val numbers = rememberTextMeasurer(cacheSize = 96)
 
     LaunchedEffect(Unit) { gridRequester.requestFocusAfterFrames() }
     LaunchedEffect(focusedDay, dayRows.firstOrNull()) {
@@ -102,8 +118,7 @@ internal fun CalendarMonthView(
         }
     ) {
         Column(Modifier.weight(0.62f).fillMaxHeight().padding(bottom = NuvioTheme.spacing.xxl)) {
-            // Up from the grid turns the month, so the month row is how focus gets back up to Week / List / Month;
-            // Back from the grid jumps here.
+            // Up from the grid's top week lands on the month arrows, up again on Week / List / Month.
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.md),
@@ -114,7 +129,12 @@ internal fun CalendarMonthView(
                     description = formats.month(month.minusMonths(1)),
                     performance = performance,
                     onClick = { viewModel.focusDay(focusedDay.minusMonths(1)) },
-                    modifier = Modifier.focusProperties { up = tabsRequester }
+                    modifier = Modifier
+                        .focusRequester(monthArrowRequester)
+                        .focusProperties {
+                            up = tabsRequester
+                            down = gridRequester
+                        }
                 )
                 Text(
                     text = formats.month(month),
@@ -129,7 +149,10 @@ internal fun CalendarMonthView(
                     description = formats.month(month.plusMonths(1)),
                     performance = performance,
                     onClick = { viewModel.focusDay(focusedDay.plusMonths(1)) },
-                    modifier = Modifier.focusProperties { up = tabsRequester }
+                    modifier = Modifier.focusProperties {
+                        up = tabsRequester
+                        down = gridRequester
+                    }
                 )
             }
             Spacer(Modifier.height(NuvioTheme.spacing.sm))
@@ -170,15 +193,23 @@ internal fun CalendarMonthView(
                                 true
                             }
                             key == null || native.action != AndroidKeyEvent.ACTION_DOWN -> false
-                            else -> when (val move = calendarMonthMove(focusedDay, month, formats.firstDayOfWeek, key)) {
+                            else -> when (val move = calendarMonthMove(focusedDay, month, formats.firstDayOfWeek, key, native.repeatCount > 0)) {
                                 is CalendarMonthMove.To -> {
                                     viewModel.focusDay(move.date)
                                     true
                                 }
-                                is CalendarMonthMove.Leave -> if (move.key == CalendarMonthKey.RIGHT) {
-                                    if (dayRows.isNotEmpty()) runCatching { dayListRequester.requestFocus() }
-                                    true
-                                } else false
+                                CalendarMonthMove.Stay -> true
+                                is CalendarMonthMove.Leave -> when (move.key) {
+                                    CalendarMonthKey.RIGHT -> {
+                                        if (dayRows.isNotEmpty()) runCatching { dayListRequester.requestFocus() }
+                                        true
+                                    }
+                                    CalendarMonthKey.UP -> {
+                                        runCatching { monthArrowRequester.requestFocus() }
+                                        true
+                                    }
+                                    else -> false
+                                }
                             }
                         }
                     }
@@ -195,6 +226,7 @@ internal fun CalendarMonthView(
                                 selected = date == focusedDay,
                                 mosaic = calendarMosaic(uiState.days[date]),
                                 performance = performance,
+                                numbers = numbers,
                                 modifier = Modifier.weight(1f).fillMaxHeight()
                             )
                         }
@@ -227,10 +259,12 @@ private fun CalendarMonthCell(
     selected: Boolean,
     mosaic: CalendarMosaic,
     performance: Boolean,
+    numbers: TextMeasurer,
     modifier: Modifier
 ) {
     val v2 = LocalV2Appearance.current != null
     val shape = RoundedCornerShape(NuvioTheme.radii.sm)
+    val cutRing = ObsidianGlass.originalCutRing()
     Box(modifier.padding(NuvioTheme.spacing.xxs)) {
         Box(
             Modifier
@@ -239,16 +273,17 @@ private fun CalendarMonthCell(
                 .then(
                     when {
                         v2 && focused -> Modifier.nuvioGlass(GlassRole.CONTROL, focused = true, shape = shape)
-                        focused -> Modifier.border(NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs), shape)
+                        focused && !cutRing -> Modifier.border(NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs), shape)
                         else -> Modifier
                     }
                 )
+                .then(with(ObsidianGlass) { Modifier.originalCutRing(shape, { focused }, cutRing) })
                 .clip(shape)
-                .background(
+                .then(
                     when {
-                        selected && !focused -> NuvioTheme.colors.FocusBackground.copy(alpha = .5f)
-                        inMonth -> NuvioTheme.colors.BackgroundCard.copy(alpha = .35f)
-                        else -> Color.Transparent
+                        selected && !focused -> Modifier.background(NuvioTheme.colors.FocusBackground.copy(alpha = .5f))
+                        inMonth -> Modifier.arcSurface(SurfaceKind.PLAIN, shape, NuvioTheme.colors.BackgroundCard.copy(alpha = .35f))
+                        else -> Modifier
                     }
                 )
         ) {
@@ -256,6 +291,12 @@ private fun CalendarMonthCell(
                 CalendarMosaicArt(mosaic, performance, Modifier.fillMaxSize().alpha(if (inMonth) 1f else 0.45f))
             }
             val number = date.dayOfMonth.toString()
+            val numberStyle = MaterialTheme.typography.labelMedium.copy(fontWeight = if (today) FontWeight.Bold else FontWeight.SemiBold)
+            val numberColor = when {
+                today -> NuvioTheme.colors.OnSecondary
+                inMonth -> NuvioTheme.colors.TextPrimary
+                else -> NuvioTheme.colors.TextDisabled
+            }
             Box(
                 Modifier
                     .padding(NuvioTheme.spacing.xxs)
@@ -267,20 +308,14 @@ private fun CalendarMonthCell(
                             mosaic.layout != CalendarMosaicLayout.NONE -> Color.Black.copy(alpha = 0.55f)
                             else -> Color.Transparent
                         }
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = number,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = if (today) FontWeight.Bold else FontWeight.SemiBold,
-                    color = when {
-                        today -> NuvioTheme.colors.OnSecondary
-                        inMonth -> NuvioTheme.colors.TextPrimary
-                        else -> NuvioTheme.colors.TextDisabled
+                    )
+                    .semantics { text = AnnotatedString(number) }
+                    .drawWithCache {
+                        val layout = numbers.measure(number, numberStyle, softWrap = false, maxLines = 1)
+                        val topLeft = Offset((size.width - layout.size.width) / 2f, (size.height - layout.size.height) / 2f)
+                        onDrawBehind { drawText(layout, color = numberColor, topLeft = topLeft) }
                     }
-                )
-            }
+            )
         }
     }
 }
@@ -350,7 +385,7 @@ private fun CalendarMosaicTile(row: CalendarRow, logoHeight: Dp, modifier: Modif
 
 @Composable
 private fun CalendarMoreTile(more: Int, modifier: Modifier) {
-    Box(modifier.background(NuvioTheme.colors.BackgroundElevated), contentAlignment = Alignment.Center) {
+    Box(modifier.arcSurface(SurfaceKind.PLAIN, RectangleShape, NuvioTheme.colors.BackgroundElevated), contentAlignment = Alignment.Center) {
         Text(
             text = stringResource(R.string.calendar_month_more, more),
             style = MaterialTheme.typography.titleMedium,
@@ -417,8 +452,8 @@ private fun CalendarDayPanel(
             }
         }
     }
-    if (v2) NuvioGlassSurface(GlassRole.PANEL, modifier, shape = shape) { content() }
-    else Box(modifier.clip(shape).background(NuvioTheme.colors.BackgroundCard)) { content() }
+    if (v2) NuvioGlassSurface(GlassRole.PANEL, modifier, shape = shape, stoneCard = true) { content() }
+    else Box(modifier.arcSurface(SurfaceKind.PANEL, shape, NuvioTheme.colors.BackgroundCard).clip(shape)) { content() }
 }
 
 /** The day's first title as a large picture, the rest as a small picture with name, episode, time and network. */
@@ -480,6 +515,7 @@ private fun CalendarDayPanelItem(
         shape = shape,
         performance = performance,
         focusedScale = 1.02f,
+        control = true,
         modifier = cardModifier.fillMaxWidth(),
         onFocus = { if (it) onFocused(row) }
     ) { focused ->
@@ -487,7 +523,7 @@ private fun CalendarDayPanelItem(
             Modifier
                 .fillMaxWidth()
                 .then(if (v2 && focused) Modifier.nuvioGlass(GlassRole.CONTROL, focused = true, shape = shape) else Modifier)
-                .background(if (!v2 && focused) NuvioTheme.colors.FocusBackground else Color.Transparent)
+                .then(if (!v2 && focused) Modifier.calendarFocusFill(shape) else Modifier)
                 .padding(NuvioTheme.spacing.xxs),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -511,14 +547,14 @@ private fun CalendarDayPanelItem(
                     text = row.name ?: stringResource(R.string.calendar_unknown_title),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = NuvioTheme.colors.TextPrimary,
+                    color = arcOriginalFocusContent(focused, NuvioTheme.colors.TextPrimary),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = (listOfNotNull(code ?: calendarRowLine(row).takeIf { it.isNotEmpty() }) + details).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall,
-                    color = NuvioTheme.colors.TextSecondary,
+                    color = arcOriginalFocusContent(focused, NuvioTheme.colors.TextSecondary),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

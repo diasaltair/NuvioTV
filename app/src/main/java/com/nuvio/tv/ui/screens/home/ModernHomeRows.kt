@@ -174,7 +174,7 @@ import com.nuvio.tv.ui.components.portraitArtworkBackdropFilter
 import com.nuvio.tv.ui.components.rememberPortraitArtworkState
 import com.nuvio.tv.ui.components.TrailerPlayer
 import com.nuvio.tv.ui.components.LocalDimWatchedPosters
-import com.nuvio.tv.ui.components.WatchedMarker
+import com.nuvio.tv.ui.components.PosterCornerMarker
 import com.nuvio.tv.ui.components.WatchedPosterVeil
 import com.nuvio.tv.ui.components.watchedPosterDim
 import com.nuvio.tv.ui.components.watchedPosterFade
@@ -350,6 +350,9 @@ internal class RowFocusGlide {
     private var focusedKey: Any? = null
     private var lastMoveAt = 0L
     private var moves = 0
+    /** Goes up each time the ring lands on another card, for the focus ring's arrival sweep; read while drawing. */
+    private val landingCount = androidx.compose.runtime.mutableIntStateOf(0)
+    val landings: Int get() = landingCount.intValue
 
     /** Call from the card's focus callback, before the row starts scrolling to it. */
     fun moveTo(index: Int, listState: LazyListState, scope: CoroutineScope) {
@@ -360,6 +363,7 @@ internal class RowFocusGlide {
         val info = listState.layoutInfo
         focusedKey = info.visibleItemsInfo.firstOrNull { it.index == index }?.key
         val card = cardOffset(index, info) ?: return
+        if (previous != index) landingCount.intValue++
         showing = true
         val move = ++moves
         // A held key moves focus faster than the glide: take exactly the time between steps, at an even
@@ -537,7 +541,7 @@ private fun RowFocusRing(glide: RowFocusGlide, startPaddingPx: Int) {
                 val placeable = measurable.measure(Constraints.fixed(size.width, size.height))
                 layout(size.width, size.height) { if (size != IntSize.Zero) placeable.place(0, 0) }
             }
-            .nuvioV2Focus(focused = true, shape = shape, stationary = true)
+            .nuvioV2Focus(focused = true, shape = shape, stationary = true, landing = { glide.landings })
     )
 }
 
@@ -664,7 +668,7 @@ private fun ModernCatalogRowItem(
     }
 
     val metaPreview = item.metaPreview
-    val isWatched = metaPreview?.let { isCatalogItemWatched(it) } ?: false
+    val isWatched = com.nuvio.tv.ui.components.rememberPosterWatched(metaPreview, isCatalogItemWatched)
     val enrichedMeta by remember((payload as? ModernPayload.Catalog)?.itemId) {
         derivedStateOf { (payload as? ModernPayload.Catalog)?.itemId?.let { enrichedPreviews.value.map[it] } }
     }
@@ -881,6 +885,7 @@ internal fun ModernRowSection(
     continueWatchingCardWidth: Dp,
     continueWatchingCardHeight: Dp,
     blurUnwatchedEpisodes: Boolean,
+    blurComingUpEpisodes: Boolean = false,
     useEpisodeThumbnails: Boolean,
     continueWatchingCardStyle: ContinueWatchingCardStyle,
     continueWatchingCornerRadius: Dp,
@@ -908,6 +913,7 @@ internal fun ModernRowSection(
     @Suppress("NAME_SHADOWING") val loadMoreRequestedTotals = loadMoreRequestedTotals.value
     @Suppress("NAME_SHADOWING") val itemFocusRequesters = itemFocusRequesters.value
     val rowKey = row.key
+    val rowBlurUnwatched = if (rowKey == MODERN_COMING_UP_ROW_KEY) blurComingUpEpisodes else blurUnwatchedEpisodes
 
     // Per-row derived state: only invalidates when THIS row's focused index
     // changes, not when any other row's index changes in the shared map.
@@ -940,6 +946,20 @@ internal fun ModernRowSection(
         pinFirstCard.value = false
         pinnedItemKey.value = null
         pinSpent.value = true
+    }
+    val cardKeys = remember(rowKey, row.items) {
+        derivedStateOf {
+            val pin = pinFirstCard.value
+            val pinned = pinnedItemKey.value
+            HomeLazyKeys.unique("cards ${rowKeyTag(rowKey)}", row.items.list.mapIndexed { index, item ->
+                when {
+                    !pin -> item.key
+                    pinned != null -> if (item.key == pinned) firstCardKey else item.key
+                    index == 0 -> firstCardKey
+                    else -> item.key
+                }
+            })
+        }
     }
     Column(
         modifier = Modifier.then(
@@ -1126,7 +1146,7 @@ internal fun ModernRowSection(
             continueWatchingCardWidth,
             continueWatchingCardHeight,
             useEpisodeThumbnails,
-            blurUnwatchedEpisodes
+            rowBlurUnwatched
         ) {
             // Read here, not as effect keys: the row does not rebuild when it becomes active or scrolling starts and stops.
             snapshotFlow { isActiveRow() && !isVerticalRowsScrollingState.value }
@@ -1169,7 +1189,7 @@ internal fun ModernRowSection(
                             val usesThumbs = continueWatchingUsesEpisodeThumbnails(continueWatchingCardStyle, useEpisodeThumbnails)
                             val nonCardStyle = continueWatchingCardStyle != ContinueWatchingCardStyle.CARD
                             model = continueWatchingImageModel(payload.item, usesThumbs, nonCardStyle) ?: return
-                            blur = continueWatchingShouldBlur(payload.item, blurUnwatchedEpisodes, usesThumbs, nonCardStyle)
+                            blur = continueWatchingShouldBlur(payload.item, rowBlurUnwatched, usesThumbs, nonCardStyle)
                             widthPx = cwWidthPx
                             heightPx = cwHeightPx
                             if (widthPx <= 0 || heightPx <= 0) return
@@ -1404,15 +1424,7 @@ internal fun ModernRowSection(
             ) {
                 itemsIndexed(
                     items = row.items.list,
-                    key = { index, item ->
-                        val pinned = pinnedItemKey.value
-                        when {
-                            !pinFirstCard.value -> item.key
-                            pinned != null -> if (item.key == pinned) firstCardKey else item.key
-                            index == 0 -> firstCardKey
-                            else -> item.key
-                        }
-                    },
+                    key = { index, item -> cardKeys.value.getOrNull(index) ?: item.key },
                     contentType = { _, item ->
                         when (val payload = item.payload) {
                             is ModernPayload.ContinueWatching -> "modern_cw_card"
@@ -1487,7 +1499,7 @@ internal fun ModernRowSection(
                                 mayClaimFocus = mayClaimFocus,
                                 cardWidth = continueWatchingCardWidth,
                                 imageHeight = continueWatchingCardHeight,
-                                blurUnwatchedEpisodes = blurUnwatchedEpisodes,
+                                blurUnwatchedEpisodes = rowBlurUnwatched,
                                 useEpisodeThumbnails = useEpisodeThumbnails,
                                 continueWatchingCardStyle = continueWatchingCardStyle,
                                 continueWatchingCornerRadius = continueWatchingCornerRadius,
@@ -1872,8 +1884,10 @@ private fun ModernCarouselCard(
     val backgroundCardColor = NuvioTheme.colors.BackgroundCard
     val titleMedium = MaterialTheme.typography.titleMedium
     val backgroundPainter = remember(backgroundCardColor) { ColorPainter(backgroundCardColor) }
-    // The V2 look has one ring per row, so its cards carry no border of their own.
-    val focusedBorder = if (isV2) {
+    // The V2 look has one ring per row, so its cards carry no border of their own; Original with the
+    // Obsidian accent draws the cut ring inside the card instead.
+    val cutRing = !isV2 && com.nuvio.tv.ui.v2.components.ObsidianGlass.originalCutRing()
+    val focusedBorder = if (isV2 || cutRing) {
         Border.None
     } else {
         val focusRingBorder = NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs)
@@ -2013,6 +2027,7 @@ private fun ModernCarouselCard(
                         surface = CardDepthSurface.POSTERS,
                         style = cardDepthStyle
                     )
+                    .then(if (cutRing) with(com.nuvio.tv.ui.v2.components.ObsidianGlass) { Modifier.originalCutRing(cardShape, { focusedState.value }, true) } else Modifier)
             ) {
                 val mediaLayerModifier = remember(hasLandscapeLogo) {
                     if (hasLandscapeLogo) {
@@ -2220,14 +2235,15 @@ private fun ModernCarouselCard(
                             .zIndex(1.9f)
                     )
                 }
-                if (isWatched) {
-                    WatchedMarker(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(end = NuvioTheme.spacing.sm, top = NuvioTheme.spacing.sm)
-                            .zIndex(2f)
-                    )
-                }
+                PosterCornerMarker(
+                    isWatched = isWatched,
+                    itemId = item.metaPreview?.id,
+                    itemType = item.metaPreview?.apiType,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = NuvioTheme.spacing.sm, top = NuvioTheme.spacing.sm)
+                        .zIndex(2f)
+                )
             }
         }
 

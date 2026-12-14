@@ -1,8 +1,10 @@
 package com.nuvio.tv.core.backup
 
 import android.content.Context
+import android.util.Log
 import java.io.IOException
 import com.nuvio.tv.core.runtime.AppRestarter
+import com.nuvio.tv.data.local.AuthSessionNoticeDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -23,6 +25,8 @@ class BackupManager @Inject constructor(
     private val restarter: AppRestarter,
     private val signInOffer: BackupSignInOffer,
     private val partialNotice: BackupPartialNotice,
+    private val authNotices: AuthSessionNoticeDataStore,
+    private val pendingChanges: com.nuvio.tv.core.sync.AccountPendingChanges,
     sections: Set<@JvmSuppressWildcards BackupSection>
 ) {
     val sections: List<BackupSection> = sections.sortedBy { it.id }
@@ -86,7 +90,9 @@ class BackupManager @Inject constructor(
 
     /** Takes a file sent from a phone. Returns false when it is not an Arc backup. */
     fun receive(text: String): Boolean {
-        val document = runCatching { BackupFormat.decode(text) }.getOrNull() ?: return false
+        val document = runCatching { BackupFormat.decode(text) }.getOrNull()
+        Log.i(BackupLog.TAG, BackupLog.received(document != null, text.length))
+        document ?: return false
         _received.value = document
         return true
     }
@@ -114,6 +120,10 @@ class BackupManager @Inject constructor(
                     kotlinx.serialization.json.Json.parseToJsonElement(BackupCrypto.open(box, pin))
                 )
             }
+            val secrets = entries[BackupPart.SECRETS]
+            val traktLeftOut = secrets != null && !BackupBox.sameBox(document.header.boxId, stores.currentBoxId()) &&
+                BackupBox.hasTraktSignIn(secrets)
+            if (traktLeftOut) entries[BackupPart.SECRETS] = BackupBox.withoutTraktSignIn(secrets.orEmpty())
             val chosen = parts.filter { it in entries }.toSet()
             BackupRestoreChecks.validate(entries, chosen)
             val applied = stores.apply(entries, chosen)
@@ -125,9 +135,13 @@ class BackupManager @Inject constructor(
                     written++
                 } catch (error: Exception) {
                     failed++
+                    Log.w(BackupLog.TAG, "restore: section ${section.id} failed ${error.javaClass.simpleName}")
                 }
             }
-            if (written == 0) throw IOException("nothing restored, $failed failed")
+            Log.i(BackupLog.TAG, BackupLog.restored(chosen.map { it.name }, chosenSections.size, written, failed))
+            markRestoredForAccount(applied.restored)
+            if (written == 0 && !(traktLeftOut && failed == 0)) throw IOException("nothing restored, $failed failed")
+            if (traktLeftOut && BackupPart.SECRETS in chosen) runCatching { authNotices.markTraktLeftOutOnRestore() }
             _received.value = null
             val offerSignIn = BackupPart.SETTINGS in parts && !stores.isSignedIn
             if (BackupRestoreChecks.isPartial(written, failed)) {
@@ -137,6 +151,14 @@ class BackupManager @Inject constructor(
             if (offerSignIn) signInOffer.arm()
             restarter.restart()
         }
+
+    /** What a restore wrote is sent to the signed-in account at the next sync, instead of being replaced by the account's copy. */
+    private fun markRestoredForAccount(restored: Set<RestoredProfileStore>) {
+        val owner = stores.signedInUserId
+        restoreMarks(restored, owner).forEach { (surface, profileId) ->
+            pendingChanges.mark(surface, profileId, owner, writeNow = true)
+        }
+    }
 
     fun device(): BackupDevice = stores.currentDevice()
 

@@ -1,6 +1,6 @@
 package com.nuvio.tv.ui.screens.settings
 
-import com.nuvio.tv.ui.theme.NuvioPrimitives
+import com.nuvio.tv.ui.v2.components.arcSurfaceColor
 import com.nuvio.tv.ui.theme.NuvioTheme
 
 import androidx.compose.foundation.background
@@ -32,7 +32,6 @@ import com.nuvio.tv.core.player.thumbnail.SeekThumbnails
 import com.nuvio.tv.data.local.PlayerSettings
 import com.nuvio.tv.data.local.VodCacheSizeMode
 import com.nuvio.tv.ui.screens.player.NuvioExoPlayerPerformanceHelper
-import kotlin.math.min
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
@@ -99,9 +98,10 @@ internal fun PlaybackBufferNetworkSection(
 
     if (settings.bufferEngineEnabled) {
         CustomBufferControls(settings = settings, onUpdate = onUpdate, updateMemory = updateMemory)
-        SettingsSectionLabel(text = stringResource(R.string.playback_cache_header))
-        DiskCacheControls(settings = settings, onUpdate = onUpdate)
     }
+
+    SettingsSectionLabel(text = stringResource(R.string.playback_cache_header))
+    DiskCacheControls(settings = settings, onUpdate = onUpdate)
 
     SettingsSectionLabel(text = stringResource(R.string.playback_network_label))
     SettingsToggleRow(
@@ -540,14 +540,14 @@ internal fun PlaybackMemoryUsageCard(settings: PlayerSettings) {
         BufferSettingsNumbers.totalStatus(totalUsageMb, totalRamBytes)
     )
     val usageColor = when (usageStatus) {
-        MemoryUsageStatus.DANGER -> Color(0xFFF44336)
-        MemoryUsageStatus.WARNING -> Color(0xFFFF9800)
-        MemoryUsageStatus.SAFE -> NuvioPrimitives.success
+        MemoryUsageStatus.DANGER -> NuvioTheme.colors.Error
+        MemoryUsageStatus.WARNING -> NuvioTheme.colors.Warning
+        MemoryUsageStatus.SAFE -> NuvioTheme.colors.Success
     }
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(color = NuvioTheme.colors.BackgroundCard, shape = RoundedCornerShape(10.dp))
+            .background(arcSurfaceColor(NuvioTheme.colors.BackgroundCard), RoundedCornerShape(10.dp))
             .border(NuvioTheme.spacing.hairline, usageColor.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
             .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
@@ -598,17 +598,7 @@ private fun formatStorageSize(bytes: Long): String {
     return stringResource(R.string.unit_size_mb, String.format("%.0f", mb))
 }
 
-private fun resolveManualVodCacheMaxMb(freeDiskBytes: Long): Int {
-    val freeDiskMb = freeDiskBytes.coerceAtLeast(0L) / (1024L * 1024L)
-    val dynamicMaxMb = when {
-        freeDiskMb > VOD_CACHE_FREE_SPACE_RESERVE_MB -> freeDiskMb - VOD_CACHE_FREE_SPACE_RESERVE_MB
-        else -> (freeDiskMb * 8L) / 10L
-    }
-    val boundedMb = min(
-        PlayerSettings.MAX_VOD_CACHE_SIZE_MB.toLong(),
-        dynamicMaxMb.coerceAtLeast(PlayerSettings.MIN_VOD_CACHE_SIZE_MB.toLong())
-    )
-    return boundedMb.toInt()
-}
+private fun resolveManualVodCacheMaxMb(freeDiskBytes: Long): Int =
+    com.nuvio.tv.core.player.VodCacheSizing.manualMaxMb(freeDiskBytes)
 
 private const val VOD_CACHE_FREE_SPACE_RESERVE_MB = 1024L

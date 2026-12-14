@@ -54,13 +54,18 @@ class ArcIgnitionScene private constructor(
     /** Device pixels per stage unit the art was prepared for; at that scale plates and lettering are drawn 1:1. */
     private val pixelScale: Float,
     /** Prepared for the light tier: fewer strands exist and the soft sprites are smaller. */
-    private val light: Boolean
+    private val light: Boolean,
+    /** The black stone mark: the lightning in its slit stays grey whatever the accent. */
+    private val stone: Boolean = false
 ) {
     /** 2 = full detail, 1 = fewer strands and sparks, 0 = also plainer bolts. */
     var detail = 2
 
     /** Parts left out for a measuring run, a mask of [SkipStrands] and [SkipSprites]; 0 draws everything. */
     var skip = 0
+
+    /** Less flashing: the strike swells in softly, without the jolt, the white burst or the flicker. */
+    var calm = false
 
     private val stageToLogo = Matrix().apply { setScale(LogoSize / 1254f, LogoSize / 1254f); postTranslate(LogoX, LogoY) }
     private val cut = path(CutPath).apply { transform(stageToLogo) }
@@ -107,10 +112,12 @@ class ArcIgnitionScene private constructor(
     private val tones = IntArray(48)
     private val toneKeys = IntArray(48)
     private var toneCount = 0
+    private var greySlit = false
     private fun tone(rgb: Int): Int {
-        for (i in 0 until toneCount) if (toneKeys[i] == rgb) return tones[i]
-        val mapped = palette.map(0xFF000000.toInt() or rgb)
-        if (toneCount < tones.size) { toneKeys[toneCount] = rgb; tones[toneCount] = mapped; toneCount++ }
+        val key = if (greySlit) rgb or 0x1000000 else rgb
+        for (i in 0 until toneCount) if (toneKeys[i] == key) return tones[i]
+        val mapped = (if (greySlit) ArcPalette.Obsidian else palette).map(0xFF000000.toInt() or rgb)
+        if (toneCount < tones.size) { toneKeys[toneCount] = key; tones[toneCount] = mapped; toneCount++ }
         return mapped
     }
 
@@ -172,13 +179,13 @@ class ArcIgnitionScene private constructor(
 
     /**
      * Draws the frame at [clock] seconds onto a canvas of [width] x [height] pixels. Past
-     * [SettleSeconds] the mark stays in its settled live-arc state. [alpha] fades the whole frame, [content] only the
+     * the settle point the mark stays in its settled live-arc state. [alpha] fades the whole frame, [content] only the
      * mark, lettering and light, leaving the stage. On a [handoff] the logo plate is there from the start.
      */
     fun draw(canvas: Canvas, width: Int, height: Int, clock: Float, alpha: Float = 1f, content: Float = 1f, handoff: Boolean = false) {
         val scale = min(width / StageW, height / StageH)
         val post = clock - Ignite
-        val shaking = post >= 0f && post < ShakeSeconds && content > 0.003f
+        val shaking = !calm && post >= 0f && post < ShakeSeconds && content > 0.003f
         val backdropFits = backdrop.width == width && backdrop.height == height
         // A fitting backdrop is opaque and covers every pixel, so an opaque frame needs no clear underneath it.
         if (!backdropFits || alpha < 0.997f || content <= 0.003f) canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
@@ -206,7 +213,8 @@ class ArcIgnitionScene private constructor(
 
         val charge = ArcIgnitionTimeline.charge(clock)
         val hush = if (post < 0f) smooth((clock - 3.56f) / 0.11f) else 0f
-        val flash = if (post >= 0f) exp(-post / 0.16f) else 0f
+        val flash = flashLevel(post, calm)
+        val burst = if (calm) CalmBurst else 1f
         val lit = smooth(post / 0.06f)
         var land = 0f
         for (i in 0 until MainStreams) land += exp(-((clock - Streams[i].end) / 0.07f).pow(2))
@@ -221,7 +229,7 @@ class ArcIgnitionScene private constructor(
         if (post >= 0f && post < 0.7f) {
             val e = 1f - (1f - post / 0.7f).pow(3)
             val size = 120f + 3800f * e
-            img(canvas, ring, SourceX, SourceY, size, size, 0.55f * (1f - post / 0.7f).pow(1.6f) * content, tone(0x8FC4FF), 0f, 0.5f)
+            img(canvas, ring, SourceX, SourceY, size, size, 0.55f * burst * (1f - post / 0.7f).pow(1.6f) * content, tone(0x8FC4FF), 0f, 0.5f)
         }
         val halo = lit * (0.30f + 0.05f * breath + 0.5f * flash) * content
         img(canvas, softGlow, LogoX + LogoSize / 2f, LogoY + LogoSize / 2f, 1500f, 1500f, halo, tone(0x3D74F0))
@@ -242,7 +250,7 @@ class ArcIgnitionScene private constructor(
             drawPlate(canvas, logoPlate, screenPaint)
         }
         if (post >= 0f) {
-            val over = 0.6f * exp(-post / 0.22f) * content
+            val over = 0.6f * burst * exp(-post / 0.22f) * content
             if (over > 0.004f) {
                 addPlatePaint.alpha = (over * 255).toInt()
                 drawPlate(canvas, logoPlate, addPlatePaint)
@@ -445,7 +453,7 @@ class ArcIgnitionScene private constructor(
             val level = ArcIgnitionTimeline.boltLevel(tau)
             if (level <= 0f) continue
             val grow = clamp(tau / 0.05f)
-            val flicker = 0.82f + 0.18f * sin(tau * 400f + bolt.delay * 90f)
+            val flicker = if (calm) CalmBolt else 0.82f + 0.18f * sin(tau * 400f + bolt.delay * 90f)
             val first = tau < 0.15f
             for (branch in bolt.branches) {
                 if (branch.level >= 2 && detail == 0) continue
@@ -466,12 +474,16 @@ class ArcIgnitionScene private constructor(
                 }
             }
         }
-        val flare = tone(0xBFE0FF)
-        img(canvas, softGlow, SourceX, SourceY, 3600f, 3600f, 0.95f * flash, tone(0x9CCBFF))
-        img(canvas, softGlow, SourceX, SourceY, 900f, 900f, flash, tone(0xFFFFFF))
-        img(canvas, streak, SourceX, SourceY, 3400f, 150f, exp(-post / 0.3f), flare)
-        img(canvas, streak, SourceX, SourceY, 520f, 34f, 0.35f + 0.1f * breath, flare)
-        img(canvas, softGlow, SourceX, SourceY, 120f, 120f, 0.55f + 0.1f * breath, tone(0xCFF3FF))
+        // The glow the strike leaves at the top of the slit belongs to the lightning: grey with the stone mark.
+        greySlit = stone
+        try {
+            val flare = tone(0xBFE0FF)
+            img(canvas, softGlow, SourceX, SourceY, 3600f, 3600f, 0.95f * flash, tone(0x9CCBFF))
+            img(canvas, softGlow, SourceX, SourceY, 900f, 900f, flash, tone(0xFFFFFF))
+            img(canvas, streak, SourceX, SourceY, 3400f, 150f, (if (calm) CalmBurst else 1f) * exp(-post / 0.3f), flare)
+            img(canvas, streak, SourceX, SourceY, 520f, 34f, 0.35f + 0.1f * breath, flare)
+            img(canvas, softGlow, SourceX, SourceY, 120f, 120f, 0.55f + 0.1f * breath, tone(0xCFF3FF))
+        } finally { greySlit = false }
         if (post < 0.95f) {
             val count = if (detail >= 2) EmberCount else if (detail == 1) 100 else 50
             for (j in 0 until count) {
@@ -530,6 +542,11 @@ class ArcIgnitionScene private constructor(
 
     private fun ignition(canvas: Canvas, clock: Float) {
         if (clock < Ignite) return
+        greySlit = stone
+        try { ignite(canvas, clock) } finally { greySlit = false }
+    }
+
+    private fun ignite(canvas: Canvas, clock: Float) {
         val elapsed = clock - Ignite
         val lead = clamp(elapsed / 0.31f)
         val breath = 0.85f + 0.065f * sin(clock * 2.2f) + 0.035f * sin(clock * 7.1f)
@@ -702,11 +719,23 @@ class ArcIgnitionScene private constructor(
         const val StageW = 1920f
         const val StageH = 1080f
         const val Ignite = ArcIgnitionTimeline.Ignite
-        /** The discharge has landed and the mark breathes quietly from here on. */
-        const val SettleSeconds = 4.6f
         const val SkipStrands = 2
         const val SkipSprites = 4
         private const val ShakeSeconds = 0.25f
+        /** Less flashing: the burst parts at a third, the bolts steady and dimmer, the flash a slow low swell. */
+        internal const val CalmBurst = 0.35f
+        internal const val CalmBolt = 0.7f
+        internal const val CalmFlashPeak = 0.3f
+        private const val CalmFlashRise = 0.18f
+        private const val CalmFlashFade = 0.45f
+
+        /** The strike's flash at [post] seconds after ignition: a sharp burst, or with [calm] a slow, low swell. */
+        internal fun flashLevel(post: Float, calm: Boolean): Float = when {
+            post < 0f -> 0f
+            !calm -> exp(-post / 0.16f)
+            post < CalmFlashRise -> CalmFlashPeak * smooth(post / CalmFlashRise)
+            else -> CalmFlashPeak * exp(-(post - CalmFlashRise) / CalmFlashFade)
+        }
         private const val LogoX = 700f
         private const val LogoY = 180f
         private const val LogoSize = 520f
@@ -774,7 +803,9 @@ class ArcIgnitionScene private constructor(
             palette: ArcPalette,
             pixelScale: Float = 1f,
             light: Boolean = false,
-            keepGoing: () -> Boolean = { true }
+            keepGoing: () -> Boolean = { true },
+            stone: Boolean = palette == ArcPalette.Obsidian,
+            markCache: java.io.File? = null
         ): ArcIgnitionScene {
             val options = BitmapFactory.Options().apply { inScaled = false; inPreferredConfig = Bitmap.Config.ARGB_8888 }
             fun art(id: Int, recolor: Boolean, stageWidth: Float, sharpen: Boolean): Bitmap {
@@ -793,7 +824,14 @@ class ArcIgnitionScene private constructor(
                     h = max(1, (sh * tw.toFloat() / sw).roundToInt())
                     pixels = ArcPixels.areaResample(pixels, sw, sh, w, h)
                 }
-                if (recolor && !palette.isOriginal) palette.mapPixels(pixels)
+                if (recolor && id == R.drawable.arc_intro_logo_plate && stone) {
+                    pixels = ObsidianMark.cachedOrMade(markCache, pixels, w, h) {
+                        runCatching { BitmapFactory.decodeResource(resources, R.drawable.obsidian_stone, options) }.getOrNull()
+                    }
+                } else if (recolor && stone && id == R.drawable.arc_intro_lit_plate) {
+                    // The lit mark's slit holds the strike: grey with the stone mark, whatever the accent.
+                    ArcPalette.Obsidian.mapPixels(pixels)
+                } else if (recolor && !palette.isOriginal) palette.mapPixels(pixels)
                 if (sharpen) ArcPixels.sharpen(pixels, w, h)
                 return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888).also { it.prepareToDraw() }
             }
@@ -834,7 +872,8 @@ class ArcIgnitionScene private constructor(
                 palette = palette,
                 glassPlate = glass,
                 pixelScale = pixelScale,
-                light = light
+                light = light,
+                stone = stone
             )
         }
 

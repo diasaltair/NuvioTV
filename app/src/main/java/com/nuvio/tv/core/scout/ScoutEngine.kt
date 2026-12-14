@@ -20,6 +20,7 @@ import com.nuvio.tv.domain.model.ScoutPick
 import com.nuvio.tv.domain.model.ScoutPool
 import com.nuvio.tv.domain.model.ScoutProfile
 import com.nuvio.tv.domain.model.ScoutSeed
+import com.nuvio.tv.domain.model.ScoutSettings
 import com.nuvio.tv.domain.model.scoutExclusionName
 import com.nuvio.tv.domain.model.scoutHistorySignature
 import com.nuvio.tv.domain.model.scoutNormalizedName
@@ -82,6 +83,11 @@ internal fun scoutLimitSignature(history: String, limitCode: String): String =
 internal fun scoutLimitChanged(pool: ScoutPool?, limitCode: String): Boolean =
     pool != null && pool.historySignature.substringAfterLast(LIMIT_MARK, "") != limitCode
 
+/** Background rebuilds are skipped while nothing on Home or in the menu shows Scout picks. */
+internal fun scoutPicksShown(settings: ScoutSettings): Boolean = with(settings) {
+    menuVisible || pickedRow || genreRows || becauseRow || gemsRow || tilesRow || mixesRow
+}
+
 /** Builds the picks on this box, about once a day, from what the profile watched and rated. */
 @Singleton
 class ScoutEngine @Inject constructor(
@@ -97,7 +103,9 @@ class ScoutEngine @Inject constructor(
     private val folderSupport: ScoutFolderSupport,
     private val picksBuilder: ScoutPicksBuilder,
     private val moodCheck: dagger.Lazy<ScoutMoodCheck>,
-    private val ratingLimits: dagger.Lazy<com.nuvio.tv.core.ratinglimit.RatingLimitGate>
+    private val ratingLimits: dagger.Lazy<com.nuvio.tv.core.ratinglimit.RatingLimitGate>,
+    private val aiTags: dagger.Lazy<ScoutAiTags>,
+    private val screensaver: dagger.Lazy<com.nuvio.tv.core.player.ScreensaverController>
 ) {
     private val adapter = Moshi.Builder().build().adapter(ScoutPool::class.java)
     private val recapList = ScoutAnimeRecapList(context, tmdbApi)
@@ -111,9 +119,30 @@ class ScoutEngine @Inject constructor(
 
     private fun file(profileId: Int) = File(context.filesDir, "scout/pool_$profileId.json")
 
-    private fun showSaved(profileId: Int) {
+    /** Reads the active profile's saved picks without the rebuild check, so Home's first load can show them. */
+    suspend fun loadSaved() = withContext(Dispatchers.IO) { showSaved(null, currentOnly = true) }
+
+    /** Swaps in each picked profile's saved picks at once, ahead of the first rebuild check. */
+    suspend fun followSaved() {
+        profileManager.activeProfileId.collect { profileId ->
+            withContext(Dispatchers.IO) { showSaved(profileId, currentOnly = true) }
+        }
+    }
+
+    /** [requested] null reads the active profile under the lock, so a switch cannot slip in between. */
+    @Synchronized
+    private fun showSaved(requested: Int?, currentOnly: Boolean = false) {
+        val profileId = requested ?: activeProfile()
         if (loadedProfile == profileId) return
-        _pool.value = runCatching { adapter.fromJson(file(profileId).readText()) }.getOrNull()
+        val saved = runCatching { adapter.fromJson(file(profileId).readText()) }.getOrNull()
+        if (currentOnly && saved != null && saved.version < SCOUT_POOL_VERSION) {
+            if (loadedProfile != null) {
+                loadedProfile = null
+                _pool.value = null
+            }
+            return
+        }
+        _pool.value = saved
         loadedProfile = profileId
     }
 
@@ -125,20 +154,28 @@ class ScoutEngine @Inject constructor(
                 launch {
                     store.profile.map { profile -> profile.ratings.values.sumOf { it.ratedAt } }.distinctUntilChanged().drop(1).collectLatest {
                         delay(RATING_SETTLE_MS)
-                        refreshIfDue()
+                        refreshInBackground()
                     }
                 }
                 runCatching { ratingLimits.get() }.getOrNull()?.let { gate ->
                     gate.limitFor(profileId)
-                    launch { gate.limits.map { it[profileId] }.distinctUntilChanged().drop(1).collectLatest { refreshIfDue() } }
+                    launch { gate.limits.map { it[profileId] }.distinctUntilChanged().drop(1).collectLatest { refreshInBackground() } }
                 }
                 while (true) {
-                    refreshIfDue()
+                    refreshInBackground()
+                    screensaver.get().playbackActive.first { !it }
                     moodCheck.get().runIfDue()
+                    screensaver.get().playbackActive.first { !it }
+                    aiTags.get().runIfDue()
                     delay(checkEveryMs)
                 }
             }
         }
+    }
+
+    private suspend fun refreshInBackground() {
+        screensaver.get().playbackActive.first { !it }
+        if (scoutPicksShown(store.current().settings)) refreshIfDue()
     }
 
     /** Drops what is held for a removed profile, or for every profile when [profileId] is null. */
@@ -165,8 +202,11 @@ class ScoutEngine @Inject constructor(
             if (!limitChanged && !scoutShouldRefresh(_pool.value, signature, now)) return@withContext
             try {
                 val built = build(seeds, profile, signature, now, signals = signals + watching.filter { it in seeds }, ageTitles = signals + watching, profileId = profileId)
-                if (built.picked.isEmpty() || profileManager.activeProfileId.value != profileId) return@withContext
-                _pool.value = built
+                if (built.picked.isEmpty()) return@withContext
+                val published = synchronized(this@ScoutEngine) {
+                    (profileManager.activeProfileId.value == profileId).also { if (it) _pool.value = built }
+                }
+                if (!published) return@withContext
                 file(profileId).apply { parentFile?.mkdirs() }.writeText(adapter.toJson(built))
             } catch (error: CancellationException) {
                 throw error
@@ -316,7 +356,9 @@ class ScoutEngine @Inject constructor(
             tasteRows = rows,
             newForYou = improved?.newForYou.orEmpty().filter(::fits),
             trendingForYou = improved?.trendingForYou.orEmpty().filter(::fits),
-            version = SCOUT_POOL_VERSION
+            version = SCOUT_POOL_VERSION,
+            popularLanguage = improved?.popularLanguage,
+            popularInLanguage = improved?.popularInLanguage.orEmpty().filter(::fits)
         ).also { pool ->
             Log.i(TAG, "Built profile=$profileId ceiling=$ceiling picked=${pool.picked.size} because=${pool.because.size} " +
                 "gems=${pool.gems.size} rows=${pool.tasteRows.size}/${improved?.rows?.size ?: 0} new=${pool.newForYou.size} trending=${pool.trendingForYou.size}")
@@ -329,6 +371,18 @@ class ScoutEngine @Inject constructor(
             runCatching { file(profileManager.activeProfileId.value).delete() }
             _pool.value = null
         }
+    }
+
+    /** Only what the profile has watched, so a chart that keeps those titles can mark them. */
+    suspend fun watchedMarks(): ScoutExclusions = withContext(Dispatchers.Default) {
+        val watched = watchProgress.get().tasteHistory.first()
+        ScoutExclusions(
+            names = watched.map { scoutExclusionName(it.title, it.releaseInfo) }.toSet(),
+            tmdbKeys = watched.mapNotNull { item ->
+                val tmdb = item.contentId.takeIf { it.startsWith("tmdb:") }?.removePrefix("tmdb:") ?: return@mapNotNull null
+                (if (item.contentType.trim().lowercase() != "movie") "tv:" else "movie:") + tmdb
+            }.toSet()
+        )
     }
 
     suspend fun exclusions(profile: ScoutProfile): ScoutExclusions = withContext(Dispatchers.Default) {
@@ -349,14 +403,18 @@ class ScoutEngine @Inject constructor(
             val tmdb = id.removePrefix("tmdb:")
             listOf("movie:$tmdb", "tv:$tmdb")
         }
-        val ids = (watched.map { it.contentId to it.contentType } + started.map { it.contentId to it.contentType } +
-            profile.ratings.values.filter { it.rating == com.nuvio.tv.domain.model.ScoutRating.NOT_FOR_ME }.map { it.title.id to it.title.type })
-            .mapNotNull { (id, type) ->
-                val tmdb = id.removePrefix("tmdb:").takeIf { id.startsWith("tmdb:") } ?: return@mapNotNull null
-                val tv = type.trim().lowercase() != "movie"
-                (if (tv) "tv:" else "movie:") + tmdb
-            }
-        return ScoutExclusions(names = names.toSet(), tmdbKeys = ids.toSet() + listedKeys, genres = profile.settings.leaveOutGenres, languages = scoutLeaveOutLanguageCodes(profile.settings.leaveOutLanguages), recaps = recapList.keys())
+        val known = try {
+            tmdbService.knownTmdbIdLookup()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            null
+        }
+        val ids = scoutTmdbKeys(
+            watched.map { it.contentId to it.contentType } + started.map { it.contentId to it.contentType } +
+                profile.ratings.values.filter { it.rating == com.nuvio.tv.domain.model.ScoutRating.NOT_FOR_ME }.map { it.title.id to it.title.type }
+        ) { imdb, tv -> known?.invoke(imdb, if (tv) "tv" else "movie") }
+        return ScoutExclusions(names = names.toSet(), tmdbKeys = ids + listedKeys, genres = profile.settings.leaveOutGenres, languages = scoutLeaveOutLanguageCodes(profile.settings.leaveOutLanguages), recaps = recapList.keys())
     }
 
     private suspend fun recommendations(seed: ScoutSeed, language: String): Pair<Int, List<ScoutPick>>? {

@@ -20,7 +20,7 @@ object DebridFormatterWebPage {
         val appName = context?.getString(R.string.app_name) ?: "NuvioTV"
         return """
 <!DOCTYPE html>
-<html lang="en">
+<html ${WebPageDirection.htmlAttributes(rawContext)}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
@@ -298,6 +298,10 @@ object DebridFormatterWebPage {
       <span class="chip">{stream.audioTags::join(' | ')}</span>
       <span class="chip">{stream.rseMatched::join(' | ')}</span>
       <span class="chip">{stream.size::bytes}</span>
+      <span class="chip">{stream.bitrate}</span>
+      <span class="chip">{stream.age}</span>
+      <span class="chip">{stream.tier}</span>
+      <span class="chip">{stream.languageEmojis::join(' ')}</span>
       <span class="chip">{service.cached::istrue["Ready"||"Not Ready"]}</span>
     </div>
 
@@ -326,6 +330,10 @@ object DebridFormatterWebPage {
       <div class="field">
         <label for="maxPerQuality">${s(R.string.web_debrid_per_quality, "Per Quality").html()}</label>
         <input id="maxPerQuality" type="number" min="0" max="100" inputmode="numeric">
+      </div>
+      <div class="field">
+        <label for="maxPerResolutionQuality">${s(R.string.web_debrid_per_resolution_quality, "Per Resolution and Quality").html()}</label>
+        <input id="maxPerResolutionQuality" type="number" min="0" max="100" inputmode="numeric">
       </div>
       <div class="field">
         <label for="sizeMinGb">${s(R.string.web_debrid_min_size_gb, "Min Size GB").html()}</label>
@@ -363,6 +371,7 @@ object DebridFormatterWebPage {
   </div>
 
   <div class="actions">
+    <button class="btn" id="detailed">${s(R.string.web_debrid_preset_detailed, "Detailed Preset").html()}</button>
     <button class="btn" id="defaults">${s(R.string.web_debrid_restore_default, "Restore Default").html()}</button>
     <button class="btn" id="save">${s(R.string.web_debrid_save_settings, "Save Settings").html()}</button>
   </div>
@@ -370,6 +379,7 @@ object DebridFormatterWebPage {
 </div>
 <script>
 let defaults = null;
+let presets = {};
 const nameBox = document.getElementById('nameTemplate');
 const descBox = document.getElementById('descriptionTemplate');
 const statusBox = document.getElementById('status');
@@ -452,6 +462,7 @@ function collectPreferences(){
     maxResults:numberValue('maxResults'),
     maxPerResolution:numberValue('maxPerResolution'),
     maxPerQuality:numberValue('maxPerQuality'),
+    maxPerResolutionQuality:numberValue('maxPerResolutionQuality'),
     sizeMinGb:numberValue('sizeMinGb'),
     sizeMaxGb:numberValue('sizeMaxGb'),
     sortCriteria:sortCriteriaForPreset(document.getElementById('sortPreset').value),
@@ -463,7 +474,7 @@ function collectPreferences(){
 }
 function applyPreferences(prefs){
   const p=prefs||{};
-  ['maxResults','maxPerResolution','maxPerQuality','sizeMinGb','sizeMaxGb'].forEach(id=>{document.getElementById(id).value=p[id]||0;});
+  ['maxResults','maxPerResolution','maxPerQuality','maxPerResolutionQuality','sizeMinGb','sizeMaxGb'].forEach(id=>{document.getElementById(id).value=p[id]||0;});
   document.getElementById('sortPreset').value=presetForSortCriteria(p.sortCriteria);
   groups.forEach(([id])=>setChecks(id,p[id]));
   document.getElementById('requiredReleaseGroups').value=(p.requiredReleaseGroups||[]).join('\\n');
@@ -479,6 +490,7 @@ async function load(){
   nameBox.value = body.settings.nameTemplate ?? defaults.nameTemplate;
   descBox.value = body.settings.descriptionTemplate ?? defaults.descriptionTemplate;
   applyPreferences(body.settings.streamPreferences || defaults.streamPreferences);
+  presets = body.presets || {};
 }
 async function save(){
   statusBox.textContent = '${s(R.string.web_status_saving, "Saving…").js()}';
@@ -503,9 +515,15 @@ document.getElementById('defaults').addEventListener('click',()=>{
   descBox.value = defaults.descriptionTemplate;
   applyPreferences(defaults.streamPreferences);
 });
+document.getElementById('detailed').addEventListener('click',()=>{
+  if(!presets.detailed)return;
+  nameBox.value = presets.detailed.nameTemplate;
+  descBox.value = presets.detailed.descriptionTemplate;
+});
 renderRules();
 load().catch(()=>{statusBox.textContent='${s(R.string.web_debrid_status_load_error, "Could not load Debrid settings").js()}';statusBox.className='status error';});
 </script>
+${WebPageDirection.AUTO_DIRECTION_SCRIPT}
 </body>
 </html>
 """.trimIndent()

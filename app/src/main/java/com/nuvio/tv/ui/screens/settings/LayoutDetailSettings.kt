@@ -14,6 +14,7 @@ import com.nuvio.tv.R
 import com.nuvio.tv.core.build.AppFeaturePolicy
 import com.nuvio.tv.core.streams.STREAM_BADGE_IMPORT_LIMIT
 import com.nuvio.tv.core.streams.StreamBadgePlacement
+import com.nuvio.tv.data.local.DetailButtonLabels
 import com.nuvio.tv.domain.model.DetailImdbRatingsVisibility
 import com.nuvio.tv.domain.model.EpisodeOptionsOverlayStyle
 
@@ -24,6 +25,17 @@ internal fun LayoutDetailPageSection(
 ) {
     var showOverlayStyleDialog by rememberSaveable { mutableStateOf(false) }
     var showRatingsDialog by rememberSaveable { mutableStateOf(false) }
+    var showButtonLabelsDialog by rememberSaveable { mutableStateOf(false) }
+
+    if (isV2Settings()) {
+        SettingsSectionLabel(text = stringResource(R.string.layout_detail_group_buttons))
+        SettingsActionRow(
+            title = stringResource(R.string.layout_detail_button_labels),
+            subtitle = stringResource(R.string.layout_detail_button_labels_sub),
+            value = detailButtonLabelsLabel(uiState.detailButtonLabels),
+            onClick = { showButtonLabelsDialog = true }
+        )
+    }
 
     SettingsSectionLabel(text = stringResource(R.string.layout_detail_group_episodes))
     SettingsActionRow(
@@ -67,13 +79,24 @@ internal fun LayoutDetailPageSection(
     if (AppFeaturePolicy.inAppTrailerPlaybackEnabled) {
         SettingsToggleRow(
             title = stringResource(R.string.audio_autoplay_trailers),
-            subtitle = stringResource(R.string.audio_autoplay_trailers_sub),
+            subtitle = stringResource(
+                if (AppFeaturePolicy.youTubeTrailerPlaybackEnabled) R.string.audio_autoplay_trailers_sub
+                else R.string.audio_autoplay_trailers_sub_direct_only
+            ),
             checked = uiState.detailPageTrailerAutoplayEnabled,
             onToggle = {
                 onEvent(LayoutSettingsEvent.SetDetailPageTrailerAutoplayEnabled(!uiState.detailPageTrailerAutoplayEnabled))
             }
         )
-        if (uiState.detailPageTrailerAutoplayEnabled) {
+        SettingsToggleRow(
+            title = stringResource(R.string.layout_trailer_continue_from_home),
+            subtitle = stringResource(R.string.layout_trailer_continue_from_home_sub),
+            checked = uiState.trailerContinueFromHome,
+            onToggle = {
+                onEvent(LayoutSettingsEvent.SetTrailerContinueFromHome(!uiState.trailerContinueFromHome))
+            }
+        )
+        if (uiState.detailPageTrailerAutoplayEnabled || uiState.trailerContinueFromHome) {
             SettingsToggleRow(
                 title = stringResource(R.string.layout_trailer_play_in_background),
                 subtitle = stringResource(R.string.layout_trailer_play_in_background_sub),
@@ -92,17 +115,19 @@ internal fun LayoutDetailPageSection(
                     }
                 )
             }
-            SliderSettingsItem(
-                title = stringResource(R.string.audio_trailer_delay),
-                value = uiState.detailPageTrailerAutoplayDelaySeconds,
-                valueText = "${uiState.detailPageTrailerAutoplayDelaySeconds}s",
-                minValue = 3,
-                maxValue = 15,
-                step = 1,
-                onValueChange = { seconds ->
-                    onEvent(LayoutSettingsEvent.SetDetailPageTrailerAutoplayDelaySeconds(seconds))
-                }
-            )
+            if (uiState.detailPageTrailerAutoplayEnabled) {
+                SliderSettingsItem(
+                    title = stringResource(R.string.audio_trailer_delay),
+                    value = uiState.detailPageTrailerAutoplayDelaySeconds,
+                    valueText = "${uiState.detailPageTrailerAutoplayDelaySeconds}s",
+                    minValue = 3,
+                    maxValue = 15,
+                    step = 1,
+                    onValueChange = { seconds ->
+                        onEvent(LayoutSettingsEvent.SetDetailPageTrailerAutoplayDelaySeconds(seconds))
+                    }
+                )
+            }
         }
         SettingsToggleRow(
             title = stringResource(R.string.layout_trailer_subtitles),
@@ -142,6 +167,16 @@ internal fun LayoutDetailPageSection(
         onToggle = { onEvent(LayoutSettingsEvent.SetShowFullReleaseDate(!uiState.showFullReleaseDate)) }
     )
 
+    if (showButtonLabelsDialog) {
+        DetailButtonLabelsDialog(
+            current = uiState.detailButtonLabels,
+            onSelected = { labels ->
+                onEvent(LayoutSettingsEvent.SetDetailButtonLabels(labels))
+                showButtonLabelsDialog = false
+            },
+            onDismiss = { showButtonLabelsDialog = false }
+        )
+    }
     if (showOverlayStyleDialog) {
         EpisodeOptionsOverlayStyleDialog(
             currentStyle = uiState.episodeOptionsOverlayStyle,
@@ -250,6 +285,44 @@ private fun episodeRatingsVisibilityLabel(visibility: DetailImdbRatingsVisibilit
         DetailImdbRatingsVisibility.HIDE_EPISODES,
         DetailImdbRatingsVisibility.HIDE_ALL -> stringResource(R.string.layout_ratings_hide)
     }
+
+@Composable
+private fun detailButtonLabelsLabel(labels: DetailButtonLabels): String =
+    when (labels) {
+        DetailButtonLabels.ALWAYS -> stringResource(R.string.layout_detail_button_labels_always)
+        DetailButtonLabels.ON_FOCUS -> stringResource(R.string.layout_detail_button_labels_on_focus)
+    }
+
+@Composable
+private fun DetailButtonLabelsDialog(
+    current: DetailButtonLabels,
+    onSelected: (DetailButtonLabels) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val options = listOf(
+        SettingsPickerOption(
+            DetailButtonLabels.ALWAYS,
+            stringResource(R.string.layout_detail_button_labels_always),
+            stringResource(R.string.layout_detail_button_labels_always_desc)
+        ),
+        SettingsPickerOption(
+            DetailButtonLabels.ON_FOCUS,
+            stringResource(R.string.layout_detail_button_labels_on_focus),
+            stringResource(R.string.layout_detail_button_labels_on_focus_desc)
+        )
+    )
+
+    SettingsSingleChoiceDialog(
+        title = stringResource(R.string.layout_detail_button_labels),
+        subtitle = stringResource(R.string.layout_detail_button_labels_sub),
+        options = options,
+        selectedValue = current,
+        onOptionSelected = onSelected,
+        onDismiss = onDismiss,
+        width = 460.dp,
+        maxHeight = 320.dp
+    )
+}
 
 @Composable
 private fun episodeOptionsOverlayStyleLabel(style: EpisodeOptionsOverlayStyle): String =

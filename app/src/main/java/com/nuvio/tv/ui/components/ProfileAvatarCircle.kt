@@ -1,7 +1,6 @@
 package com.nuvio.tv.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -26,6 +25,7 @@ import coil3.compose.AsyncImagePainter
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.nuvio.tv.ui.theme.NuvioPrimitives
+import com.nuvio.tv.core.util.firstGraphemeOrNull
 
 fun avatarShowsPlaceholder(imageUrl: String?, imageLoaded: Boolean): Boolean =
     imageUrl.isNullOrBlank() || !imageLoaded
@@ -36,20 +36,19 @@ fun ProfileAvatarCircle(
     colorHex: String,
     modifier: Modifier = Modifier,
     size: Dp = 80.dp,
-    isSelected: Boolean = false,
     avatarImageUrl: String? = null,
     imageCrossfade: Boolean = true
 ) {
     if (com.nuvio.tv.ui.v2.appearance.LocalV2Appearance.current != null) {
         com.nuvio.tv.ui.v2.components.NuvioAvatar(
             avatar = com.nuvio.tv.ui.v2.components.AvatarModel(name, name, colorHex, avatarImageUrl),
-            size = size, selected = isSelected, modifier = modifier
+            size = size, modifier = modifier
         )
         return
     }
     val avatarColor = runCatching { Color(android.graphics.Color.parseColor(colorHex)) }
         .getOrDefault(NuvioPrimitives.blue500)
-    val initial = name.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+    val initial = name.firstGraphemeOrNull()?.uppercase() ?: "?"
     val fontSize = (size.value * 0.4f).sp
     val context = LocalContext.current
     val imageRequest = remember(context, avatarImageUrl, imageCrossfade) {
@@ -66,14 +65,7 @@ fun ProfileAvatarCircle(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(avatarColor, CircleShape)
-            .then(
-                if (isSelected) {
-                    Modifier.border(3.dp, Color.White, CircleShape)
-                } else {
-                    Modifier
-                }
-            ),
+            .background(avatarColor, CircleShape),
         contentAlignment = Alignment.Center
     ) {
         if (avatarShowsPlaceholder(avatarImageUrl, imageLoaded)) {

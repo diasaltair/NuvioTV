@@ -4,6 +4,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.audio.AudioOffloadSupport
 import androidx.media3.exoplayer.audio.AudioSink
 import com.nuvio.tv.core.player.AudioPassthroughPolicy
@@ -13,10 +14,50 @@ import com.nuvio.tv.data.local.AudioOutputChannels
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import java.nio.ByteBuffer
+import java.util.concurrent.Executors
 
 class SurroundResolveInPlaceTest {
+
+    @Test
+    fun audioServiceRead_runsTheReadOffTheCallingThread() {
+        val executor = Executors.newSingleThreadExecutor { Thread(it, "audio-read") }
+        try {
+            val caller = Thread.currentThread().name
+            val readOn = runBlocking {
+                audioServiceRead(executor.asCoroutineDispatcher()) { Thread.currentThread().name }
+            }
+            assertTrue(readOn.startsWith("audio-read"))
+            assertFalse(readOn.startsWith(caller))
+        } finally {
+            executor.shutdown()
+        }
+    }
+
+    @Test
+    fun reselect_waitsWhilePlayerIsStoppedOrHasNoTracks() {
+        assertFalse(audioReselectHasPlayingPeriod(Player.STATE_IDLE, tracksEmpty = false))
+        assertFalse(audioReselectHasPlayingPeriod(Player.STATE_IDLE, tracksEmpty = true))
+        assertFalse(audioReselectHasPlayingPeriod(Player.STATE_BUFFERING, tracksEmpty = true))
+        assertTrue(audioReselectHasPlayingPeriod(Player.STATE_BUFFERING, tracksEmpty = false))
+        assertTrue(audioReselectHasPlayingPeriod(Player.STATE_READY, tracksEmpty = false))
+        assertTrue(audioReselectHasPlayingPeriod(Player.STATE_ENDED, tracksEmpty = false))
+    }
+
+    @Test
+    fun heldBackReselect_isSentOnceTracksArrive_onlyToTheSamePlayer() {
+        val player = Any()
+        val rebuilt = Any()
+        assertTrue(audioReselectResendDue(player, player, Player.STATE_BUFFERING, tracksEmpty = false))
+        assertTrue(audioReselectResendDue(player, player, Player.STATE_READY, tracksEmpty = false))
+        assertFalse(audioReselectResendDue(player, player, Player.STATE_BUFFERING, tracksEmpty = true))
+        assertFalse(audioReselectResendDue(player, player, Player.STATE_IDLE, tracksEmpty = false))
+        assertFalse(audioReselectResendDue(player, rebuilt, Player.STATE_READY, tracksEmpty = false))
+        assertFalse(audioReselectResendDue(null, player, Player.STATE_READY, tracksEmpty = false))
+    }
 
     @Test
     fun snapshot_deniesEveryEncoding_onlyWhenAllFiveAreFalse() {

@@ -1,6 +1,7 @@
 package com.nuvio.tv.domain.repository
 
 import com.nuvio.tv.core.network.NetworkResult
+import com.nuvio.tv.domain.model.EpisodeScheduleResult
 import com.nuvio.tv.domain.model.Meta
 import kotlinx.coroutines.flow.Flow
 
@@ -25,6 +26,8 @@ interface MetaRepository {
         id: String
     ): Flow<NetworkResult<Meta>>
 
+    suspend fun getEpisodeSchedule(type: String, id: String): EpisodeScheduleResult
+
     /**
      * Returns cached meta if available (no network call). Useful for
      * reading backdrop URLs synchronously before navigation.
@@ -32,4 +35,7 @@ interface MetaRepository {
     fun getCachedMeta(type: String, id: String): Meta?
     
     fun clearCache()
+
+    /** Drops cached meta already past its freshness limit; returns how many entries went. */
+    fun dropStaleCaches(): Int = 0
 }

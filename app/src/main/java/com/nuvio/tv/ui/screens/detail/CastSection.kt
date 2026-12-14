@@ -73,6 +73,8 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.nuvio.tv.domain.model.MetaCastMember
+import com.nuvio.tv.core.util.firstGraphemeOrNull
+import com.nuvio.tv.ui.v2.components.arcControlLine
 
 internal val CastCardSize = 100.dp
 
@@ -325,7 +327,7 @@ fun CastSection(
                                 .width(NuvioTheme.spacing.hairline)
                                 .height(72.dp)
                                 .offset(x = -deadSpace / 2)
-                                .background(NuvioTheme.colors.SurfaceVariant.copy(alpha = 0.9f))
+                                .background(arcControlLine(NuvioTheme.colors.SurfaceVariant.copy(alpha = 0.9f)))
                         )
                     }
                 }
@@ -546,7 +548,7 @@ private fun CastMemberItem(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = member.name.firstOrNull()?.uppercase() ?: "?",
+                            text = member.name.firstGraphemeOrNull()?.uppercase() ?: "?",
                             style = initialsStyle,
                             color = NuvioTheme.colors.TextPrimary
                         )

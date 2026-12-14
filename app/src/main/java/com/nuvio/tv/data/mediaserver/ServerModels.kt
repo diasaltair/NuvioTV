@@ -5,6 +5,8 @@ import com.nuvio.tv.domain.model.ContentType
 import com.nuvio.tv.domain.model.Meta
 import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.domain.model.Subtitle
+import java.text.Collator
+import java.util.Locale
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlinx.serialization.Serializable
@@ -48,8 +50,19 @@ data class ServerLibrary(
 data class ServerHomeRow(
     val id: String,
     val title: String,
-    val kind: ServerMediaKind
+    val kind: ServerMediaKind,
+    /** Shown in the app's own words after [title]; null for a row the server names itself. */
+    val label: ServerHomeRowLabel? = null,
+    /** The library the row draws from; the row stays off Home while that library is unticked. */
+    val libraryId: String? = null,
+    /** A row of next episodes, which leaves out the shows Continue watching already shows. */
+    val skipsContinueWatching: Boolean = false
 )
+
+@Serializable
+enum class ServerHomeRowLabel { RECENTLY_ADDED, NEXT_UP }
+
+const val SERVER_NEXT_UP_ROW = "nextup"
 
 data class ServerAddresses(val address: String, val alternateAddress: String?)
 
@@ -76,6 +89,8 @@ data class ServerConnection(
     val displayName: String? = null,
     val homeRows: List<ServerHomeRow> = emptyList(),
     val showHomeRows: Boolean = true,
+    /** False for a server with no Home rows of its own; null until checked. */
+    val offersHomeRows: Boolean? = null,
     /** The account's import_watch_state for this server as other apps set it, sent back unchanged. */
     val syncedImportWatchState: Boolean? = null
 ) {
@@ -219,8 +234,70 @@ data class ServerCandidate(
     val audio: String? = null,
     val container: String? = null,
     val versionName: String? = null,
-    val durationMs: Long? = null
+    val durationMs: Long? = null,
+    /** The default audio track's channel layout, such as "5.1", when the server reports it. */
+    val audioChannels: String? = null,
+    val media: ServerMediaFacts = ServerMediaFacts()
 )
+
+/**
+ * What a server knows of a version's streams, for the stream formatter. [labels] are the server's own standard words
+ * for the video and audio ("4K DoVi/HDR10 (HEVC Main 10)", "English - Dolby TrueHD + Dolby Atmos - 7.1", "eng"), read
+ * the way a release name's tags are, so a renamed file still shows its formats; the titles a server's owner gives the
+ * tracks are left out ([withoutTitle]). [resolution] is in lines, 2160 for 4K.
+ */
+data class ServerMediaFacts(
+    val resolution: Int? = null,
+    val videoCodec: String? = null,
+    val labels: List<String> = emptyList(),
+    val bitrateKbps: Long? = null
+) {
+    companion object {
+        private val STANDARD_LINES = listOf(4320, 2160, 1440, 1080, 720, 576, 480)
+        private val LINES = Regex("(?<![0-9])([0-9]{3,4})p?(?![0-9])", RegexOption.IGNORE_CASE)
+        private val FOUR_K = Regex("(?<![0-9a-z])(?:4k|uhd)(?![0-9a-z])", RegexOption.IGNORE_CASE)
+
+        /** The standard height of a picture, letterboxing aside: 3840×1600 is 2160, 1920×800 is 1080. */
+        fun lines(width: Int?, height: Int?): Int? {
+            val lines = maxOf(height ?: 0, (width ?: 0) * 9 / 16)
+            if (lines <= 0) return null
+            return STANDARD_LINES.firstOrNull { lines >= it * 9 / 10 } ?: lines
+        }
+
+        /** Lines from a server's resolution label: "4k", "1080", "720p", "sd". */
+        fun lines(label: String?): Int? = when {
+            label.isNullOrBlank() -> null
+            FOUR_K.containsMatchIn(label) -> 2160
+            label.equals("sd", ignoreCase = true) -> 480
+            else -> LINES.find(label)?.groupValues?.get(1)?.toInt()
+        }
+
+        /**
+         * A server's description of a stream without the stream's own title. The title is free text its owner sets
+         * ("Commentary with Stan Lee", "Extended commentary"), which servers put in front of their standard words:
+         * "Commentary with Stan Lee - English - AC3", "Commentary (English AC3 Stereo)". Read as tags, it would name a
+         * service or an edition the file does not have. Null when nothing else is left.
+         */
+        fun withoutTitle(display: String?, title: String?): String? {
+            val text = display?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val own = title?.trim()?.takeIf { it.isNotEmpty() } ?: return text
+            val wholeWord = Regex("(?<![\\p{L}\\p{N}])${Regex.escape(own)}(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
+            return text.replace(wholeWord, " ").replace(SPACES, " ")
+                .trim(' ', '-', '(', ')', ',', '·', '•').takeIf { it.isNotEmpty() }
+        }
+
+        private val SPACES = Regex("\\s+")
+
+        /** A video codec under the labels release names give: hevc and h265 are HEVC, h264 is AVC. */
+        fun codecLabel(codec: String?): String? = when (codec?.trim()?.lowercase()) {
+            null, "" -> null
+            "hevc", "h265", "x265" -> "HEVC"
+            "h264", "avc", "x264" -> "AVC"
+            "av1" -> "AV1"
+            else -> codec.trim().uppercase()
+        }
+    }
+}
 
 data class ServerPlaybackRequest(
     val target: ServerPlaybackTarget,
@@ -356,4 +433,37 @@ fun Throwable.serverFailure(): ServerFailure = (this as? ServerException)?.failu
 /** A shorter connect limit for server requests that have another address to fall back to. */
 class ServerConnectTimeout(val millis: Long) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<ServerConnectTimeout>
+}
+
+/** A server audio track's channel layout as release names write it ("5.1", "7.1"), or null when the server gives none. */
+internal fun serverChannelLayout(layout: String?, channels: Int?): String? {
+    val name = layout?.trim()?.lowercase().orEmpty()
+    SERVER_CHANNEL_LAYOUT.find(name)?.let { return it.value }
+    if (name.startsWith("stereo")) return "2.0"
+    if (name == "mono") return "1.0"
+    return when (val count = channels ?: 0) {
+        0 -> null
+        1 -> "1.0"
+        2 -> "2.0"
+        3 -> "2.1"
+        6 -> "5.1"
+        7 -> "6.1"
+        8 -> "7.1"
+        else -> if (count > 0) "$count.0" else null
+    }
+}
+
+private val SERVER_CHANNEL_LAYOUT = Regex("""^\d+\.\d""")
+
+/** The order the server list is shown in: grouped by server type, then by name. */
+fun List<ServerConnection>.sortedByTypeThenName(
+    locale: Locale = Locale.getDefault(),
+    typeName: (ServerConnection) -> String
+): List<ServerConnection> {
+    val collator = Collator.getInstance(locale).apply { strength = Collator.SECONDARY }
+    return sortedWith(
+        compareBy<ServerConnection, String>(collator) { typeName(it).trim() }
+            .thenBy(collator) { it.shownName.trim() }
+            .thenBy { it.id }
+    )
 }

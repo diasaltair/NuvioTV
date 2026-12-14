@@ -11,6 +11,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
@@ -28,17 +29,21 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Per-profile, opt-in source listing cache. Provider resolution and media access are playback-only.
- * One cancellable search runs at a time; four completed metadata entries live for at most five minutes.
+ * One cancellable search runs at a time, plus at most one replaced Continue watching search finishing behind it; ten completed metadata entries (four on 1 GB boxes) live for at most five minutes.
  * Explicit Play reuses metadata where possible and falls back to its normal repository search.
  */
 object StreamPrefetchCache {
 
     private const val TAG = "StreamPrefetch"
     private const val TTL_MS = 5L * 60L * 1000L
-    private const val MAX_ENTRIES = 4
+    private const val MAX_ENTRIES = 10
+    private const val MAX_ENTRIES_1GB = 4
     private const val JOIN_TIMEOUT_MS = 20_000L
     private const val EMPTY_CAP_WAIT_MS = 20_000L
     private const val EMPTY_CAP_POLL_MS = 100L
+    private const val CW_FOCUS = "cw_focus"
+    /** How long a replaced Continue watching search may keep running behind the next one. */
+    internal var finishBehindMs = 15_000L
     /** The player takes over a completed list only this fresh; an older one is loaded again. */
     const val PLAYER_REUSE_MS = 3L * 60L * 1000L
 
@@ -85,11 +90,21 @@ object StreamPrefetchCache {
         scope.coroutineContext.cancelChildren()
         inFlightJob = null
         inFlightKey = null
+        finishingJob = null
+        finishingKey = null
+        finishingTimer = null
+    }
+
+    @Volatile private var maxEntries = MAX_ENTRIES
+
+    /** Keeps four results instead of ten on 1 GB boxes; a large add-on list can hold close to a megabyte. */
+    fun sizeFor(oneGbBox: Boolean) {
+        maxEntries = if (oneGbBox) MAX_ENTRIES_1GB else MAX_ENTRIES
     }
 
     private fun permittedLocked() = policyEnabled && policyProfile == currentProfile()
 
-    private val completed = LinkedHashMap<String, Entry>(4, 0.75f, true)
+    private val completed = LinkedHashMap<String, Entry>(16, 0.75f, true)
     private var inFlightKey: String? = null
     private var inFlightJob: Deferred<List<AddonStreams>>? = null
 
@@ -99,9 +114,78 @@ object StreamPrefetchCache {
      * job clears itself is harmless. Guarded by [lock] like its siblings.
      */
     private var inFlightBackground: Boolean = false
+    private var inFlightSource: String? = null
+
+    /**
+     * A Continue watching focus search replaced by the next card keeps running here instead of being
+     * thrown away, so coming back to its card finds the list. At most one, for at most [finishBehindMs].
+     */
+    private var finishingKey: String? = null
+    private var finishingJob: Deferred<List<AddonStreams>>? = null
+    private var finishingTimer: Job? = null
+
+    /** Caller must hold [lock]. Replaces any older finishing search: the most recent one is kept. */
+    private fun finishBehindLocked(key: String, job: Deferred<List<AddonStreams>>) {
+        if (finishingJob !== job) finishingJob?.cancel()
+        finishingTimer?.cancel()
+        finishingKey = key
+        finishingJob = job
+        finishingTimer = scope.launch {
+            delay(finishBehindMs)
+            job.cancel()
+        }
+        Log.i(TAG, "PREFETCH finish-behind key=$key")
+    }
+
+    /** Caller must hold [lock]. */
+    private fun clearFinishingLocked(cancel: Boolean) {
+        if (cancel) finishingJob?.cancel()
+        finishingTimer?.cancel()
+        finishingTimer = null
+        finishingJob = null
+        finishingKey = null
+    }
+
+    /**
+     * Caller must hold [lock]. Coming back to the card of the finishing search makes it the running one again,
+     * without its time limit; a Continue watching search running meanwhile takes its place behind it.
+     */
+    private fun rejoinFinishingLocked(key: String, job: Deferred<List<AddonStreams>>) {
+        val current = inFlightJob?.takeIf { it.isActive }
+        val currentKey = inFlightKey
+        val takesItsPlace = current != null && currentKey != null && inFlightBackground && inFlightSource == CW_FOCUS
+        if (current != null && !takesItsPlace) {
+            finishingTimer?.cancel()
+            finishingTimer = null
+            return
+        }
+        clearFinishingLocked(cancel = false)
+        if (takesItsPlace && current != null && currentKey != null) finishBehindLocked(currentKey, current)
+        inFlightKey = key
+        inFlightJob = job
+        inFlightBackground = true
+        inFlightSource = CW_FOCUS
+    }
+
+    /** Caller must hold [lock]. The search running or finishing for [key], if any. */
+    private fun runningForLocked(key: String): Deferred<List<AddonStreams>>? {
+        inFlightJob?.takeIf { inFlightKey == key && it.isActive }?.let { return it }
+        return finishingJob?.takeIf { finishingKey == key && it.isActive }
+    }
 
     fun keyOf(type: String, videoId: String, season: Int?, episode: Int?): String {
         return (currentProfile()?.toString() ?: "unbound") + "|" + type + "|" + videoId + "|" + (season ?: -1) + "|" + (episode ?: -1)
+    }
+
+    /**
+     * Suspends until this key's in-flight search ends, however it ends, or until [timeoutMs] has passed.
+     * Returns at once when none runs. Reaching the time limit does not cancel the search, but
+     * the next background prefetch may still replace it.
+     */
+    suspend fun awaitInFlight(type: String, videoId: String, season: Int?, episode: Int?, timeoutMs: Long) {
+        val key = keyOf(type, videoId, season, episode)
+        val job = synchronized(lock) { runningForLocked(key) } ?: return
+        withTimeoutOrNull(timeoutMs) { job.join() }
     }
 
     /** Caller must hold [lock]. */
@@ -115,6 +199,12 @@ object StreamPrefetchCache {
         return entry.streams
     }
 
+    /** Drops completed lists past their age limit, which a read would drop anyway; returns how many went. */
+    fun dropStale(): Int = synchronized(lock) {
+        val now = SystemClock.elapsedRealtime()
+        com.nuvio.tv.core.player.PausedCacheRelease.dropOlderThan(completed, now, TTL_MS) { it.atMs }
+    }
+
     /** Caller must hold [lock]. */
     private fun putLocked(
         key: String,
@@ -123,7 +213,7 @@ object StreamPrefetchCache {
         capHit: Boolean
     ) {
         completed[key] = Entry(streams, SystemClock.elapsedRealtime(), selection, capHit)
-        while (completed.size > MAX_ENTRIES) {
+        while (completed.size > maxEntries) {
             val eldest = completed.keys.firstOrNull() ?: break
             completed.remove(eldest)
         }
@@ -208,10 +298,16 @@ object StreamPrefetchCache {
                         }
                     }
                 }
+                if (source == CW_FOCUS) Log.i(TAG, "PREFETCH reuse source=$source key=$key groups=${cached.size}")
                 return
             }
             val existing = inFlightJob
-            if (inFlightKey == key && existing != null && existing.isActive) {
+            val running = runningForLocked(key)
+            if (running != null) {
+                if (running !== existing) {
+                    Log.i(TAG, "PREFETCH reuse-finishing source=$source key=$key")
+                    rejoinFinishingLocked(key, running)
+                }
                 // A prefetch for this key is already in flight (e.g. binge_lookahead
                 // warming the next episode during playback). That job runs ITS OWN
                 // ranker/uiKey (binge passes none), so THIS caller's uiSignal is
@@ -222,14 +318,14 @@ object StreamPrefetchCache {
                 if (republishOnDedup && rank != null) {
                     scope.async {
                         val result = try {
-                            existing.await()
+                            running.await()
                         } catch (e: CancellationException) {
                             // A cancelled AWAITED scrape must still
                             // yield a terminal signal, or the hero line spins
                             // on SEARCHING forever. Rethrow only when this
                             // republish coroutine itself was cancelled rather
                             // than the scrape it awaited.
-                            if (existing.isCancelled) emptyList() else throw e
+                            if (running.isCancelled) emptyList() else throw e
                         } catch (e: Exception) {
                             emptyList()
                         }
@@ -260,9 +356,18 @@ object StreamPrefetchCache {
                 )
                 return
             }
-            existing?.cancel()
+            val previousKey = inFlightKey
+            if (existing != null && existing.isActive && background && inFlightBackground &&
+                source == CW_FOCUS && inFlightSource == CW_FOCUS && previousKey != null
+            ) {
+                finishBehindLocked(previousKey, existing)
+            } else {
+                existing?.cancel()
+                if (source != CW_FOCUS) clearFinishingLocked(cancel = true)
+            }
             inFlightKey = key
             inFlightBackground = background
+            inFlightSource = source
             inFlightJob = scope.async {
                 val (result, capHit) = collectFinal(repository, type, videoId, season, episode, capMs)
                 val rankT0 = SystemClock.elapsedRealtime()
@@ -298,6 +403,7 @@ object StreamPrefetchCache {
                         inFlightKey = null
                         inFlightJob = null
                     }
+                    if (finishingKey == key) clearFinishingLocked(cancel = false)
                 }
                 result
             }
@@ -474,10 +580,7 @@ object StreamPrefetchCache {
         var join: Deferred<List<AddonStreams>>? = null
         synchronized(lock) {
             hit = freshLocked(key)
-            if (policyProfile == currentProfile() && hit == null && inFlightKey == key) {
-                val running = inFlightJob
-                if (running != null && running.isActive) join = running
-            }
+            if (policyProfile == currentProfile() && hit == null) join = runningForLocked(key)
         }
 
         val hitData = hit

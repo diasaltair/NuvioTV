@@ -85,6 +85,7 @@ import com.nuvio.tv.ui.screens.home.ContinueWatchingItem
 import com.nuvio.tv.ui.screens.home.canMarkWatched
 import com.nuvio.tv.ui.screens.home.showsEpisodeCode
 import com.nuvio.tv.ui.v2.appearance.LocalV2Appearance
+import com.nuvio.tv.ui.v2.components.arcSurfaceColor
 import com.nuvio.tv.ui.v2.components.nuvioV2Focus
 import com.nuvio.tv.ui.theme.NuvioTheme
 import androidx.compose.ui.platform.LocalContext
@@ -252,20 +253,24 @@ fun ContinueWatchingSection(
             }
         }
 
+        // Read apart from composition: the row's layout is rewritten on every measure.
+        val restorerTarget by remember(listState, items, focusRequesters) {
+            derivedStateOf {
+                val visibleIndices = listState.layoutInfo.visibleItemsInfo
+                    .map { it.index }
+                    .filter { it in items.indices }
+                val idx = lastFocusedIndexState.intValue.takeIf { it in visibleIndices }
+                    ?: visibleIndices.firstOrNull()
+                idx?.let { focusRequesters[it] } ?: FocusRequester.Default
+            }
+        }
+
         CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRequester(rowFocusRequester)
-                .focusRestorer {
-                    val visibleIndices = listState.layoutInfo.visibleItemsInfo
-                        .map { it.index }
-                        .filter { it in items.indices }
-                    val idx = lastFocusedIndex.takeIf { it in visibleIndices }
-                        ?: visibleIndices.firstOrNull()
-                    idx?.let { focusRequesters[it] }
-                        ?: FocusRequester.Default
-                }
+                .focusRestorer(restorerTarget)
                 .focusGroup(),
             contentPadding = PaddingValues(horizontal = NuvioTheme.spacing.xxxl),
             horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.lg),
@@ -447,6 +452,11 @@ internal fun continueWatchingShouldBlur(
         is ContinueWatchingItem.InProgress -> item.episodeThumbnail
         is ContinueWatchingItem.NextUp -> item.info.thumbnail
     }?.trim()?.takeIf { it.isNotBlank() } ?: return false
+    val seriesArtwork = when (item) {
+        is ContinueWatchingItem.InProgress -> listOf(item.progress.backdrop, item.progress.poster)
+        is ContinueWatchingItem.NextUp -> listOf(item.info.backdrop, item.info.poster)
+    }
+    if (seriesArtwork.any { it?.trim() == thumbnail }) return false
     val resolved = continueWatchingImageModel(item, useEpisodeThumbnails, preferPosterArtwork)
     return resolved?.trim() == thumbnail
 }
@@ -473,7 +483,8 @@ fun ContinueWatchingCard(
     cardStyle: ContinueWatchingCardStyle = ContinueWatchingCardStyle.CARD,
     isFocused: State<Boolean> = NotFocused,
     cornerRadius: Dp = NuvioTheme.radii.md,
-    posterTitleOverride: TextStyle? = null
+    posterTitleOverride: TextStyle? = null,
+    showAiredBadge: Boolean = true
 ) {
     val isV2 = LocalV2Appearance.current != null
     val isPosterStyle = cardStyle == ContinueWatchingCardStyle.POSTER
@@ -566,6 +577,8 @@ fun ContinueWatchingCard(
     val badgeText = remember(remainingText, nextUpBadgeText, effectiveNextUpLabel) {
         remainingText ?: nextUpBadgeText ?: effectiveNextUpLabel
     }
+    val hideAiredBadge = !showAiredBadge && nextUp != null && nextUp.hasAired &&
+        !nextUp.isReleaseAlert
     val progressFraction = remember(progress) { progress?.progressPercentage ?: 0f }
     val imageModel = remember(item, effectiveEpisodeThumbnails, usePosterArtwork) {
         continueWatchingImageModel(item, effectiveEpisodeThumbnails, usePosterArtwork)
@@ -658,6 +671,7 @@ fun ContinueWatchingCard(
     val bgCardColor = NuvioTheme.colors.BackgroundCard
     val backgroundPainter = remember(bgCardColor) { androidx.compose.ui.graphics.painter.ColorPainter(bgCardColor) }
 
+    val cutRing = com.nuvio.tv.ui.v2.components.ObsidianGlass.originalCutRing()
     NuvioCard(
         onClick = {
             if (longPressTriggered) {
@@ -670,6 +684,7 @@ fun ContinueWatchingCard(
         light = isV2,
         modifier = modifier
             .then(if (isV2) Modifier.focusZIndex(isFocused, 0.5f) else Modifier)
+            .then(if (cutRing && !textBelowArtwork) with(com.nuvio.tv.ui.v2.components.ObsidianGlass) { Modifier.originalCutRing(cwCardShape, { isFocused.value }, true) } else Modifier)
             .width(cardWidth)
             // One description per card: the artwork, texts and badge inside are not read one by one.
             .semantics { contentDescription = cardDescription }
@@ -704,7 +719,7 @@ fun ContinueWatchingCard(
                 false
             },
         // With text under the artwork the card border would ring the text too, so the artwork draws its own.
-        focusedBorder = if (isV2 || textBelowArtwork) {
+        focusedBorder = if (isV2 || textBelowArtwork || cutRing) {
             Border.None
         } else {
             val ring = NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs)
@@ -730,7 +745,7 @@ fun ContinueWatchingCard(
                 badgeText = badgeText,
                 badgeBackground = badgeBackground,
                 episodesLeftText = episodesLeftText,
-                showBadge = progress == null,
+                showBadge = progress == null && !hideAiredBadge,
                 shufflePlayback = item.shufflePlayback,
                 progressFraction = progressFraction,
                 hasProgress = progress != null,
@@ -852,7 +867,7 @@ fun ContinueWatchingCard(
 
                 // Remaining time badge - hide progress labels in poster style (only show next-up/new episode badges)
                 val showBadgeInPoster = progress == null
-                if (!isPosterStyle || showBadgeInPoster) {
+                if ((!isPosterStyle || showBadgeInPoster) && !hideAiredBadge) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
@@ -993,7 +1008,7 @@ private fun WideCardContent(
                 style = cardDepthStyle
             )
             .clip(cardShape)
-            .background(NuvioTheme.colors.BackgroundCard)
+            .background(arcSurfaceColor(NuvioTheme.colors.BackgroundCard))
     ) {
         Box(
             modifier = Modifier
@@ -1183,7 +1198,8 @@ private fun CardMarqueeText(text: String, active: State<Boolean>, style: TextSty
 @Composable
 private fun ArtworkFocusBorder(focused: State<Boolean>, shape: Shape, modifier: Modifier) {
     if (!focused.value) return
-    Box(modifier.border(border = NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs), shape = shape))
+    if (com.nuvio.tv.ui.v2.components.ObsidianGlass.originalCutRing()) Box(with(com.nuvio.tv.ui.v2.components.ObsidianGlass) { modifier.originalCutRing(shape, { true }, true) })
+    else Box(modifier.border(border = NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs), shape = shape))
 }
 
 // Title block drawn on top of the artwork by the landscape card.

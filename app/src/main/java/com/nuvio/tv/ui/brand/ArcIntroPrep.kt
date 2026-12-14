@@ -29,6 +29,7 @@ internal class AheadOfTime<K : Any, V : Any>(
     sealed interface Take<out V> {
         data object Miss : Take<Nothing>
         data object Failed : Take<Nothing>
+        data object Late : Take<Nothing>
         data class Hit<V>(val value: V) : Take<V>
     }
 
@@ -79,14 +80,24 @@ internal class AheadOfTime<K : Any, V : Any>(
         letGoLater(s)
     }
 
-    /** Hands over the work for [key], waiting for it while it still runs. Blocking; call off the main thread. */
-    fun take(key: K): Take<V> {
+    /**
+     * Hands over the work for [key], waiting up to [waitMs] while it still runs. Work still running after that is told
+     * it is no longer wanted and reported as [Take.Late]. Blocking; call off the main thread.
+     */
+    fun take(key: K, waitMs: Long = Long.MAX_VALUE): Take<V> {
         val s = synchronized(lock) { slot?.takeIf { it.key == key }?.also { slot = null } } ?: return Take.Miss
-        s.done.await()
+        if (!s.done.await(waitMs, TimeUnit.MILLISECONDS)) {
+            synchronized(lock) { s.replaced = true; s.value = null }
+            return Take.Late
+        }
         val v = synchronized(lock) { s.value.also { s.value = null } }
         return v?.let { Take.Hit(it) } ?: Take.Failed
     }
 }
+
+/** The entrance palette a profile's saved theme gives, or null when it cannot be known ahead (none saved, or custom colours). */
+internal fun introPaletteFor(theme: com.nuvio.tv.domain.model.AppTheme?): ArcPalette? =
+    theme?.takeIf { it != com.nuvio.tv.domain.model.AppTheme.CUSTOM }?.let { ArcPalette.forTheme(it) }
 
 /** Prepares the entrance art as soon as the theme is known, so the ident does not wait for it. */
 object ArcIntroPrep {
@@ -96,7 +107,11 @@ object ArcIntroPrep {
     private val worker = ThreadPoolExecutor(0, 1, 5, TimeUnit.SECONDS, LinkedBlockingQueue()) { r -> Thread(r, "ArcIntroPrep") }
     private val ahead = AheadOfTime<String, ArcIgnitionScene>(worker::execute, { ms, r -> main.postDelayed(r, ms) }, UnusedMs)
 
-    private fun key(palette: ArcPalette, pixelScale: Float) = "${palette.key}@$pixelScale"
+    private fun key(palette: ArcPalette, pixelScale: Float, stone: Boolean) = "${palette.key}@$pixelScale${if (stone) "+stone" else ""}"
+
+    /** Where the Obsidian mark is kept between starts. */
+    internal fun markFolder(context: Context): java.io.File? =
+        java.io.File(context.applicationContext.cacheDir, "intro").takeIf { it.isDirectory || it.mkdirs() }
 
     @Volatile private var workerTid = 0
 
@@ -111,19 +126,20 @@ object ArcIntroPrep {
      * [early] is for work begun while another screen is still in use: it runs at background priority until [hurry],
      * and its result is kept until [leftEarlyScreen], however long that screen stays up.
      */
-    fun warm(context: Context, palette: ArcPalette, width: Int, height: Int, early: Boolean = false) {
+    fun warm(context: Context, palette: ArcPalette, width: Int, height: Int, early: Boolean = false, stone: Boolean = palette == ArcPalette.Obsidian) {
         val app = context.applicationContext
+        if (ArcIntroPlan.stillOnDevice(app)) return
         val metrics = app.resources.displayMetrics
         val w = if (width > 0) width else metrics.widthPixels
         val h = if (height > 0) height else metrics.heightPixels
         val light = ArcIntroTier.forDevice(app).reducedBuffer
         val pixelScale = ArcIgnitionView.bufferScaleFor(w, h, light)
-        ahead.warm(key(palette, pixelScale), hold = early) { stale ->
+        ahead.warm(key(palette, pixelScale, stone), hold = early) { stale ->
             val begin = SystemClock.elapsedRealtime()
             workerTid = Process.myTid()
             runCatching { Process.setThreadPriority(if (early) Process.THREAD_PRIORITY_BACKGROUND else Process.THREAD_PRIORITY_DEFAULT) }
-            StartupLatencyTrace.cold("intro_ahead_start", if (early) "${palette.key} early" else palette.key)
-            runCatching { ArcIgnitionScene.prepare(app.resources, palette, pixelScale, light, keepGoing = { !stale() }) }
+            StartupLatencyTrace.cold("intro_ahead_start", "${palette.key}${if (stone) " stone" else ""}${if (early) " early" else ""}")
+            runCatching { ArcIgnitionScene.prepare(app.resources, palette, pixelScale, light, keepGoing = { !stale() }, stone = stone, markCache = markFolder(app)) }
                 .onFailure { if (!stale()) Log.w(Tag, "prepare ahead failed", it) }
                 .getOrNull()
                 .also {
@@ -137,8 +153,8 @@ object ArcIntroPrep {
     /** The screen the [warm] `early` work was begun on is gone. */
     fun leftEarlyScreen() = ahead.release()
 
-    internal fun take(palette: ArcPalette, pixelScale: Float): AheadOfTime.Take<ArcIgnitionScene> {
+    internal fun take(palette: ArcPalette, pixelScale: Float, waitMs: Long, stone: Boolean): AheadOfTime.Take<ArcIgnitionScene> {
         hurry()
-        return ahead.take(key(palette, pixelScale))
+        return ahead.take(key(palette, pixelScale, stone), waitMs)
     }
 }

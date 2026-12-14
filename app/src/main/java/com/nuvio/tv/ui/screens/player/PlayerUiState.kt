@@ -3,6 +3,7 @@ package com.nuvio.tv.ui.screens.player
 import com.nuvio.tv.data.repository.PlaybackIssueViewerChoices
 import com.nuvio.tv.domain.model.SubtitleFont
 import com.nuvio.tv.data.local.PlayerControlsHide
+import com.nuvio.tv.data.local.StatsPanelCorner
 import com.nuvio.tv.data.local.SubtitleOutlineSize
 import androidx.media3.common.C
 import androidx.media3.common.TrackGroup
@@ -72,6 +73,7 @@ sealed interface PostPlayMode {
 data class PlayerUiState(
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = true,
+    val isExoBufferingWithPlayIntent: Boolean = false,
     val playbackEnded: Boolean = false,
     val pendingExitReason: PlayerExitReason? = null,
     val title: String = "",
@@ -108,6 +110,7 @@ data class PlayerUiState(
     val pauseOverlayEnabled: Boolean = false,
     val osdClockEnabled: Boolean = true,
     val controlsHideMs: Long = PlayerControlsHide.delayMs(PlayerControlsHide.DEFAULT_SECONDS),
+    val statsPanelCorner: StatsPanelCorner = StatsPanelCorner.DEFAULT,
     val skipBarEnabled: Boolean = true,
     val transparentLetterbox: Boolean = false,
     val playerStatsHudEnabled: Boolean = false,
@@ -124,6 +127,7 @@ data class PlayerUiState(
     val audioAmplificationDb: Int = 0,
     val nightMode: com.nuvio.tv.data.local.NightModeLevel = com.nuvio.tv.data.local.NightModeLevel.OFF,
     val nightModeLastOn: com.nuvio.tv.data.local.NightModeLevel = com.nuvio.tv.data.local.NightModeLevel.DEFAULT_ON,
+    val nightScheduleUntilMinute: Int? = null,
     val dialogueBoostState: DialogueBoostState = DialogueBoostState.STEREO_TRACK,
     val isAudioAmplificationAvailable: Boolean = false,
     val persistAudioAmplification: Boolean = false,
@@ -202,11 +206,13 @@ data class PlayerUiState(
     val showFileSizeBadges: Boolean = true,
     val showAddonLogo: Boolean = true,
     val streamBadgePlacement: StreamBadgePlacement = StreamBadgePlacement.BOTTOM,
+    val hasStreamBadgeRules: Boolean = false,
     val playerBadgeFilters: List<CompiledStreamBadgeFilter> = emptyList(),
     val showPlayerBadges: Boolean = false,
     val error: String? = null,
     val errorCard: PlayerErrorCard? = null,
     val errorCardBeforeSources: PlayerErrorCard? = null,
+    val canPlayWithoutAudio: Boolean = false,
     val showSwitchToMpvErrorAction: Boolean = false,
     val playbackIssueReportStatus: PlaybackIssueReportStatus = PlaybackIssueReportStatus.Idle,
     val playbackIssueReportId: String? = null,
@@ -289,7 +295,8 @@ data class PlayerUiState(
     val hideTorrentStats: Boolean = true,
     val controlLayout: com.nuvio.tv.data.local.PlayerControlLayout? = null,
     val isLive: Boolean = false,
-    val playerNotice: String? = null
+    val playerNotice: String? = null,
+    val aiSubtitles: AiSubtitleUi = AiSubtitleUi()
 ) {
     /** Subtitle style to render with, after applying the HDR override for the current video. */
     val effectiveSubtitleStyle: SubtitleStyleSettings
@@ -357,6 +364,7 @@ data class TrackInfo(
     val codecDetail: String? = null,
     val channelCount: Int? = null,
     val isForced: Boolean = false,
+    val isSdh: Boolean = false,
     val isSelected: Boolean = false,
     val sampleRate: Int? = null,
     /** The track's own name from the file, as written there. */
@@ -391,6 +399,7 @@ data class SubtitleSyncCue(
 
 sealed class PlayerEvent {
     data object OnPlayPause : PlayerEvent()
+    data class OnSetPlaybackPaused(val paused: Boolean) : PlayerEvent()
     data object OnSeekForward : PlayerEvent()
     data object OnSeekBackward : PlayerEvent()
     data class OnSeekBy(val deltaMs: Long) : PlayerEvent()
@@ -491,6 +500,7 @@ sealed class PlayerEvent {
     data object OnToggleAspectRatio : PlayerEvent()
     data object OnSwitchInternalPlayerEngine : PlayerEvent()
     data object OnSwitchToMpvPlayer : PlayerEvent()
+    data object OnPlayWithoutAudio : PlayerEvent()
     data object OnShowStreamInfo : PlayerEvent()
     data object OnDismissStreamInfo : PlayerEvent()
     data object OnShowPartyPanel : PlayerEvent()
@@ -498,6 +508,16 @@ sealed class PlayerEvent {
     data object OnTogglePlayerStatsHud : PlayerEvent()
     data object OnToggleTorrentStats : PlayerEvent()
     data object OnTogglePlaybackStats : PlayerEvent()
+
+    sealed class AiSubtitles : PlayerEvent() {
+        data class Translate(val target: AiTranslateTarget, val languageCode: String) : AiSubtitles()
+        data class Consent(val agreed: Boolean) : AiSubtitles()
+        data object Stop : AiSubtitles()
+        data class Second(val choice: SecondSubtitleChoice) : AiSubtitles()
+        data class SecondStyle(
+            val change: (com.nuvio.tv.core.aitranslate.SecondSubtitleStyle) -> com.nuvio.tv.core.aitranslate.SecondSubtitleStyle
+        ) : AiSubtitles()
+    }
 }
 
 data class ParentalWarning(

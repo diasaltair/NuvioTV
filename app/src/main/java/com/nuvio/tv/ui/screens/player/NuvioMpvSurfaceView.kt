@@ -51,6 +51,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     @Volatile
     private var mediaGeneration = 0
     private val commands = MpvCommandQueue(MpvWorker.shared, { coreGeneration }, { mediaGeneration })
+    private val surfaceDetach = MpvSurfaceDetach(MpvWorker.shared)
 
     @Volatile
     private var lastTrackSnapshot: MpvTrackSnapshot? = null
@@ -63,8 +64,11 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         override fun eventProperty(property: String, value: MPVNode) = Unit
         override fun event(eventId: Int, data: MPVNode) = Unit
     }
+    @Volatile
     private var mpvLoadedImportedFontIds: Set<String> = emptySet()
+    @Volatile
     private var lastMpvSubFont: MpvSubFontPick? = null
+    private val subtitleMetricInputs = MpvLastRead<MpvSubtitleMetricInputs>(MpvWorker.shared)
     @Volatile
     private var appliedSoundFilterChain = ""
     @Volatile
@@ -77,6 +81,8 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     @Volatile
     private var appliedSpdifCodecs: String? = null
     private var bluetoothRoute = false
+    @Volatile
+    private var audioOutputReloadPending = false
     private var playbackSpeedNow = 1f
     @Volatile
     private var appliedDeinterlace: String? = null
@@ -90,6 +96,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     private var requestedMediaUrl: String? = null
     private var pathAtMediaRequest: String? = null
     private var hardwareDecodeMode: MpvHardwareDecodeMode = MpvHardwareDecodeMode.AUTO_SAFE
+    private var demuxerCache = com.nuvio.tv.core.player.BufferSizing.MPV_CACHE_DEFAULT
     private var directDecodeMode: MpvDirectDecodeMode = MpvDirectDecodeMode.AUTOMATIC
     private var directRefusedOnThisBox = false
     private var directRequestedFrom: String? = null
@@ -111,7 +118,13 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     }
 
     private fun cacheProperty(name: String, value: Any?) {
-        if (name in MpvCachedProperty.all) propertyCache.put(name, value)
+        if (name !in MpvCachedProperty.all) return
+        propertyCache.put(name, value)
+        if (name == MpvCachedProperty.AUDIO_OUT_FORMAT) audioOutputReloadPending = false
+        if (value != null && name in MpvCachedProperty.videoAspect) {
+            removeCallbacks(aspectReapplyRunnable)
+            post(aspectReapplyRunnable)
+        }
     }
 
     fun ensureInitialized() {
@@ -121,6 +134,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         // off the main thread; this only covers a short gap and fails into the normal start-failure path.
         check(MpvWorker.shared.awaitIdle(START_RELEASE_WAIT_MS)) { "Previous libmpv is still closing" }
         propertyCache.clear()
+        audioOutputReloadPending = false
         coreGeneration += 1
         Utils.copyAssets(context)
         initialize(
@@ -203,6 +217,16 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         if (closing) return
+        if (surfaceDetach.pending) {
+            surfaceDetach.afterDetach("surface attach") {
+                if (!closing && holder.surface?.isValid == true) attachSurface(holder)
+            }
+            return
+        }
+        attachSurface(holder)
+    }
+
+    private fun attachSurface(holder: SurfaceHolder) {
         super.surfaceCreated(holder)
         deferredLoadUntilSurface = false
         val url = pendingInitialMediaUrl ?: return
@@ -422,6 +446,16 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
 
     val bitstreamSoundActive: Boolean get() = !appliedSpdifCodecs.isNullOrEmpty()
 
+    fun nightModeSwitchesSoundOutput(nightMode: NightModeLevel): Boolean = initialized && mpvNightChangeSwitchesOutput(
+        allowed = allowedSpdifCodecs,
+        isBluetooth = bluetoothRoute,
+        gainDb = soundGainDb,
+        from = soundNightMode,
+        to = nightMode,
+        dialogueBoostDb = dialogueBoostDb,
+        playbackSpeed = playbackSpeedNow
+    )
+
     /** Codecs this output may take as a bitstream; cleared again while sound adjustments need decoded sound. */
     fun setAllowedSpdifCodecs(codecs: String) {
         allowedSpdifCodecs = codecs
@@ -519,6 +553,12 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         return propertyCache.long(MpvCachedProperty.AUDIO_OUT_CHANNEL_COUNT)?.toInt() ?: 0
     }
 
+    /** The sample format mpv's output is open with; null while it is closed or being reopened after a route change. */
+    fun audioOutputFormatName(): String? {
+        if (!initialized || audioOutputReloadPending) return null
+        return propertyCache.string(MpvCachedProperty.AUDIO_OUT_FORMAT)
+    }
+
     fun applyAudioLanguagePreferences(languages: List<String>) {
         if (!initialized) return
         val normalized = languages
@@ -531,6 +571,18 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
             mpv.setPropertyString("alang", normalized.joinToString(","))
             // Re-run automatic audio selection with the latest preferences.
             mpv.setPropertyString("aid", "auto")
+        }
+    }
+
+    /** Read when the core starts; a running core takes it for the next file it opens. */
+    fun applyDemuxerCache(cache: com.nuvio.tv.core.player.BufferSizing.MpvCache) {
+        demuxerCache = cache
+        if (!initialized) return
+        runCatching {
+            mpv.setPropertyString("demuxer-max-bytes", cache.aheadBytes.toString())
+            mpv.setPropertyString("demuxer-max-back-bytes", cache.backBytes.toString())
+        }.onFailure {
+            Log.w(TAG, "Failed to apply mpv demuxer cache: ${it.message}")
         }
     }
 
@@ -551,7 +603,10 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     }
 
     /** A new file starts on the usual decoder; [onFileLoaded] decides again once mpv has opened it. */
-    fun onStartFile() = cancelDirectRequest(restoreHwdec = true)
+    fun onStartFile() {
+        audioOutputReloadPending = false
+        cancelDirectRequest(restoreHwdec = true)
+    }
 
     private fun cancelDirectRequest(restoreHwdec: Boolean) {
         directRequestedFrom = null
@@ -656,6 +711,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         }
         applySpdifCodecs()
         if (reloadOutput) {
+            audioOutputReloadPending = true
             commands.post("audio output reload") { reloadAudioOutput() }
             if (wasPaused) setPaused(true)
         }
@@ -726,55 +782,72 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         propertyCache.string(MpvCachedProperty.VIDEO_GAMMA) in setOf("pq", "hlg", "st2084")
     var subtitleLiftFraction: Double = 0.0
 
+    /** Sent through the mpv worker; the screen never waits on mpv's core for it. */
     fun applySubtitleStyle(style: SubtitleStyleSettings) {
         if (!initialized) return
-        runCatching {
-            val scale = subtitleScale(style) * plainFontScale(style)
-            val clampedOffset = style.verticalOffset.coerceIn(
-                SUBTITLE_VERTICAL_OFFSET_MIN,
-                SUBTITLE_VERTICAL_OFFSET_MAX
-            )
-            val normalizedOffset = (clampedOffset - SUBTITLE_VERTICAL_OFFSET_MIN).toDouble() /
-                (SUBTITLE_VERTICAL_OFFSET_MAX - SUBTITLE_VERTICAL_OFFSET_MIN).toDouble()
-            val subPos = MPV_SUB_POS_AT_BOTTOM -
-                (normalizedOffset * (MPV_SUB_POS_AT_BOTTOM - MPV_SUB_POS_AT_TOP))
-            val subMarginY = (MPV_SUB_MARGIN_Y_MIN +
-                (normalizedOffset * (MPV_SUB_MARGIN_Y_MAX - MPV_SUB_MARGIN_Y_MIN))).toInt()
-            val edges = mpvSubtitleEdges(style, isAssOrSsaSubtitleSelectedNow())
-            val imported = importedMpvSubtitleFont(context, style)
-            val fontPick = mpvSubtitleFontPick(
-                importedId = imported?.id,
-                importedFamily = imported?.family,
-                loadedImportedIds = mpvLoadedImportedFontIds,
-                bundled = MpvSubFontPick(style.font.mpvFontName(style.bold), style.font.mpvBold(style.bold)),
-                importedBold = style.bold,
-                previous = lastMpvSubFont
-            )
-            lastMpvSubFont = fontPick
-            mpv.setPropertyString("sub-font", fontPick.font)
-
-            mpv.setPropertyDouble("sub-scale", scale)
-            mpv.setPropertyBoolean("sub-bold", fontPick.bold)
-            mpv.setPropertyDouble("sub-outline-size", edges.outlineSize)
-            // Subtitles sit above the controls while they are shown; the user's offset still wins below that line.
-            val liftedSubPos = if (subtitleLiftFraction > 0.0) {
-                minOf(subPos, 100.0 * (1.0 - subtitleLiftFraction))
-            } else {
-                subPos
+        val liftFraction = subtitleLiftFraction
+        commands.postSubtitleStyle {
+            runCatching {
+                val inputs = readSubtitleMetricInputs()
+                subtitleMetricInputs.update(inputs)
+                writeSubtitleStyle(style, inputs, liftFraction)
+            }.onFailure {
+                Log.w(TAG, "Failed to apply subtitle style on mpv: ${it.message}")
             }
-            mpv.setPropertyDouble("sub-pos", liftedSubPos)
-            mpv.setPropertyInt("sub-margin-y", subMarginY)
-            mpv.setPropertyDouble("sub-shadow-offset", edges.shadowOffset)
-            mpv.setPropertyString("sub-border-style", edges.borderStyle)
-            mpv.setPropertyString("sub-color", toMpvColor(style.textColor))
-            mpv.setPropertyString("sub-back-color", toMpvColor(edges.backColor))
-            mpv.setPropertyString("sub-outline-color", toMpvColor(style.outlineColor))
-            mpv.setPropertyBoolean("sub-filter-sdh", style.stripSdh)
-            mpv.setPropertyBoolean("sub-filter-sdh-harder", style.stripSdh)
-        }.onFailure {
-            Log.w(TAG, "Failed to apply subtitle style on mpv: ${it.message}")
         }
     }
+
+    private fun writeSubtitleStyle(style: SubtitleStyleSettings, inputs: MpvSubtitleMetricInputs, liftFraction: Double) {
+        val scale = subtitleScale(style, inputs) * plainFontScale(style, inputs)
+        val clampedOffset = style.verticalOffset.coerceIn(
+            SUBTITLE_VERTICAL_OFFSET_MIN,
+            SUBTITLE_VERTICAL_OFFSET_MAX
+        )
+        val normalizedOffset = (clampedOffset - SUBTITLE_VERTICAL_OFFSET_MIN).toDouble() /
+            (SUBTITLE_VERTICAL_OFFSET_MAX - SUBTITLE_VERTICAL_OFFSET_MIN).toDouble()
+        val subPos = MPV_SUB_POS_AT_BOTTOM -
+            (normalizedOffset * (MPV_SUB_POS_AT_BOTTOM - MPV_SUB_POS_AT_TOP))
+        val subMarginY = (MPV_SUB_MARGIN_Y_MIN +
+            (normalizedOffset * (MPV_SUB_MARGIN_Y_MAX - MPV_SUB_MARGIN_Y_MIN))).toInt()
+        val edges = mpvSubtitleEdges(style, inputs.assSelected)
+        val imported = importedMpvSubtitleFont(context, style)
+        val fontPick = mpvSubtitleFontPick(
+            importedId = imported?.id,
+            importedFamily = imported?.family,
+            loadedImportedIds = mpvLoadedImportedFontIds,
+            bundled = MpvSubFontPick(style.font.mpvFontName(style.bold), style.font.mpvBold(style.bold)),
+            importedBold = style.bold,
+            previous = lastMpvSubFont
+        )
+        lastMpvSubFont = fontPick
+        mpv.setPropertyString("sub-font", fontPick.font)
+
+        mpv.setPropertyDouble("sub-scale", scale)
+        mpv.setPropertyBoolean("sub-bold", fontPick.bold)
+        mpv.setPropertyDouble("sub-outline-size", edges.outlineSize)
+        // Subtitles sit above the controls while they are shown; the user's offset still wins below that line.
+        val liftedSubPos = if (liftFraction > 0.0) {
+            minOf(subPos, 100.0 * (1.0 - liftFraction))
+        } else {
+            subPos
+        }
+        mpv.setPropertyDouble("sub-pos", liftedSubPos)
+        mpv.setPropertyInt("sub-margin-y", subMarginY)
+        mpv.setPropertyDouble("sub-shadow-offset", edges.shadowOffset)
+        mpv.setPropertyString("sub-border-style", edges.borderStyle)
+        mpv.setPropertyString("sub-color", toMpvColor(style.textColor))
+        mpv.setPropertyString("sub-back-color", toMpvColor(edges.backColor))
+        mpv.setPropertyString("sub-outline-color", toMpvColor(style.outlineColor))
+        mpv.setPropertyBoolean("sub-filter-sdh", style.effectiveStripSdh)
+        mpv.setPropertyBoolean("sub-filter-sdh-harder", style.effectiveStripSdh)
+    }
+
+    /** Waits on mpv's core, so it runs on the mpv worker. */
+    private fun readSubtitleMetricInputs(): MpvSubtitleMetricInputs = MpvSubtitleMetricInputs(
+        assSelected = isAssOrSsaSubtitleSelectedNow(),
+        fontSize = runCatching { mpv.getPropertyDouble("sub-font-size") }.getOrNull(),
+        marginX = runCatching { mpv.getPropertyInt("sub-margin-x") }.getOrNull()
+    )
 
     /** Waits on mpv's core, so it runs on the mpv worker. */
     fun readPlayerMediaInfo(generation: Int = coreGeneration): PlayerMediaInfo? {
@@ -801,12 +874,27 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         return gamma == "pq" || gamma == "hlg"
     }
 
-    internal fun subtitleTextMetrics(style: SubtitleStyleSettings): SubtitleTextMetrics? {
-        if (!initialized || width <= 0 || height <= 0 || isAssOrSsaSubtitleSelectedNow()) return null
-        val fontSize = mpv.getPropertyDouble("sub-font-size") ?: return null
+    /** From the values last read on the mpv worker; never waits on mpv's core. */
+    internal fun subtitleTextMetrics(style: SubtitleStyleSettings): SubtitleTextMetrics? =
+        subtitleTextMetrics(style, subtitleMetricInputs.last)
+
+    /** Reads mpv again on the worker, waiting briefly; a core that does not answer leaves the last values. */
+    internal suspend fun refreshSubtitleTextMetrics(style: SubtitleStyleSettings): SubtitleTextMetrics? {
+        if (!initialized) return null
+        val generation = coreGeneration
+        val inputs = subtitleMetricInputs.refresh(SUBTITLE_READ_WAIT_MS) {
+            if (initialized && generation == coreGeneration) readSubtitleMetricInputs() else null
+        }
+        return subtitleTextMetrics(style, inputs)
+    }
+
+    private fun subtitleTextMetrics(style: SubtitleStyleSettings, inputs: MpvSubtitleMetricInputs?): SubtitleTextMetrics? {
+        if (!initialized || inputs == null || width <= 0 || height <= 0 || inputs.assSelected) return null
+        val fontSize = inputs.fontSize ?: return null
         val unitPx = height / MPV_SUBTITLE_REFERENCE_HEIGHT
-        val textSizePx = (fontSize / mpvLineHeightEm(style) * subtitleScale(style) * plainFontScale(style)).toFloat() * unitPx
-        val marginXPx = (mpv.getPropertyInt("sub-margin-x") ?: MPV_SUBTITLE_DEFAULT_MARGIN_X) * unitPx
+        val textSizePx =
+            (fontSize / mpvLineHeightEm(style) * subtitleScale(style, inputs) * plainFontScale(style, inputs)).toFloat() * unitPx
+        val marginXPx = (inputs.marginX ?: MPV_SUBTITLE_DEFAULT_MARGIN_X) * unitPx
         val location = IntArray(2)
         getLocationInWindow(location)
         return SubtitleTextMetrics(
@@ -819,18 +907,18 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         )
     }
 
-    private fun subtitleScale(style: SubtitleStyleSettings): Double =
-        ((if (isAssOrSsaSubtitleSelectedNow()) style.assSize else style.size) / 100.0).coerceIn(0.5, 3.0)
+    private fun subtitleScale(style: SubtitleStyleSettings, inputs: MpvSubtitleMetricInputs): Double =
+        ((if (inputs.assSelected) style.assSize else style.size) / 100.0).coerceIn(0.5, 3.0)
 
     private fun mpvLineHeightEm(style: SubtitleStyleSettings): Double =
         importedMpvSubtitleFont(context, style)?.lineHeightEm ?: style.font.mpvLineHeightEm()
 
-    private fun plainFontScale(style: SubtitleStyleSettings): Double {
-        if (isAssOrSsaSubtitleSelectedNow()) return 1.0
+    private fun plainFontScale(style: SubtitleStyleSettings, inputs: MpvSubtitleMetricInputs): Double {
+        if (inputs.assSelected) return 1.0
         val metrics = resources.displayMetrics
         return mpvPlainSubtitleScale(
             lineHeightEm = mpvLineHeightEm(style),
-            fontSize = mpv.getPropertyDouble("sub-font-size") ?: return 1.0,
+            fontSize = inputs.fontSize ?: return 1.0,
             exoTextSizePx = android.util.TypedValue.applyDimension(
                 android.util.TypedValue.COMPLEX_UNIT_SP, EXO_SUBTITLE_BASE_SP, metrics
             ).toDouble(),
@@ -839,6 +927,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         )
     }
 
+    /** Waits on mpv's core, so it runs on the mpv worker. */
     private fun isAssOrSsaSubtitleSelectedNow(): Boolean {
         if (!initialized) return false
         val trackCount = mpv.getPropertyInt("track-list/count") ?: return false
@@ -1111,6 +1200,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
             } else {
                 val forced = (mpv.getPropertyBoolean("track-list/$i/forced") == true) ||
                     listOfNotNull(title, language).any { it.contains("forced", ignoreCase = true) }
+                val hearingImpaired = mpv.getPropertyBoolean("track-list/$i/hearing-impaired") == true
                 MpvTrack(
                     id = id,
                     type = type,
@@ -1120,6 +1210,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
                     channelCount = null,
                     isSelected = false,
                     isForced = forced,
+                    isSdh = hearingImpaired || SubtitleSdh.isSdhLabel(title),
                     isExternal = external
                 )
             }
@@ -1189,11 +1280,14 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         appliedHi10pGnextSoftwareFallback = null
         cachedTrackList = null
         lastTrackSnapshot = null
+        subtitleMetricInputs.clear()
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         if (closing) return
-        super.surfaceChanged(holder, format, width, height)
+        surfaceDetach.afterDetach("surface size") {
+            if (!closing) super.surfaceChanged(holder, format, width, height)
+        }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -1202,7 +1296,11 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
             MpvWorker.shared.awaitIdle(SURFACE_CLOSE_WAIT_MS)
             return
         }
-        super.surfaceDestroyed(holder)
+        // The player can leave without a release first (Format check, Home key), so the core may still be live and
+        // stuck: the detach runs on the mpv worker and the main thread waits only briefly.
+        if (!surfaceDetach.detach(SURFACE_DETACH_WAIT_MS) { super.surfaceDestroyed(holder) }) {
+            Log.w(TAG, "MPV_SURFACE_DETACH_HUNG: libmpv did not let go of the surface in ${SURFACE_DETACH_WAIT_MS}ms")
+        }
     }
 
     override fun initOptions() {
@@ -1232,11 +1330,11 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         mpv.setOptionString("tls-verify", "yes")
         mpv.setOptionString("tls-ca-file", "${context.filesDir.path}/cacert.pem")
         mpv.setOptionString("input-default-bindings", "yes")
-        mpv.setOptionString("demuxer-max-bytes", "${64 * 1024 * 1024}")
+        mpv.setOptionString("demuxer-max-bytes", demuxerCache.aheadBytes.toString())
         // Already mpv's default, so nothing changes for other streams: stated because Usenet
         // payloads must stay in memory whatever a later default or configuration says.
         mpv.setOptionString("cache-on-disk", "no")
-        mpv.setOptionString("demuxer-max-back-bytes", "${64 * 1024 * 1024}")
+        mpv.setOptionString("demuxer-max-back-bytes", demuxerCache.backBytes.toString())
         mpv.setOptionString("keep-open", "yes")
         mpv.setOptionString("softvol", "yes")
         mpv.setOptionString("volume-max", MPV_MAX_VOLUME_PERCENT.toInt().toString())
@@ -1279,12 +1377,13 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     }
 
     private fun applyHeaders(headers: Map<String, String>) {
-        if (headers.isEmpty()) {
+        val (userAgent, otherHeaders) = extractMpvUserAgentAndHeaders(headers)
+        mpv.setPropertyString("user-agent", userAgent)
+        if (otherHeaders.isEmpty()) {
             mpv.setPropertyString("http-header-fields", "")
             return
         }
-        val raw = headers.entries
-            .filter { it.key.isNotBlank() && it.value.isNotBlank() }
+        val raw = otherHeaders.entries
             .sortedWith(compareBy({ it.key.lowercase(Locale.ROOT) }, { it.value }))
             .joinToString(separator = ",") { (key, value) ->
                 val escapedHeader = "$key: $value"
@@ -1341,37 +1440,21 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         scaleY = MPV_COVER_FALLBACK_SCALE
     }
 
+    /** From the video params mpv last reported; never waits on mpv's core. */
     private fun readVideoAspectRatio(): Float? {
         if (!initialized) return null
-
-        val directAspect = runCatching {
-            mpv.getPropertyDouble("video-out-params/aspect")
-                ?: mpv.getPropertyDouble("video-params/aspect")
-        }.getOrNull()
-        if (directAspect != null && directAspect > 0.0) {
-            return directAspect.toFloat()
-        }
-
-        val width = runCatching {
-            mpv.getPropertyInt("video-out-params/dw")
-                ?: mpv.getPropertyInt("video-params/w")
-        }.getOrNull() ?: return null
-        val height = runCatching {
-            mpv.getPropertyInt("video-out-params/dh")
-                ?: mpv.getPropertyInt("video-params/h")
-        }.getOrNull() ?: return null
-        if (width <= 0 || height <= 0) return null
-
-        return width.toFloat() / height.toFloat()
+        return mpvVideoAspect(propertyCache::double, propertyCache::long)
     }
 
     companion object {
         private const val TAG = "NuvioMpvSurfaceView"
         private const val SURFACE_CLOSE_WAIT_MS = 500L
+        private const val SURFACE_DETACH_WAIT_MS = 1_000L
         private const val START_RELEASE_WAIT_MS = 400L
         private const val MPV_SUBTITLE_REFERENCE_HEIGHT = 720f
         private const val MPV_SUBTITLE_DEFAULT_MARGIN_X = 25
         private const val MPV_SUBTITLE_INNER_PADDING_RATIO = 0.125f
+        private const val SUBTITLE_READ_WAIT_MS = 1_000L
         private const val MPV_VIDEO_OUTPUT_GPU = "gpu"
         private const val MPV_VIDEO_OUTPUT_GPU_NEXT = "gpu-next"
         private const val MPV_HWDEC_DISABLED = "no"
@@ -1419,7 +1502,8 @@ data class MpvTrack(
     val isExternal: Boolean,
     val title: String? = null,
     val sampleRate: Int? = null,
-    val role: TrackRole? = null
+    val role: TrackRole? = null,
+    val isSdh: Boolean = false
 )
 
 /**
@@ -1497,3 +1581,26 @@ internal fun clearKeyLavfOptions(clearKeys: String): String {
 }
 
 private val CLEAR_KEY_PAIR = Regex("[0-9a-f]{32}:[0-9a-f]{32}")
+
+/**
+ * Splits `User-Agent` out of [headers] so mpv receives it via its dedicated `user-agent` property
+ * (defaulting to [PlayerMediaSourceFactory.DEFAULT_USER_AGENT]) and never duplicates it inside
+ * `http-header-fields`.
+ */
+internal fun extractMpvUserAgentAndHeaders(
+    headers: Map<String, String>
+): Pair<String, Map<String, String>> {
+    var userAgent: String? = null
+    val otherHeaders = LinkedHashMap<String, String>(headers.size)
+    headers.forEach { (rawKey, rawValue) ->
+        val key = rawKey.trim()
+        val value = rawValue.trim()
+        if (key.isEmpty() || value.isEmpty()) return@forEach
+        if (key.equals("User-Agent", ignoreCase = true)) {
+            userAgent = value
+        } else {
+            otherHeaders[key] = value
+        }
+    }
+    return (userAgent ?: PlayerMediaSourceFactory.DEFAULT_USER_AGENT) to otherHeaders
+}

@@ -30,8 +30,10 @@ internal fun PlayerRuntimeController.rejectPlaceholderStream(
     cancelStartupWatchdog()
     SeekThumbnails.stopSession(handBackPlayer = false)
     runCatching { _exoPlayer?.stop() }
+    val notice = providerNoticeCard(context, reportSourceLine())
+    if (movedOnAfterProviderNotice(notice)) return
     cancelNextEpisodeAutoPlayOnFatalError()
-    val card = withSendRule(providerNoticeCard(context, reportSourceLine())) ?: return
+    val card = withSendRule(notice) ?: return
     _uiState.update {
         it.copy(
             error = card.message,
@@ -60,6 +62,6 @@ internal fun PlayerRuntimeController.offerSourcesAfterPlaceholderEnded() {
             "host=${currentStreamUrl.safeHost()}"
     )
     cancelNextEpisodeAutoPlayOnFatalError()
-    Toast.makeText(context, context.getString(R.string.player_error_placeholder_stream), Toast.LENGTH_LONG).show()
+    com.nuvio.tv.ui.components.ArcNotice.makeText(context, context.getString(R.string.player_error_placeholder_stream), Toast.LENGTH_LONG).show()
     showSourcesPanel()
 }

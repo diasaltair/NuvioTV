@@ -16,7 +16,6 @@
     <string name="backup_restore_phone_sub">Send en sikkerhedskopi fra en telefon på samme Wi-Fi</string>
     <string name="backup_newest">Nyeste: %1$s</string>
     <string name="backup_working">Sikkerhedskopierer…</string>
-    <string name="backup_restoring">Gendanner…</string>
     <string name="backup_saved_title">Sikkerhedskopi gemt</string>
     <string name="backup_saved_where">%1$s i Downloads</string>
     <string name="backup_part_profiles">Profiler</string>
@@ -41,7 +40,7 @@
     <string name="backup_phone_save_instruction">Scan med en telefon på samme Wi-Fi, eller åbn adressen på en computer. Tryk derefter på Download, og gem filen et sikkert sted.</string>
     <string name="backup_phone_restore_instruction">Scan med en telefon på samme Wi-Fi, eller åbn adressen på en computer. Vælg derefter din sikkerhedskopi. Arc fortsætter her, når den ankommer.</string>
     <string name="backup_choose_title">Vælg en sikkerhedskopi</string>
-    <string name="backup_choose_none">Arc kan ikke se nogen sikkerhedskopier på denne boks. Efter en geninstallation kan du sende en fra din telefon i stedet.</string>
+    <string name="backup_choose_none">Arc kan kun se sikkerhedskopier, som denne installation har gemt på denne boks. En fil kopieret fra en anden boks, eller gemt før en geninstallation, vises måske ikke. Send den fra din telefon eller computer i stedet.</string>
     <string name="backup_restore_title">Hvad skal gendannes?</string>
     <string name="backup_restore_from">Sikkerhedskopi fra %1$s. Lavet på: %2$s</string>
     <string name="backup_restore_note">Gendannelse erstatter disse indstillinger på denne boks, og derefter genstarter Arc. Når du er logget ind, sender din Nuvio-konto derefter sine synkroniserede indstillinger til dine andre enheder.</string>
@@ -81,4 +80,5 @@
     <string name="backup_web_sent">Sendt. Fortsæt på TV\'et.</string>
     <string name="backup_web_not_backup">Filen er ikke en Arc-sikkerhedskopi.</string>
     <string name="backup_web_failed">Filen kunne ikke sendes. Prøv igen.</string>
+    <string name="backup_trakt_sign_in_again">Dit Trakt-login bliver på den enhed, sikkerhedskopien kom fra. Log ind på Trakt her under Indstillinger > Tracking.</string>
 </resources>

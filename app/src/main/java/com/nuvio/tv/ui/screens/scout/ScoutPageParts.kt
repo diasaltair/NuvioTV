@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,6 +74,8 @@ import com.nuvio.tv.ui.screens.home.MODERN_LANDSCAPE_LOGO_GRADIENT
 import com.nuvio.tv.ui.theme.NuvioTheme
 import com.nuvio.tv.ui.v2.appearance.LocalV2Appearance
 import com.nuvio.tv.ui.v2.components.GlassRole
+import com.nuvio.tv.ui.v2.components.arcSurfaceColor
+import com.nuvio.tv.ui.v2.components.arcTileBorder
 import com.nuvio.tv.ui.v2.components.nuvioGlass
 import com.nuvio.tv.ui.v2.components.nuvioV2Focus
 import kotlinx.coroutines.launch
@@ -89,12 +92,19 @@ internal fun BoxScope.ScoutBackdrop(picture: String?, wide: Boolean = false) {
     val model = remember(context, picture) {
         picture?.let { ImageRequest.Builder(context).data(sizedHomeArtworkUrl(it, SCOUT_BACKDROP_WIDTH)).crossfade(true).build() }
     }
+    val shownUrl = model?.data as? String
+    // A tile without a picture keeps the last colour, so it does not blink while focus passes over.
+    var lastUrl by remember { mutableStateOf(shownUrl) }
+    LaunchedEffect(shownUrl) { if (shownUrl != null) lastUrl = shownUrl }
+    (shownUrl ?: lastUrl)?.let { com.nuvio.tv.ui.v2.appearance.ObserveArtworkAccent("scout", it) }
+    val accentState = com.nuvio.tv.ui.v2.appearance.LocalArtworkAccent.current
     AsyncImage(
         model = model,
         contentDescription = null,
         contentScale = ContentScale.Crop,
         alignment = BiasAlignment(0f, -.4f),
-        modifier = Modifier.matchParentSize()
+        modifier = Modifier.matchParentSize(),
+        onSuccess = { accentState?.imageLoaded(shownUrl) }
     )
     val across = if (wide) {
         listOf(0f to page.copy(alpha = .98f), .56f to page.copy(alpha = .93f), .74f to page.copy(alpha = .55f), .92f to page.copy(alpha = .08f), 1f to page.copy(alpha = .08f))
@@ -301,7 +311,8 @@ internal fun ScoutWideTile(
     onLongClick: (() -> Unit)? = null,
     onFocused: () -> Unit = {},
     badge: String? = null,
-    corner: (@Composable BoxScope.() -> Unit)? = null
+    corner: (@Composable BoxScope.() -> Unit)? = null,
+    rank: Int? = null
 ) {
     val v2 = LocalV2Appearance.current != null
     val shape = RoundedCornerShape(NuvioTheme.radii.md)
@@ -318,8 +329,9 @@ internal fun ScoutWideTile(
             .nuvioV2Focus(focused, shape, stationary = true),
         shape = CardDefaults.shape(shape),
         scale = CardDefaults.scale(focusedScale = 1f),
-        colors = CardDefaults.colors(containerColor = NuvioTheme.colors.BackgroundCard, focusedContainerColor = NuvioTheme.colors.BackgroundCard),
+        colors = CardDefaults.colors(containerColor = arcSurfaceColor(NuvioTheme.colors.BackgroundCard), focusedContainerColor = arcSurfaceColor(NuvioTheme.colors.BackgroundCard)),
         border = CardDefaults.border(
+            border = if (picture == null) arcTileBorder(shape) else Border.None,
             focusedBorder = if (v2) Border.None else Border(NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs), shape = shape)
         )
     ) {
@@ -344,22 +356,37 @@ internal fun ScoutWideTile(
                 )
             }
             corner?.invoke(this)
-            Column(Modifier.align(Alignment.BottomStart).padding(NuvioTheme.spacing.md)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = NuvioTheme.colors.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (!line.isNullOrBlank()) {
+            Row(
+                modifier = Modifier.align(Alignment.BottomStart).padding(NuvioTheme.spacing.md),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
+            ) {
+                rank?.let {
+                    val style = MaterialTheme.typography.displayMedium
                     Text(
-                        text = line,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = NuvioTheme.colors.TextPrimary.copy(alpha = .85f),
+                        text = String.format(java.util.Locale.getDefault(), "%d", it),
+                        style = style.copy(lineHeight = style.fontSize),
+                        color = NuvioTheme.colors.Secondary,
+                        maxLines = 1
+                    )
+                }
+                Column {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = NuvioTheme.colors.TextPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (!line.isNullOrBlank()) {
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NuvioTheme.colors.TextPrimary.copy(alpha = .85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }

@@ -1,5 +1,7 @@
 package com.nuvio.tv.ui.screens.player
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -37,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -52,6 +55,9 @@ import androidx.tv.material3.Border
 import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import com.nuvio.tv.R
 import com.nuvio.tv.core.player.thumbnail.SeekThumbnails
 import com.nuvio.tv.ui.components.FocusScrollingText
@@ -62,6 +68,8 @@ import com.nuvio.tv.ui.v2.components.nuvioControlSurface
 import com.nuvio.tv.ui.v2.player.v2PlayerPanel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import com.nuvio.tv.ui.v2.components.arcSurface
+import com.nuvio.tv.ui.v2.components.SurfaceKind
 
 /** "Chapter 3: Name", or "Chapter 3" when the file only numbers it. */
 @Composable
@@ -105,11 +113,16 @@ internal fun Modifier.chapterGaps(fractions: List<Float>): Modifier =
 internal fun ChaptersSidePanel(
     chapters: List<PlayerChapter>,
     currentPositionMs: Long,
+    backdropUrl: String?,
     onChapterSelected: (PlayerChapter) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val currentIndex = remember(chapters) { PlayerChapters.indexAt(chapters, currentPositionMs).coerceAtLeast(0) }
+    val context = LocalContext.current
+    val backdrop = remember(context, backdropUrl) {
+        backdropUrl?.takeIf { it.isNotBlank() }?.let { ImageRequest.Builder(context).data(it).crossfade(true).build() }
+    }
     val focusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = (currentIndex - 1).coerceAtLeast(0))
     LaunchedEffect(Unit) {
@@ -121,7 +134,7 @@ internal fun ChaptersSidePanel(
             .fillMaxHeight()
             .width(520.dp)
             .clip(RoundedCornerShape(topStart = NuvioTheme.spacing.lg, bottomStart = NuvioTheme.spacing.lg))
-            .then(if (v2) Modifier.v2PlayerPanel() else Modifier.background(NuvioTheme.colors.BackgroundElevated))
+            .then(if (v2) Modifier.v2PlayerPanel() else Modifier.arcSurface(SurfaceKind.PLAYER_PANEL, RoundedCornerShape(topStart = NuvioTheme.spacing.lg, bottomStart = NuvioTheme.spacing.lg), NuvioTheme.colors.BackgroundElevated))
     ) {
         Column(modifier = Modifier.padding(NuvioTheme.spacing.xl)) {
             Row(
@@ -153,6 +166,7 @@ internal fun ChaptersSidePanel(
                     ChapterItem(
                         chapter = chapter,
                         isCurrent = index == currentIndex,
+                        backdrop = backdrop,
                         modifier = if (index == currentIndex) Modifier.focusRequester(focusRequester) else Modifier,
                         onClick = { onChapterSelected(chapter) }
                     )
@@ -168,6 +182,7 @@ internal fun ChaptersSidePanel(
 private fun ChapterItem(
     chapter: PlayerChapter,
     isCurrent: Boolean,
+    backdrop: ImageRequest?,
     modifier: Modifier,
     onClick: () -> Unit
 ) {
@@ -187,15 +202,17 @@ private fun ChapterItem(
         modifier = modifier
             .fillMaxWidth()
             .onFocusChanged { isFocused = it.isFocused }
-            .nuvioControlSurface(shape),
+            .nuvioControlSurface(shape)
+            .then(with(com.nuvio.tv.ui.v2.components.ObsidianGlass) { Modifier.originalCutRing(shape, { isFocused }, originalCutRing()) }),
         colors = CardDefaults.colors(
             containerColor = if (v2) {
                 if (isCurrent) NuvioTheme.colors.Secondary.copy(alpha = .12f) else Color.Transparent
-            } else NuvioTheme.colors.BackgroundCard,
-            focusedContainerColor = if (v2) Color.Transparent else NuvioTheme.colors.FocusBackground
+            } else com.nuvio.tv.ui.v2.components.arcControlRestFill(NuvioTheme.colors.BackgroundCard),
+            focusedContainerColor = if (v2) Color.Transparent else com.nuvio.tv.ui.v2.components.arcControlFocusFill(NuvioTheme.colors.FocusBackground)
         ),
         border = if (v2) CardDefaults.border(border = Border.None, focusedBorder = Border.None) else CardDefaults.border(
-            focusedBorder = Border(border = BorderStroke(NuvioTheme.spacing.xxs, Color.White), shape = shape)
+            border = Border(border = BorderStroke(1.dp, com.nuvio.tv.ui.v2.components.arcControlLine(Color.Transparent)), shape = shape),
+            focusedBorder = Border(border = BorderStroke(NuvioTheme.spacing.xxs, com.nuvio.tv.ui.v2.components.arcOwnRing(Color.White)), shape = shape)
         ),
         scale = CardDefaults.scale(focusedScale = if (v2) 1f else 1.01f),
         shape = CardDefaults.shape(shape = shape)
@@ -212,11 +229,25 @@ private fun ChapterItem(
                     .width(130.dp)
                     .height(73.dp)
                     .clip(RoundedCornerShape(NuvioTheme.radii.md))
-                    .background(NuvioTheme.colors.SurfaceVariant)
+                    .background(com.nuvio.tv.ui.v2.components.arcSurfaceColor(NuvioTheme.colors.SurfaceVariant))
             ) {
-                painter?.let {
-                    Image(it, contentDescription = null, contentScale = ContentScale.Crop,
+                // Without a thumbnail (thumbnails off, not made yet, or none for this stream) the title's artwork shows.
+                val thumb = painter
+                val thumbAlpha = remember(chapter.startMs) { Animatable(0f) }
+                var thumbShown by remember(chapter.startMs) { mutableStateOf(false) }
+                LaunchedEffect(thumb != null) {
+                    if (thumb != null) {
+                        thumbAlpha.animateTo(1f, tween(THUMB_FADE_MS))
+                        thumbShown = true
+                    }
+                }
+                if (!thumbShown && backdrop != null) {
+                    AsyncImage(model = backdrop, contentDescription = null, contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize())
+                }
+                if (thumb != null) {
+                    Image(thumb, contentDescription = null, contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().graphicsLayer { alpha = thumbAlpha.value })
                 }
                 Box(
                     modifier = Modifier
@@ -243,14 +274,14 @@ private fun ChapterItem(
                     Text(
                         text = if (chapter.title != null) stringResource(R.string.player_chapter_number, chapter.number) else "",
                         style = MaterialTheme.typography.bodySmall,
-                        color = NuvioTheme.extendedColors.textSecondary,
+                        color = com.nuvio.tv.ui.v2.components.arcOriginalFocusContent(isFocused, NuvioTheme.extendedColors.textSecondary),
                         maxLines = 1
                     )
                     if (isCurrent) {
                         Text(
                             text = (if (chapter.title != null) " • " else "") + stringResource(R.string.player_chapter_now_playing),
                             style = MaterialTheme.typography.labelMedium,
-                            color = NuvioTheme.colors.Secondary,
+                            color = com.nuvio.tv.ui.v2.components.arcOriginalFocusContent(isFocused, NuvioTheme.colors.Secondary),
                             maxLines = 1
                         )
                     }
@@ -260,13 +291,15 @@ private fun ChapterItem(
                     focused = isFocused,
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 2,
-                    color = NuvioTheme.colors.TextPrimary,
+                    color = com.nuvio.tv.ui.v2.components.arcOriginalFocusContent(isFocused, NuvioTheme.colors.TextPrimary),
                     startDelayMillis = 800L
                 )
             }
         }
     }
 }
+
+private const val THUMB_FADE_MS = 200
 
 /** Chapter starts as shares of the timeline; empty without chapters. */
 @Composable

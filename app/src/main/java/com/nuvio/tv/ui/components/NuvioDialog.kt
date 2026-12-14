@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +45,8 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.nuvio.tv.ui.screens.ambient.AmbientDialogEffect
+import com.nuvio.tv.ui.v2.components.arcSurface
+import com.nuvio.tv.ui.v2.components.SurfaceKind
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -64,6 +67,8 @@ fun NuvioDialog(
     backgroundContent: @Composable BoxScope.() -> Unit = {},
     /** V2 only: a near solid surface when the box draws no blur, so the page behind never shows through the text. */
     solidWithoutBlur: Boolean = true,
+    /** Another pop-up is open on top of this one: show this one soft until it closes. */
+    covered: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
     var isReady by remember { mutableStateOf(!suppressFirstKeyUp) }
@@ -75,13 +80,11 @@ fun NuvioDialog(
     } else resources.displayMetrics.heightPixels
     val maxDialogHeight = (with(dialogDensity) { dialogWindowHeightPx.toDp() } - NuvioTheme.spacing.xxxl).coerceAtLeast(320.dp)
     val containerShape = RoundedCornerShape(containerCornerRadius)
-    val solid = solidWithoutBlur && !com.nuvio.tv.ui.v2.quality.LocalGlassTokens.current.liveBlur
-    val backgroundModifier = if (v2) {
-        Modifier.nuvioGlass(GlassRole.MODAL, shape = containerShape, neutralBackdrop = solid)
-    } else if (containerBrush == null) {
-        Modifier.background(Color.Black.copy(alpha = 0.85f), containerShape)
-    } else {
-        Modifier.background(containerBrush, containerShape)
+
+    val pageCover = com.nuvio.tv.ui.v2.components.LocalPopupGlassBackdrop.current
+    DisposableEffect(pageCover) {
+        pageCover?.cover()
+        onDispose { pageCover?.uncover() }
     }
 
     Dialog(
@@ -97,6 +100,15 @@ fun NuvioDialog(
                 (com.nuvio.tv.ui.v2.components.LocalPopupGlassBackdrop.current?.state
                     ?: com.nuvio.tv.ui.v2.components.LocalGlassBackdrop.current)
         ) {
+            // Built in the dialog's own window, so the glass knows it sits above the page and may take the lens.
+            val solid = solidWithoutBlur && !com.nuvio.tv.ui.v2.quality.LocalGlassTokens.current.liveBlur
+            val backgroundModifier = if (v2) {
+                Modifier.nuvioGlass(GlassRole.MODAL, shape = containerShape, neutralBackdrop = solid)
+            } else if (containerBrush == null) {
+                Modifier.arcSurface(SurfaceKind.POPUP, containerShape, Color.Black.copy(alpha = 0.85f))
+            } else {
+                Modifier.background(containerBrush, containerShape)
+            }
             Box(
                 modifier = Modifier
                     .width(width)
@@ -126,6 +138,7 @@ fun NuvioDialog(
                 backgroundContent()
                 Column(
                     modifier = Modifier
+                        .softWhenCovered(covered)
                         .fillMaxWidth()
                         .padding(contentPadding),
                     verticalArrangement = Arrangement.spacedBy(contentSpacing)
@@ -145,7 +158,7 @@ fun NuvioDialog(
                     if (subtitle != null) {
                         Text(
                             text = subtitle,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodyMedium.copy(textDirection = subtitle.contentTextDirection()),
                             color = NuvioTheme.colors.TextSecondary
                         )
                     }
@@ -153,6 +166,8 @@ fun NuvioDialog(
                     content()
                 }
             }
+            // A notice raised while this pop-up is open shows above it, not behind it.
+            ArcNoticeHost()
         }
     }
 }

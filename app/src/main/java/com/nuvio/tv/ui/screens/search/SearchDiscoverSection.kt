@@ -65,6 +65,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import com.nuvio.tv.ui.util.RtlKeyUtils
 import com.nuvio.tv.ui.util.contentTextDirection
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -91,6 +92,10 @@ import com.nuvio.tv.ui.util.dpadVerticalFastScroll
 import com.nuvio.tv.ui.util.formatAddonTypeLabel
 import com.nuvio.tv.ui.util.localizedContentType
 import com.nuvio.tv.ui.util.localizedGenreLabel
+import com.nuvio.tv.ui.v2.components.arcSurface
+import com.nuvio.tv.ui.v2.components.arcLook
+import com.nuvio.tv.ui.v2.components.SurfaceKind
+import com.nuvio.tv.ui.v2.components.ArcLook
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -468,12 +473,12 @@ private fun DiscoverDropdownPicker(
             modifier = Modifier
                 .width(with(LocalDensity.current) { anchorSize.width.toDp() })
                 .heightIn(max = 320.dp)
-                .then(if (LocalV2Appearance.current != null) Modifier.nuvioGlass(GlassRole.PANEL, shape = RoundedCornerShape(14.dp)) else Modifier),
+                .then(if (arcLook() != ArcLook.STANDARD) Modifier.arcSurface(SurfaceKind.PANEL, RoundedCornerShape(14.dp), NuvioTheme.colors.BackgroundCard) else Modifier),
             shape = RoundedCornerShape(14.dp),
-            containerColor = if (LocalV2Appearance.current != null) Color.Transparent else NuvioTheme.colors.BackgroundCard,
+            containerColor = if (arcLook() != ArcLook.STANDARD) Color.Transparent else NuvioTheme.colors.BackgroundCard,
             tonalElevation = NuvioTheme.spacing.none,
             shadowElevation = NuvioTheme.spacing.sm,
-            border = BorderStroke(NuvioTheme.spacing.hairline, NuvioTheme.colors.Border)
+            border = if (arcLook() != ArcLook.STANDARD) null else BorderStroke(NuvioTheme.spacing.hairline, NuvioTheme.colors.Border)
         ) {
             options.forEach { option ->
                 val isSelected = option.value == selectedValue
@@ -813,6 +818,9 @@ private fun DiscoverActionCard(
     }
     val cardDepthStyle = LocalCardDepthStyle.current
     val globalLandscape = com.nuvio.tv.ui.components.LocalLandscapePosterMode.current
+    val endKey = RtlKeyUtils.endDpadKey(
+        androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    )
 
     Column(
         modifier = modifier.then(if (globalLandscape) Modifier.fillMaxWidth() else Modifier.width(posterCardStyle.width))
@@ -829,7 +837,7 @@ private fun DiscoverActionCard(
                 .onPreviewKeyEvent { event ->
                     actionType != DiscoverGridAction.None &&
                         event.nativeKeyEvent.action == AndroidKeyEvent.ACTION_DOWN &&
-                        event.nativeKeyEvent.keyCode == AndroidKeyEvent.KEYCODE_DPAD_RIGHT
+                        event.nativeKeyEvent.keyCode == endKey
                 }
                 .onFocusChanged { state -> if (state.isFocused) onFocused() }
                 .then(

@@ -8,8 +8,10 @@ import android.util.Log
 import com.nuvio.tv.data.local.AudioOutputChannels
 import com.nuvio.tv.ui.screens.player.iec.LiveDirectAudioPlayback
 import com.nuvio.tv.ui.screens.player.iec.PlatformIecAudioTrackFactory
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Debounce window so flapping add/remove events coalesce into one route decision. */
 private const val AUDIO_ROUTE_CHANGE_DEBOUNCE_MS = 700L
@@ -82,14 +84,12 @@ internal suspend fun PlayerRuntimeController.applyStoredAudioDelayForCurrentRout
     val route = AudioOutputRouteDetector.detect(context) ?: return
     currentAudioOutputRoute = route
 
-    val storedDelayMs = audioDelayRouteDataStore.loadDelayMs(route.key) ?: 0
+    val formatClass = knownAudioDelayFormatClassFor(route)
+    val storedDelayMs = loadStoredAudioDelayMs(route.key, formatClass)
     audioDelayParts = audioDelayParts.withDevice(storedDelayMs)
+    audioDelayAppliedClass = formatClass
     applyEffectiveAudioDelay()
-    Log.d(
-        PlayerRuntimeController.TAG,
-        "Applied audio delay ${storedDelayMs}ms (+${audioDelayParts.streamMs}ms from stream, " +
-            "${audioDelayParts.sessionAdjustMs}ms manual on stream) for route=${route.key}"
-    )
+    logAppliedAudioDelay(storedDelayMs, route.key, formatClass)
 }
 
 internal fun PlayerRuntimeController.persistAudioDelayForCurrentRoute(delayMs: Int) {
@@ -97,9 +97,88 @@ internal fun PlayerRuntimeController.persistAudioDelayForCurrentRoute(delayMs: I
 
     val route = AudioOutputRouteDetector.detect(context) ?: currentAudioOutputRoute ?: return
     currentAudioOutputRoute = route
+    val formatClass = knownAudioDelayFormatClassFor(route)
     scope.launch {
-        audioDelayRouteDataStore.saveDelayMs(route.key, delayMs)
+        audioDelayRouteDataStore.saveDelayMs(
+            route.key,
+            delayMs,
+            classKey = formatClass?.let { audioDelayClassKey(route.key, it) },
+            otherClassKey = formatClass?.let { audioDelayClassKey(route.key, it.other) }
+        )
     }
+}
+
+/**
+ * The output was opened or changed: when it now carries PCM instead of a bitstream or the other way round, the delay
+ * saved for that class on this route replaces the device part. The stream part and the tweak on the stream stay.
+ */
+internal fun PlayerRuntimeController.refreshAudioDelayFormatClass(reason: String) {
+    if (isReleasingPlayer) return
+    val player = audioDelayClassPlayer() ?: return
+    val route = currentAudioOutputRoute ?: return
+    val resolvedClass = if (player is NuvioMpvSurfaceView) {
+        resolveMpvAudioDelayFormatClass(route.isBluetooth, player.audioOutputFormatName())
+    } else {
+        val sink = playbackSpeedAwareAudioSink ?: return
+        resolveAudioDelayFormatClass(
+            isBluetooth = route.isBluetooth,
+            outputConfigured = sink.activeInputFormat != null,
+            iecActive = sink.isIecHbrActive(),
+            iecOpenPending = sink.iecOpenPending(),
+            directPassthrough = sink.isDirectPlaybackActive()
+        )
+    }
+    val formatClass = resolvedClass ?: return
+    audioDelayFormatReading = AudioDelayClassReading(route.key, formatClass)
+    if (!rememberAudioDelayPerDeviceEnabled) return
+    if (!shouldReapplyAudioDelayClass(audioDelayAppliedClass, formatClass)) return
+    val stream = currentStreamUrl
+    val partsBefore = audioDelayParts
+    audioDelayClassJob?.cancel()
+    audioDelayClassJob = scope.launch {
+        val storedDelayMs = loadStoredAudioDelayMs(route.key, formatClass)
+        val current = audioDelayClassReadStillCurrent(
+            player, audioDelayClassPlayer(), stream, currentStreamUrl, route.key, currentAudioOutputRoute?.key
+        )
+        if (!current || audioDelayFormatReading?.formatClass != formatClass) return@launch
+        if (audioDelayParts != partsBefore) return@launch
+        audioDelayParts = audioDelayParts.withDevice(storedDelayMs)
+        audioDelayAppliedClass = formatClass
+        applyEffectiveAudioDelay()
+        logAppliedAudioDelay(storedDelayMs, route.key, formatClass, reason)
+    }
+}
+
+/** The player a class reading belongs to: the ExoPlayer instance, or the mpv view that plays the current stream. */
+private fun PlayerRuntimeController.audioDelayClassPlayer(): Any? = if (isUsingMpvEngine()) mpvView else _exoPlayer
+
+private fun PlayerRuntimeController.knownAudioDelayFormatClassFor(route: AudioOutputRoute): AudioDelayFormatClass? =
+    knownAudioDelayFormatClass(
+        routeKey = route.key,
+        isBluetooth = route.isBluetooth,
+        reading = audioDelayFormatReading
+    )
+
+private suspend fun PlayerRuntimeController.loadStoredAudioDelayMs(
+    routeKey: String,
+    formatClass: AudioDelayFormatClass?
+): Int {
+    val classMs = formatClass?.let { audioDelayRouteDataStore.loadDelayMs(audioDelayClassKey(routeKey, it)) }
+    return resolveStoredAudioDelayMs(classMs, audioDelayRouteDataStore.loadDelayMs(routeKey))
+}
+
+private fun PlayerRuntimeController.logAppliedAudioDelay(
+    storedDelayMs: Int,
+    routeKey: String,
+    formatClass: AudioDelayFormatClass?,
+    reason: String? = null
+) {
+    Log.d(
+        PlayerRuntimeController.TAG,
+        "Applied audio delay ${storedDelayMs}ms (+${audioDelayParts.streamMs}ms from stream, " +
+            "${audioDelayParts.sessionAdjustMs}ms manual on stream) for route=$routeKey " +
+            "class=${audioDelayClassLogName(formatClass)}" + (reason?.let { " after $it" } ?: "")
+    )
 }
 
 internal fun PlayerRuntimeController.registerAudioDelayRouteCallback() {
@@ -148,9 +227,36 @@ internal fun PlayerRuntimeController.rearmOutputChecksForNewPlayer() {
     LiveDirectAudioPlayback.noteOwnTrackClosed()
     PlatformIecAudioTrackFactory.invalidateIec61937ProbeMemo()
     noteOutputChangeForTunnelWatch()
+    forgetAudioDelayFormatReading()
+    audioDelayAppliedClass = null
+}
+
+/** mpv opens each file on the same core, so a reading taken for the last file is dropped when the next one starts. */
+internal fun PlayerRuntimeController.forgetAudioDelayFormatReading() {
+    audioDelayClassJob?.cancel()
+    audioDelayClassJob = null
+    audioDelayFormatReading = null
+}
+
+/** An output that needed the plain writer in an earlier run starts on it; a new trip is saved for the route. */
+internal suspend fun PlayerRuntimeController.restoreIecPlainWriterForRoute() {
+    val routeKey = currentAudioOutputRoute?.key
+    if (routeKey == null) {
+        PlatformIecAudioTrackFactory.clearPlainWriterMarkedListener(this)
+        return
+    }
+    PlatformIecAudioTrackFactory.setPlainWriterMarkedListener(this) {
+        scope.launch { playerSettingsDataStore.rememberIecPlainWriterRoute(routeKey) }
+    }
+    val saved = runCatching { playerSettingsDataStore.iecPlainWriterRoutes() }.getOrDefault(emptySet())
+    if (routeKey in saved) {
+        PlatformIecAudioTrackFactory.restoreIecPlainWriter()
+        Log.i(PlayerRuntimeController.TAG, "IEC plain writer remembered for route=$routeKey")
+    }
 }
 
 internal fun PlayerRuntimeController.unregisterAudioDelayRouteCallback(offMain: Boolean = false) {
+    PlatformIecAudioTrackFactory.clearPlainWriterMarkedListener(this)
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
     val callback = audioOutputRouteCallback ?: return
     val audioManager = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? AudioManager ?: return
@@ -198,8 +304,13 @@ private fun PlayerRuntimeController.onAudioOutputRouteMaybeChanged(
         delay(AUDIO_ROUTE_CHANGE_DEBOUNCE_MS)
         if (isReleasingPlayer) return@launch
 
-        val oldRoute = currentAudioOutputRoute
-        val newRoute = AudioOutputRouteDetector.detect(context)
+        val oldRoute = audioRouteChangeFromRoute ?: currentAudioOutputRoute
+        audioRouteChangeFromRoute = oldRoute
+        val newRoute = audioServiceRead { AudioOutputRouteDetector.detect(context) }
+        if (isReleasingPlayer) {
+            audioRouteChangeFromRoute = null
+            return@launch
+        }
         if (newRoute != null) {
             currentAudioOutputRoute = newRoute
         }
@@ -207,23 +318,26 @@ private fun PlayerRuntimeController.onAudioOutputRouteMaybeChanged(
         saveAudioRefusalEvidence()
         AudioChainProbe.invalidate()
         PlatformIecAudioTrackFactory.invalidateIec61937ProbeMemo(routeChanged = true)
+        restoreIecPlainWriterForRoute()
         applySurroundResolutionInPlace(reason)
 
         if (rememberAudioDelayPerDeviceEnabled) {
             applyStoredAudioDelayForCurrentRouteIfEnabled()
         }
 
+        audioRouteChangeFromRoute = null
         val wasBluetooth = oldRoute?.isBluetooth == true
         val isBluetooth = (newRoute ?: currentAudioOutputRoute)?.isBluetooth == true
-        when (
-            decideBluetoothRoutePlaybackAction(
-                wasBluetooth = wasBluetooth,
-                isBluetooth = isBluetooth,
-                usingMpv = isUsingMpvEngine(),
-                oldRouteKey = oldRoute?.key,
-                newRouteKey = (newRoute ?: currentAudioOutputRoute)?.key
-            )
-        ) {
+        val action = decideBluetoothRoutePlaybackAction(
+            wasBluetooth = wasBluetooth,
+            isBluetooth = isBluetooth,
+            usingMpv = isUsingMpvEngine(),
+            oldRouteKey = oldRoute?.key,
+            newRouteKey = (newRoute ?: currentAudioOutputRoute)?.key
+        )
+        // mpv's output is reopened below; its format is read once the reopened output reports it.
+        if (action != BluetoothRoutePlaybackAction.UPDATE_MPV_IN_PLACE) refreshAudioDelayFormatClass("route change")
+        when (action) {
             BluetoothRoutePlaybackAction.NONE -> {
                 Log.d(
                     PlayerRuntimeController.TAG,
@@ -232,7 +346,7 @@ private fun PlayerRuntimeController.onAudioOutputRouteMaybeChanged(
                 if (reason == "added" && !isBluetooth) schedulePassthroughReturnCheck("device added")
             }
             BluetoothRoutePlaybackAction.UPDATE_SINK_IN_PLACE -> {
-                if (_exoPlayer == null) return@launch
+                if (_exoPlayer == null || isReleasingPlayer) return@launch
                 Log.i(
                     PlayerRuntimeController.TAG,
                     "Bluetooth media route changed $wasBluetooth → $isBluetooth after device $reason; " +
@@ -247,6 +361,7 @@ private fun PlayerRuntimeController.onAudioOutputRouteMaybeChanged(
                         "updating MPV stereo/delay in place (player stays running)"
                 )
                 applyMpvBluetoothAudioRouteInPlace(isBluetooth)
+                refreshAudioDelayFormatClass("route change")
             }
         }
     }
@@ -261,21 +376,40 @@ internal fun PlayerRuntimeController.schedulePassthroughReturnCheck(reason: Stri
     if (_exoPlayer == null || isUsingMpvEngine()) return
     passthroughReturnCheckJob?.cancel()
     passthroughReturnCheckJob = scope.launch {
-        if (rebuildForReturnedPassthroughIfNeeded(reason)) return@launch
+        if (checkReturnedPassthrough(reason)) return@launch
         delay(PassthroughOutputReturn.SECOND_CHECK_DELAY_MS)
-        rebuildForReturnedPassthroughIfNeeded("$reason, second check")
+        checkReturnedPassthrough("$reason, second check")
     }
 }
 
-private fun PlayerRuntimeController.rebuildForReturnedPassthroughIfNeeded(reason: String): Boolean {
+/** True when the output read in the background still belongs to the player and stream it was read for. */
+internal fun passthroughReadStillCurrent(
+    playerBefore: Any?,
+    playerNow: Any?,
+    streamBefore: String?,
+    streamNow: String?
+): Boolean = playerBefore != null && playerBefore === playerNow && streamBefore == streamNow
+
+private suspend fun PlayerRuntimeController.checkReturnedPassthrough(reason: String): Boolean {
+    if (isUsingMpvEngine()) return false
+    val player = _exoPlayer ?: return false
+    val stream = currentStreamUrl
+    val (bluetooth, live) = withContext(Dispatchers.IO) {
+        val bluetooth = AudioOutputRouteDetector.isBluetoothMediaOutput(context)
+        bluetooth to if (bluetooth) emptySet() else PassthroughOutputReturn.liveEncodings(context)
+    }
+    if (!passthroughReadStillCurrent(player, _exoPlayer, stream, currentStreamUrl)) return false
+    if (bluetooth) return false
+    return rebuildForReturnedPassthroughIfNeeded(reason, live)
+}
+
+private fun PlayerRuntimeController.rebuildForReturnedPassthroughIfNeeded(reason: String, live: Set<Int>): Boolean {
     if (isReleasingPlayer || isInBackground || playbackRecoveryJob?.isActive == true) return false
     if (isUsingMpvEngine()) return false
     val player = _exoPlayer ?: return false
     val sink = playbackSpeedAwareAudioSink ?: return false
     val format = player.audioFormat ?: return false
     val encoding = PassthroughOutputReturn.encodingOf(format) ?: return false
-    if (AudioOutputRouteDetector.isBluetoothMediaOutput(context)) return false
-    val live = PassthroughOutputReturn.liveEncodings(context)
     val rebuildsSoFar = passthroughReturnRebuilds[currentStreamUrl] ?: 0
     val rebuild = PassthroughOutputReturn.shouldRebuild(
         encoding = encoding,
@@ -342,9 +476,8 @@ internal fun PlayerRuntimeController.applyBluetoothAudioRouteInPlace(isBluetooth
         ffmpegAudioRenderer?.setDownmixNormalizationEnabled(false)
     }
 
-    sink?.notifyAudioProcessingRequirementChanged()
     _exoPlayer?.let { player ->
-        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().build()
+        reselectForAudioChange(player)
         if (!wasPlaying || userPausedManually) {
             player.playWhenReady = false
             player.pause()

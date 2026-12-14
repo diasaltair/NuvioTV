@@ -83,6 +83,16 @@ object BufferSizing {
     private const val MIN_BACK_BUFFER_BYTES_PER_SECOND = 1L * MB
     /** Buffer ahead that the back buffer always leaves room for. */
     const val MIN_AHEAD_MS = 5_000L
+    private const val MIN_AHEAD_SPARE_BYTES = 32L * MB
+
+    /**
+     * Loading for buffered time past the budget stops here: twice the budget (at least 32 MB over it) plus the back
+     * buffer. A track that gives no samples near the play position keeps the buffered time short however much is held.
+     */
+    fun minAheadCeilingBytes(budgetBytes: Long, backBufferBytes: Long): Long {
+        val budget = budgetBytes.coerceAtLeast(0L)
+        return maxOf(2 * budget, budget + MIN_AHEAD_SPARE_BYTES) + backBufferBytes.coerceAtLeast(0L)
+    }
 
     fun autoBufferMbForRam(totalMem: Long): Int = when {
         totalMem <= 0L -> BUFFER_2GB_BOX_MB
@@ -163,6 +173,55 @@ object BufferSizing {
 
     private val UHD = Regex("""2160p|\buhd\b|\b4k\b""", RegexOption.IGNORE_CASE)
 
+    /** MPV's demuxer cache: [aheadBytes] read ahead of the play position, [backBytes] kept behind it. */
+    data class MpvCache(val aheadBytes: Long, val backBytes: Long) {
+        val totalMb: Long get() = (aheadBytes + backBytes) / MB
+        fun describe(): String = "${aheadBytes / MB}+${backBytes / MB} MB"
+    }
+
+    const val MPV_CACHE_AHEAD_MB = 64
+    const val MPV_CACHE_BACK_MB = 64
+    val MPV_CACHE_DEFAULT = MpvCache(MPV_CACHE_AHEAD_MB * MB, MPV_CACHE_BACK_MB * MB)
+
+    /**
+     * Only small boxes with a known size and the automatic buffer size their MPV cache; a size the viewer set by hand,
+     * an unknown box and every box from [SMALL_BOX_RAM_BYTES] up keep [MPV_CACHE_DEFAULT].
+     */
+    fun mpvCacheFollowsBox(totalMem: Long, automatic: Boolean): Boolean =
+        automatic && totalMem > 0L && isSmallBox(totalMem)
+
+    /**
+     * MPV's cache on this box: the box's automatic buffer (never more than [MPV_CACHE_DEFAULT]) lowered to what is
+     * free at the film's start, with the same floor and decoder reserve as the ExoPlayer buffer. Once lowered, the
+     * part ahead is filled first, up to [MPV_CACHE_AHEAD_MB], and only the rest is kept behind, as ExoPlayer's back
+     * buffer is cut first. It is sized when MPV starts a film or its view comes back; nothing trims it during the
+     * film the way the memory keeper trims ExoPlayer's buffer. [outsideBudgetMb] is memory still to come outside the
+     * cache, as for [spareMb].
+     */
+    fun mpvCacheFor(
+        totalMem: Long,
+        automatic: Boolean,
+        free: FreeMemory?,
+        bitrateBps: Long = 0L,
+        fourKInAppMemory: Boolean = false,
+        outsideBudgetMb: Int = 0
+    ): MpvCache {
+        if (!mpvCacheFollowsBox(totalMem, automatic)) return MPV_CACHE_DEFAULT
+        val defaultMb = MPV_CACHE_AHEAD_MB + MPV_CACHE_BACK_MB
+        val boxMb = autoBufferMbForRam(totalMem).coerceAtMost(defaultMb)
+        val floorMb = sizedFloorMb(isOneGbBox(totalMem, lowRamDevice = false), bitrateBps)
+        val sizedMb = sizedBudgetMb(boxMb, free, outsideBudgetMb, 0, fourKInAppMemory, floorMb)
+        if (sizedMb >= defaultMb) return MPV_CACHE_DEFAULT
+        val aheadMb = sizedMb.coerceAtMost(MPV_CACHE_AHEAD_MB)
+        return MpvCache(aheadMb * MB, (sizedMb - aheadMb) * MB)
+    }
+
+    /**
+     * What the Usenet engine may still take outside the buffer, from [engineMb]. Counted only on boxes up to
+     * [SMALL_BOX_RAM_BYTES]: bigger boxes keep their size and the memory keeper covers them.
+     */
+    fun engineGrowthMb(totalMem: Long, engineMb: () -> Int): Int = if (isSmallBox(totalMem)) engineMb() else 0
+
     /** Parallel connections when the user has not picked a number. */
     fun defaultConnectionCount(totalMem: Long, nativeMemory: Boolean, fallback: Int): Int = when {
         !nativeMemory -> fallback
@@ -216,7 +275,7 @@ object BufferSizing {
 
     /**
      * MB the buffer can take before the box drops below its low-memory line plus [sizingMarginMb].
-     * [outsideBudgetMb] is memory the player holds outside this budget (the parallel chunk window);
+     * [outsideBudgetMb] is memory taken outside this budget (the parallel chunk window, the Usenet engine's growth);
      * [heldByPlayerMb] is buffer memory already held that the new player takes over or frees;
      * [fourKInAppMemory] keeps [VIDEO_OUTPUT_RESERVE_4K_MB] for the decoder instead of [VIDEO_OUTPUT_RESERVE_MB].
      */

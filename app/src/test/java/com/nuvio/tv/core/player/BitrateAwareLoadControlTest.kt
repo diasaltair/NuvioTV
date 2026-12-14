@@ -89,6 +89,36 @@ class BitrateAwareLoadControlTest {
     }
 
     @Test
+    fun `the address-space cap stops loading and starts playback however little is buffered`() {
+        val lc = loadControl()
+        lc.setAddressSpaceCapBytes(10 * mb)
+        fillMb(8)
+        assertTrue(lc.shouldContinueLoading(params(bufferedMs = 1_000)))
+        fillMb(2)
+        assertFalse(lc.shouldContinueLoading(params(bufferedMs = 1_000)))
+        assertTrue(lc.shouldStartPlayback(params(bufferedMs = 1_000)))
+    }
+
+    @Test
+    fun `without the address-space cap time comes first again`() {
+        val lc = loadControl()
+        lc.setAddressSpaceCapBytes(10 * mb)
+        fillMb(12)
+        assertFalse(lc.shouldContinueLoading(params(bufferedMs = 1_000)))
+        lc.setAddressSpaceCapBytes(-1L)
+        assertTrue(lc.shouldContinueLoading(params(bufferedMs = 1_000)))
+    }
+
+    @Test
+    fun `native memory stops at the address-space cap however little is buffered`() {
+        val lc = reservable()
+        fillMb(6)
+        assertTrue(lc.shouldContinueLoading(params(bufferedMs = 1_000)))
+        lc.setAddressSpaceCapBytes(6 * mb)
+        assertFalse(lc.shouldContinueLoading(params(bufferedMs = 1_000)))
+    }
+
+    @Test
     fun `a lowered budget lowers the ceiling`() {
         val lc = loadControl(budgetMb = 40)
         fillMb(26)
@@ -124,6 +154,43 @@ class BitrateAwareLoadControlTest {
         assertFalse(lc.shouldContinueLoading(params(bufferedMs = 46_000)))
         fillMb(19)
         assertFalse(lc.shouldContinueLoading(params(bufferedMs = 30_000)))
+    }
+
+    @Test
+    fun `the min-ahead ceiling is twice the budget, at least 32 MB over it, plus the back buffer`() {
+        assertEquals(100 * mb, BufferSizing.minAheadCeilingBytes(50 * mb, 0L))
+        assertEquals(52 * mb, BufferSizing.minAheadCeilingBytes(20 * mb, 0L))
+        assertEquals(120 * mb, BufferSizing.minAheadCeilingBytes(50 * mb, 20 * mb))
+    }
+
+    @Test
+    fun `native memory stops at the min-ahead ceiling when a track keeps the buffered time short`() {
+        val lc = reservable(targetMb = 50)
+        fillMb(99)
+        assertTrue(lc.shouldContinueLoading(params(bufferedMs = 1_000)))
+        fillMb(1)
+        assertFalse(lc.shouldContinueLoading(params(bufferedMs = 1_000)))
+        assertTrue(lc.shouldStartPlayback(params(bufferedMs = 1_000)))
+    }
+
+    @Test
+    fun `the min-ahead ceiling leaves room for the back buffer`() {
+        val lc = reservable(targetMb = 50)
+        lc.backBufferBytes = 20 * mb
+        fillMb(100)
+        assertTrue(lc.shouldContinueLoading(params(bufferedMs = 1_000)))
+        fillMb(20)
+        assertFalse(lc.shouldContinueLoading(params(bufferedMs = 1_000)))
+    }
+
+    @Test
+    fun `time first stops at the min-ahead ceiling and playback may start`() {
+        val lc = loadControl(budgetMb = 20)
+        fillMb(51)
+        assertTrue(lc.shouldContinueLoading(params(bufferedMs = 2_000)))
+        fillMb(1)
+        assertFalse(lc.shouldContinueLoading(params(bufferedMs = 2_000)))
+        assertTrue(lc.shouldStartPlayback(params(bufferedMs = 2_000)))
     }
 
     private fun reservable(targetMb: Long = 20) = ReservableLoadControl(

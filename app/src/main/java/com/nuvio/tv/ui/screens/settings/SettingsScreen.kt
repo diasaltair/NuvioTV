@@ -2,6 +2,7 @@
 
 package com.nuvio.tv.ui.screens.settings
 
+import com.nuvio.tv.ui.util.isRtlLayout
 import com.nuvio.tv.ui.v2.components.sidebarPageContent
 
 import com.nuvio.tv.domain.model.AuthState
@@ -138,6 +139,13 @@ private enum class QualityRulesTrip {
     Back
 }
 
+/** A visit to Atmosphere's page from Appearance's Atmosphere row, and the way back to it. */
+private enum class AtmosphereTrip {
+    None,
+    Out,
+    Back
+}
+
 internal enum class SettingsSectionDestination {
     Inline,
     External
@@ -175,6 +183,28 @@ internal const val SETTINGS_PANE_SETTLE_MS = 160L
  */
 internal fun settingsPaneSettleMs(shown: SettingsCategory, target: SettingsCategory, movingAlongMenu: Boolean): Long =
     if (shown != target && movingAlongMenu) SETTINGS_PANE_SETTLE_MS else 0L
+
+internal enum class RailEntry { NONE, STAY, PENDING_PANE, QUALITY_RULES, FIRST_ROW }
+
+/**
+ * What a sideways press on the menu does. Only the press toward the options enters them: to the page
+ * still catching up with the menu, to the open Quality rules page, or otherwise to the page's first row.
+ * An entry that opens a screen of its own, such as Account, has no options beside it to enter.
+ */
+internal fun railSideEntry(
+    pressedRight: Boolean,
+    isRtl: Boolean,
+    paneBehind: Boolean,
+    qualityRulesOpen: Boolean,
+    opensOwnScreen: Boolean = false
+): RailEntry =
+    when {
+        pressedRight == isRtl -> RailEntry.NONE
+        opensOwnScreen -> RailEntry.STAY
+        paneBehind -> RailEntry.PENDING_PANE
+        qualityRulesOpen -> RailEntry.QUALITY_RULES
+        else -> RailEntry.FIRST_ROW
+    }
 
 // The focus window has two parts: SETTINGS_DETAIL_FOCUS_DELAY_MS before the first request, then
 // this long retrying once per frame, so a category has both added together before focus falls
@@ -267,7 +297,7 @@ fun SettingsScreen(
     }
     val visibleSections = visibleCategories.map { category -> settingsSectionSpec(category) }
 
-    val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    val isRtl = isRtlLayout()
     val isHorizonStyle = NuvioTheme.settingsUiStyle == SettingsUiStyle.HORIZON
     var selectedCategory by rememberSaveable {
         mutableStateOf(
@@ -335,6 +365,9 @@ fun SettingsScreen(
     // own restore would have put it.
     val atmosphereViewModel: AtmosphereSettingsViewModel = hiltViewModel()
     val heldRowReturning by atmosphereViewModel.heldRowReturning.collectAsStateWithLifecycle()
+    var atmosphereTrip by remember {
+        mutableStateOf(if (atmospherePageWanted(atmosphereViewModel.triedThemeWaiting)) AtmosphereTrip.Out else AtmosphereTrip.None)
+    }
     // Keep the last rail item across sidebar/child-screen trips. Focus also selects its
     // inline pane, while explicit entry into that pane remains a separate action.
     var railFocusCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
@@ -459,6 +492,8 @@ fun SettingsScreen(
         // for it and leave the rail to the case where it really was the last thing focused.
         if (heldRowReturning) {
             allowDetailAutofocus = true
+            railFocusCategoryName = SettingsCategory.APPEARANCE.name
+            selectedCategory = SettingsCategory.APPEARANCE
         } else if (allowDetailAutofocus) {
             pendingContentFocusCategory = selectedCategory
             pendingContentFocusRequestId += 1L
@@ -516,7 +551,13 @@ fun SettingsScreen(
             if (!requested) withFrameNanos { }
         }
         if (!requested) {
-            focusManager.moveFocus(if (isHorizonStyle) FocusDirection.Down else FocusDirection.Right)
+            focusManager.moveFocus(
+                when {
+                    isHorizonStyle -> FocusDirection.Down
+                    isRtl -> FocusDirection.Left
+                    else -> FocusDirection.Right
+                }
+            )
         }
         pendingContentFocusCategory = null
         paneHandover = false
@@ -541,6 +582,16 @@ fun SettingsScreen(
     val openQualityRules: () -> Unit = { moveQualityRulesTrip(QualityRulesTrip.Out) }
     val closeQualityRules: () -> Unit = { moveQualityRulesTrip(QualityRulesTrip.Back) }
 
+    // Atmosphere's page opens from Appearance's row the same way, and Back lands on that row again.
+    val moveAtmosphereTrip: (AtmosphereTrip) -> Unit = { trip ->
+        atmosphereTrip = trip
+        railFocusCategoryName = SettingsCategory.APPEARANCE.name
+        selectedCategory = SettingsCategory.APPEARANCE
+        handFocusToPane(SettingsCategory.APPEARANCE)
+    }
+    val openAtmosphere: () -> Unit = { moveAtmosphereTrip(AtmosphereTrip.Out) }
+    val closeAtmosphere: () -> Unit = { moveAtmosphereTrip(AtmosphereTrip.Back) }
+
     val onIntegrationSectionBack: () -> Unit = {
         integrationSection = IntegrationSettingsSection.Hub
         handFocusToPane(SettingsCategory.INTEGRATION)
@@ -556,14 +607,27 @@ fun SettingsScreen(
         if (qualityRulesTrip == QualityRulesTrip.Out) {
             handFocusToPane(SettingsCategory.PLAYBACK)
             true
+        } else if (atmosphereTrip == AtmosphereTrip.Out && selectedCategory == SettingsCategory.APPEARANCE) {
+            handFocusToPane(SettingsCategory.APPEARANCE)
+            true
         } else {
             false
         }
+    }
+    // Right from the menu goes to the page's first row, as a click on the menu entry does, rather than the
+    // row level with the menu entry. A page with nothing to take it falls back to moving by direction.
+    val enterPaneFromRail: () -> Boolean = {
+        allowDetailAutofocus = true
+        paneHandover = false
+        pendingContentFocusCategory = selectedCategory
+        pendingContentFocusRequestId += 1L
+        true
     }
     val openSearchResult: (SettingsSearchEntry, String, Int) -> Unit = { entry, title, key ->
         searchReturnKey = key
         returnToSearch = true
         qualityRulesTrip = if (entry.qualityRules) QualityRulesTrip.Out else QualityRulesTrip.None
+        atmosphereTrip = if (entry.atmosphere) AtmosphereTrip.Out else AtmosphereTrip.None
         if (entry.category == SettingsCategory.INTEGRATION) {
             integrationSection = entry.integration ?: IntegrationSettingsSection.Hub
             integrationHubReturnSection = entry.integration ?: IntegrationSettingsSection.Hub
@@ -576,6 +640,7 @@ fun SettingsScreen(
     BackHandler(enabled = returnToSearch && detailHasFocus) {
         returnToSearch = false
         qualityRulesTrip = QualityRulesTrip.None
+        atmosphereTrip = AtmosphereTrip.None
         integrationSection = IntegrationSettingsSection.Hub
         integrationHubReturnSection = IntegrationSettingsSection.Hub
         railFocusCategoryName = SettingsCategory.SEARCH.name
@@ -602,6 +667,8 @@ fun SettingsScreen(
         delay(SETTINGS_JUMP_GLOW_MS)
         settingsJump.clearLanded()
     }
+    val searchViewModel: SettingsSearchViewModel = hiltViewModel()
+    val simklConnected by searchViewModel.simklConnected.collectAsStateWithLifecycle()
     val searchPane: @Composable (FocusRequester?) -> Unit = { focusRequester ->
         SettingsSearchContent(
             query = searchQuery,
@@ -611,6 +678,7 @@ fun SettingsScreen(
             },
             visibleCategories = visibleCategories,
             isEssentialMode = isEssentialMode,
+            simklConnected = simklConnected,
             listState = searchListState,
             returnKey = searchReturnKey,
             initialFocusRequester = focusRequester,
@@ -652,7 +720,7 @@ fun SettingsScreen(
     ) {
         com.nuvio.tv.ui.v2.appearance.LocalV2Appearance.current?.let { appearance ->
             com.nuvio.tv.ui.v2.appearance.V2Atmosphere(
-                rich = appearance.settingsPresentation == com.nuvio.tv.domain.model.SettingsPresentation.GLASS,
+                rich = v2SettingsCards(appearance.visualStyle),
                 background = appearance.settingsBackground)
         }
         SettingsWorkspaceSurface(
@@ -683,6 +751,7 @@ fun SettingsScreen(
                     // Sitting on Playback in the menu keeps the Quality rules page, as a sub-page of
                     // Integrations stays while its row is focused; Right goes back into it.
                     if (section.category != SettingsCategory.PLAYBACK) qualityRulesTrip = QualityRulesTrip.None
+                    if (section.category != SettingsCategory.APPEARANCE) atmosphereTrip = AtmosphereTrip.None
                     railFocusCategoryName = section.category.name
                     allowDetailAutofocus = false
                     // A previous click must not pull focus into a pane after the user moves on.
@@ -703,6 +772,7 @@ fun SettingsScreen(
 
             val onSectionClick: (SettingsSectionSpec) -> Unit = { section ->
                 qualityRulesTrip = QualityRulesTrip.None
+                atmosphereTrip = AtmosphereTrip.None
                 if (section.destination == SettingsSectionDestination.External) {
                     // These have no options of their own to come back to: the rail row is the
                     // whole category, and it is the rail the user is leaving from. Without this
@@ -871,6 +941,10 @@ fun SettingsScreen(
                                 qualityRulesTrip = qualityRulesTrip,
                                 onOpenConnectedServices = openQualityRules,
                                 onCloseQualityRules = closeQualityRules,
+                                atmosphereTrip = atmosphereTrip,
+                                detailHasFocus = detailHasFocus,
+                                onOpenAtmosphere = openAtmosphere,
+                                onCloseAtmosphere = closeAtmosphere,
                                 integrationHubReturnSection = integrationHubReturnSection,
                                 integrationHubFocusRequester = integrationHubFocusRequester,
                                 integrationDebridFocusRequester = integrationDebridFocusRequester,
@@ -905,6 +979,7 @@ fun SettingsScreen(
                     modifier = Modifier
                         .width(if (com.nuvio.tv.ui.v2.appearance.LocalV2Appearance.current != null) 244.dp else 220.dp)
                         .fillMaxHeight()
+                        .then(with(com.nuvio.tv.ui.v2.components.ObsidianGlass) { Modifier.obsidianRail(NuvioTheme.spacing.lg) })
                 ) {
                     LazyColumn(
                         state = railListState,
@@ -943,12 +1018,26 @@ fun SettingsScreen(
                                     railFocusJob = null
                                     railRestoringCategory = null
                                 }
-                                val toDetailKey = if (isRtl) Key.DirectionLeft else Key.DirectionRight
-                                if (event.type == KeyEventType.KeyDown && event.key == toDetailKey) {
-                                    allowDetailAutofocus = true
-                                    enterPendingPane() || enterQualityRulesFromRail()
+                                val sideways = event.key == Key.DirectionRight || event.key == Key.DirectionLeft
+                                val entry = if (event.type == KeyEventType.KeyDown && sideways) {
+                                    railSideEntry(
+                                        pressedRight = event.key == Key.DirectionRight,
+                                        isRtl = isRtl,
+                                        paneBehind = paneCategory != selectedCategory,
+                                        qualityRulesOpen = qualityRulesTrip == QualityRulesTrip.Out,
+                                        opensOwnScreen = visibleSections.firstOrNull { it.category == railFocusCategory }
+                                            ?.destination == SettingsSectionDestination.External
+                                    )
                                 } else {
-                                    false
+                                    RailEntry.NONE
+                                }
+                                if (entry != RailEntry.NONE && entry != RailEntry.STAY) allowDetailAutofocus = true
+                                when (entry) {
+                                    RailEntry.NONE -> false
+                                    RailEntry.STAY -> true
+                                    RailEntry.PENDING_PANE -> enterPendingPane()
+                                    RailEntry.QUALITY_RULES -> enterQualityRulesFromRail()
+                                    RailEntry.FIRST_ROW -> enterPaneFromRail()
                                 }
                             },
                         verticalArrangement = if (com.nuvio.tv.ui.v2.appearance.LocalV2Appearance.current != null)
@@ -1016,6 +1105,10 @@ fun SettingsScreen(
                         qualityRulesTrip = qualityRulesTrip,
                         onOpenConnectedServices = openQualityRules,
                         onCloseQualityRules = closeQualityRules,
+                        atmosphereTrip = atmosphereTrip,
+                        detailHasFocus = detailHasFocus,
+                        onOpenAtmosphere = openAtmosphere,
+                        onCloseAtmosphere = closeAtmosphere,
                         integrationHubReturnSection = integrationHubReturnSection,
                         integrationHubFocusRequester = integrationHubFocusRequester,
                         integrationDebridFocusRequester = integrationDebridFocusRequester,
@@ -1074,6 +1167,10 @@ private fun SettingsDetailPane(
     qualityRulesTrip: QualityRulesTrip,
     onOpenConnectedServices: (() -> Unit)? = null,
     onCloseQualityRules: () -> Unit = {},
+    atmosphereTrip: AtmosphereTrip = AtmosphereTrip.None,
+    detailHasFocus: Boolean = true,
+    onOpenAtmosphere: () -> Unit = {},
+    onCloseAtmosphere: () -> Unit = {},
     integrationHubReturnSection: IntegrationSettingsSection,
     integrationHubFocusRequester: FocusRequester,
     integrationDebridFocusRequester: FocusRequester,
@@ -1123,14 +1220,27 @@ private fun SettingsDetailPane(
                 null
             }
         )
-        SettingsCategory.APPEARANCE -> ThemeSettingsContent(
-            initialFocusRequester = if (allowDetailAutofocus) {
-                contentFocusRequesters[SettingsCategory.APPEARANCE]
-            } else {
-                null
-            },
-            onNavigateToSignIn = onNavigateToAuthQrSignIn
-        )
+        SettingsCategory.APPEARANCE -> if (atmosphereTrip == AtmosphereTrip.Out) {
+            BackHandler(enabled = isCurrent && !returnToSearch && detailHasFocus) { onCloseAtmosphere() }
+            AtmospherePage(
+                initialFocusRequester = if (allowDetailAutofocus) {
+                    contentFocusRequesters[SettingsCategory.APPEARANCE]
+                } else {
+                    null
+                }
+            )
+        } else {
+            ThemeSettingsContent(
+                initialFocusRequester = if (allowDetailAutofocus) {
+                    contentFocusRequesters[SettingsCategory.APPEARANCE]
+                } else {
+                    null
+                },
+                onNavigateToSignIn = onNavigateToAuthQrSignIn,
+                onOpenAtmosphere = onOpenAtmosphere,
+                returnToAtmosphere = atmosphereTrip == AtmosphereTrip.Back
+            )
+        }
         SettingsCategory.LAYOUT -> LayoutSettingsContent(
             initialFocusRequester = if (allowDetailAutofocus) {
                 contentFocusRequesters[SettingsCategory.LAYOUT]
@@ -1148,7 +1258,7 @@ private fun SettingsDetailPane(
                 }
             )
         } else if (qualityRulesTrip == QualityRulesTrip.Out) {
-            BackHandler(enabled = isCurrent && !returnToSearch) { onCloseQualityRules() }
+            BackHandler(enabled = isCurrent && !returnToSearch && detailHasFocus) { onCloseQualityRules() }
             DebridSettingsContent(
                 initialFocusRequester = if (allowDetailAutofocus) {
                     contentFocusRequesters[SettingsCategory.PLAYBACK]

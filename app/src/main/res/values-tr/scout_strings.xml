@@ -24,7 +24,7 @@
     <string name="scout_row_mixes_sub">Kaydettiğin karışımlar ve mevsimin bayram karışımı</string>
     <string name="scout_ratings_enabled">İçerikleri puanla</string>
     <string name="scout_ratings_enabled_sub">Puanla düğmesini, uzun basma menüsündeki başparmakları ve film sonrası soruyu gösterir</string>
-    <string name="scout_ratings_off_note">Puanla düğmesini, menüdeki başparmakları ve film sonrası soruyu gizler. Puanlarınız sayılmaya devam eder.</string>
+    <string name="scout_ratings_off_note">Başparmaklı Puanla düğmesini, menüdeki başparmakları ve film sonrası soruyu gizler. Puanlarınız sayılmaya devam eder.</string>
     <string name="scout_ask_enabled">Film sonrası nasıl olduğunu sor</string>
     <string name="scout_ask_enabled_sub">Oynatıcıdan çıkarken bana göre değil, beğendim veya bayıldım</string>
     <string name="scout_send_ratings">Puanlarımı takip servislerine gönder</string>
@@ -56,7 +56,6 @@
     <string name="scout_slice_edge">Nefes kesen</string>
     <string name="scout_slice_mind">Akıl karıştıran</string>
     <string name="scout_slice_dark">Karanlık ve sert</string>
-    <string name="scout_slice_cosy">Sıcacık</string>
     <string name="scout_slice_epic">Destansı</string>
     <string name="scout_slice_tears">Ağlatan</string>
     <string name="scout_slice_slow">Yavaş ve yoğun</string>

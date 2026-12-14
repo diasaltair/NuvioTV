@@ -1,7 +1,9 @@
 package com.nuvio.tv.domain.model
 
 import androidx.compose.runtime.Immutable
+import com.nuvio.tv.core.util.isEpisodeFlaggedUnavailable
 import com.nuvio.tv.core.util.isEpisodeReleaseAired
+import java.time.Clock
 
 @Immutable
 data class Meta(
@@ -32,6 +34,7 @@ data class Meta(
     val language: String?,
     val links: List<MetaLink>,
     val trailerYtIds: List<String> = emptyList(),
+    val trailerUrls: List<String> = emptyList(),
     val imdbId: String? = null,
     val slug: String? = null,
     val released: String? = null,
@@ -71,26 +74,31 @@ fun Meta.isWatchedAsOneItem(): Boolean =
     apiType.equals("movie", ignoreCase = true) || (!isSeriesLikeType(apiType) && videos.isEmpty())
 
 fun Meta.isSeriesWithWatchableEpisodes(): Boolean =
-    (apiType.equals("series", ignoreCase = true) || apiType.equals("tv", ignoreCase = true)) &&
+    isSeriesLikeType(apiType) &&
         watchableEpisodes().isNotEmpty()
 
+/** [releaseAired] is null when the release is unknown, false while it is still ahead. */
 fun List<Video>.watchableEpisodes(
-    isFutureRelease: (String?) -> Boolean = { isEpisodeReleaseAired(it) == false }
+    clock: Clock = Clock.systemDefaultZone(),
+    releaseAired: (String?) -> Boolean? = { isEpisodeReleaseAired(it, clock) }
 ): List<Video> {
     val candidates = filter {
         it.season != null && it.episode != null && (it.season ?: 0) > 0
     }
-    val unavailableSeasons = candidates.groupBy { it.season }
-        .filter { (_, eps) ->
-            val first = eps.minByOrNull { it.episode ?: Int.MAX_VALUE }
+    val heldBack = candidates.map {
+        releaseAired(it.released) == false || isEpisodeFlaggedUnavailable(it.id, it.available, it.released, clock)
+    }
+    val unavailableSeasons = candidates.indices.groupBy { candidates[it].season }
+        .filter { (_, indices) ->
+            val first = indices.minByOrNull { candidates[it].episode ?: Int.MAX_VALUE }
                 ?: return@filter false
-            if (first.available == false) return@filter true
-            isFutureRelease(first.released)
+            heldBack[first]
         }.keys
-    return candidates
-        .filter { it.season !in unavailableSeasons }
-        .filter { it.available != false && !isFutureRelease(it.released) }
+    return candidates.filterIndexed { index, video -> video.season !in unavailableSeasons && !heldBack[index] }
 }
+
+/** The episode's unavailable flag, ignored once an add-on episode has aired. */
+fun Video.isFlaggedUnavailable(): Boolean = isEpisodeFlaggedUnavailable(id, available, released)
 
 /**
  * Resolves the original content language as an ISO 639-1 code.
@@ -242,8 +250,13 @@ data class MetaTrailer(
     val type: String? = null,
     val name: String? = null,
     val ytId: String? = null,
-    val lang: String? = null
-)
+    val lang: String? = null,
+    val url: String? = null,
+    val thumbnail: String? = null
+) {
+    val playbackKey: String?
+        get() = ytId?.trim()?.takeIf(String::isNotBlank) ?: url?.trim()?.takeIf(String::isNotBlank)
+}
 
 @Immutable
 data class MetaReleaseDateCountry(

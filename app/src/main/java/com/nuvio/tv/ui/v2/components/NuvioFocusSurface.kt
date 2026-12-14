@@ -25,25 +25,34 @@ import com.nuvio.tv.ui.v2.quality.LocalGlassTokens
  * [over] draws on top of the focus edge, inside the focus layer, unclipped.
  */
 fun Modifier.nuvioV2Focus(focused: Boolean, shape: Shape, accentOverride: Color? = null, hardwareShadow: Boolean = true, stationary: Boolean = false,
+    landing: (() -> Int)? = null,
     over: (androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit)? = null): Modifier {
     // Stationary focus snaps off: idle posters have no outgoing animation or decoration.
     // Do not create per-card animation jobs, draw caches and glint state for an invisible edge.
     // This also keeps idle cards out of the artwork/theme observation path.
     if (stationary && !focused) return this
     val appearance = LocalV2Appearance.current ?: return this
-    val clearGlass = usesClearGlassTheme() || (NuvioTheme.currentTheme == com.nuvio.tv.domain.model.AppTheme.GLASS &&
-        appearance.focusStyle == com.nuvio.tv.domain.model.FocusStyle.CINEMATIC_FOCUS)
+    val clearGlass = usesClearGlassTheme()
     val transform = FocusTransform.forStyle(appearance.focusStyle)
     val tokens = LocalGlassTokens.current
-    val cinematic = appearance.focusStyle == com.nuvio.tv.domain.model.FocusStyle.CINEMATIC_FOCUS
+    val cinematic = appearance.focusStyle == com.nuvio.tv.domain.model.FocusStyle.GLOW
+    // Clear glass keeps its glinting glass edge for Glow; Glint draws the look's ring everywhere.
+    val glassEdge = clearGlass && appearance.focusStyle == com.nuvio.tv.domain.model.FocusStyle.GLOW
     val maximumFocus = com.nuvio.tv.ui.v2.quality.LocalVisualQuality.current.tier ==
         com.nuvio.tv.ui.v2.quality.VisualQualityTier.MAXIMUM
     val density = LocalDensity.current
     val accent = NuvioTheme.colors.Secondary
     val artwork = com.nuvio.tv.ui.v2.appearance.LocalArtworkAccent.current
-    val adaptive = NuvioTheme.currentTheme != com.nuvio.tv.domain.model.AppTheme.GLASS &&
-        appearance.accentMode == com.nuvio.tv.domain.model.AccentMode.ADAPTIVE_ARTWORK
-    val focusColors = com.nuvio.tv.ui.v2.appearance.v2AccentColors(focus = true, override = accentOverride)
+    val adaptive = appearance.accentMode == com.nuvio.tv.domain.model.AccentMode.ADAPTIVE_ARTWORK
+    val focusStops = com.nuvio.tv.ui.v2.appearance.rememberV2AccentStops(focus = true, override = accentOverride)
+    val ring = if (accentOverride == null && appearance.focusStyle == com.nuvio.tv.domain.model.FocusStyle.GLINT)
+        glintRingFor(appearance.visualStyle, appearance.glintRing) else null
+    val cutRing = ring == com.nuvio.tv.domain.model.GlintRing.PRISM
+    val richRing = ObsidianPrismRing.rememberRichRing()
+    val glint = if (ring != null) ObsidianPrismRing.rememberGlint(
+        slide = ObsidianPrismRing.sweeps(richRing), totalMs = glintTravelMs(ring) + glintFadeMs(ring)
+    ) else null
+    val liquidSwell = ring == com.nuvio.tv.domain.model.GlintRing.LIQUID
     val progress = animateFloatAsState(
         targetValue = if (focused) 1f else 0f,
         animationSpec = if (stationary) androidx.compose.animation.core.snap()
@@ -51,37 +60,50 @@ fun Modifier.nuvioV2Focus(focused: Boolean, shape: Shape, accentOverride: Color?
         label = "v2Focus"
     )
     val visible = remember(progress) { derivedStateOf { progress.value > 0f } }
-    val glassDecoration = if (clearGlass && cinematic) Modifier.glassFocusEdge(
-        shape, focused, progress, artworkColor = artwork?.color.takeUnless {
+    val glassDecoration = if (glassEdge) Modifier.glassFocusEdge(
+        shape, focused, progress, artworkColor = artwork?.takeIf { it.titleShown }?.color.takeUnless {
             com.nuvio.tv.ui.v2.appearance.LocalResolvedAppearance.current?.playbackActive == true
         }
     ) else Modifier
     // Stationary posters never transform or cast a shadow. Avoid a RenderNode per
     // cached card and, especially, subscribing every idle shadow to hero accent changes.
-    val transformLayer = if (stationary) Modifier else Modifier.graphicsLayer {
+    // A sweeping glint on a stationary item redraws only that item, not the row or page it sits in.
+    val transformLayer = if (stationary) (if (glint?.slide == true) Modifier.graphicsLayer() else Modifier) else Modifier.graphicsLayer {
         // Read animated state in the layer, not in composition or measurement.
         val p = progress.value
-        scaleX = if (stationary) 1f else 1f + (transform.scale - 1f) * p
+        val swell = if (liquidSwell && glint != null && p >= 1f) GlintDrawing.swell(glint.elapsed.floatValue) else 0f
+        scaleX = if (stationary) 1f else 1f + (transform.scale - 1f) * p + swell
         scaleY = scaleX
         translationY = if (stationary) 0f else -transform.liftDp * density.density * p
         shadowElevation = if (hardwareShadow && !stationary && !clearGlass) tokens.shadowDp * density.density * p else 0f
         this.shape = shape
         clip = false
         ambientShadowColor = if (p > 0f && hardwareShadow && !clearGlass)
-            (accentOverride ?: if (adaptive) artwork?.color?.value ?: accent else accent).copy(alpha = tokens.focusBloomAlpha)
+            (accentOverride ?: if (adaptive) artwork?.shownColor() ?: accent else accent).copy(alpha = tokens.focusBloomAlpha)
             else Color.Transparent
         spotShadowColor = Color.Black
     }
     return then(transformLayer).then(glassDecoration).drawWithCache {
-        if ((clearGlass && cinematic) || !visible.value) {
+        if (glassEdge || !visible.value) {
             return@drawWithCache onDrawWithContent { drawContent(); over?.invoke(this) }
         }
+        if (cutRing && glint != null) {
+            // The prism ring is made once per size (ObsidianPrismRing) and reads no accent colour.
+            val prism = with(ObsidianPrismRing) { prismRing(shape, 1f, richRing) }
+            return@drawWithCache onDrawWithContent {
+                drawContent()
+                val p = progress.value
+                glint.observe(focused, landing?.invoke() ?: 0)
+                if (p > 0f) with(prism) { draw(glint, p) }
+                over?.invoke(this)
+            }
+        }
+        val focusColors = focusStops()
         val outline = shape.createOutline(size, layoutDirection, this)
-        val stroke = Stroke((if (clearGlass && cinematic) 2.5.dp else if (clearGlass) 1.5.dp else 2.dp).toPx())
+        val stroke = Stroke((if (clearGlass) 1.5.dp else 2.dp).toPx())
         val contrastStroke = Stroke(3.dp.toPx())
         // Closely spaced, low-alpha layers avoid visible concentric bands on TV panels.
         val bloomWidths = when {
-            clearGlass && cinematic -> listOf(16, 11, 7, 4)
             clearGlass -> emptyList()
             !cinematic -> listOf(3)
             maximumFocus -> listOf(20, 14, 10, 7, 5, 3)
@@ -97,16 +119,19 @@ fun Modifier.nuvioV2Focus(focused: Boolean, shape: Shape, accentOverride: Color?
         val bloomBrush = if (clearGlass) androidx.compose.ui.graphics.Brush.linearGradient(listOf(
             Color(0xFFDBF3FF), Color.White, Color(0xFFC6D6EE)
         )) else com.nuvio.tv.ui.theme.createThemeBrush(focusColors)
-        val edgeBrush = if (clearGlass) androidx.compose.ui.graphics.Brush.verticalGradient(if (cinematic) listOf(
-            Color.White, Color(0xFFB7E8FF).copy(alpha = .85f), Color.White.copy(alpha = .96f)
-        ) else listOf(Color.White.copy(alpha = .90f), Color.White.copy(alpha = .48f), Color.White.copy(alpha = .72f)))
+        val edgeBrush = if (clearGlass) androidx.compose.ui.graphics.Brush.verticalGradient(
+            listOf(Color.White.copy(alpha = .90f), Color.White.copy(alpha = .48f), Color.White.copy(alpha = .72f)))
         else com.nuvio.tv.ui.theme.createThemeBrush(focusColors.map {
             androidx.compose.ui.graphics.lerp(it, Color.White, .7f)
         })
+        val sister = if (ring != null) GlintDrawing.build(ring, shape, size, layoutDirection, this, focusColors.first(), richRing) else null
         onDrawWithContent {
             drawContent()
             val p = progress.value
-            if (p > 0f && !(clearGlass && cinematic)) {
+            if (sister != null && glint != null) {
+                glint.observe(focused, landing?.invoke() ?: 0)
+                if (p > 0f) with(sister) { draw(glint.elapsed.floatValue, glint.side, p) }
+            } else if (p > 0f) {
                 if (clearGlass) drawOutline(outline, Color.Black, alpha = p * .38f, style = contrastStroke)
                 blooms.forEach { (width, alpha) -> drawOutline(outline, bloomBrush, alpha = p * alpha, style = width) }
                 drawOutline(outline, edgeBrush, alpha = p, style = stroke)
@@ -120,7 +145,5 @@ fun Modifier.nuvioV2Focus(focused: Boolean, shape: Shape, accentOverride: Color?
 @Composable
 fun v2FocusDrawsOwnEdge(): Boolean {
     val appearance = LocalV2Appearance.current ?: return true
-    val cinematic = appearance.focusStyle == com.nuvio.tv.domain.model.FocusStyle.CINEMATIC_FOCUS
-    val clearGlass = usesClearGlassTheme() || (NuvioTheme.currentTheme == com.nuvio.tv.domain.model.AppTheme.GLASS && cinematic)
-    return clearGlass && cinematic
+    return usesClearGlassTheme() && appearance.focusStyle != com.nuvio.tv.domain.model.FocusStyle.OUTLINE
 }

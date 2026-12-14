@@ -1,5 +1,11 @@
 package com.nuvio.tv.ui.screens.settings
 
+import com.nuvio.tv.ui.v2.components.arcControlLine
+import com.nuvio.tv.ui.v2.components.arcSurfaceColor
+import com.nuvio.tv.ui.v2.components.SurfaceKind
+import com.nuvio.tv.ui.v2.components.arcSurface
+import com.nuvio.tv.ui.v2.components.arcLook
+import com.nuvio.tv.ui.v2.components.ArcLook
 import android.content.Context
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -96,6 +102,12 @@ import com.nuvio.tv.core.report.RecorderEvent
 import com.nuvio.tv.data.repository.ArcBreadcrumbs
 import com.nuvio.tv.ui.navigation.Screen
 import com.nuvio.tv.ui.screens.player.AudioOutputRouteDetector
+import com.nuvio.tv.ui.screens.player.isSoftwareDecoder as isSoftwareCodec
+import androidx.media3.common.MimeTypes
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
+import com.nuvio.tv.core.formatcheck.Av1BoxFacts
+import com.nuvio.tv.core.formatcheck.FormatCheckOneGbBox
+import com.nuvio.tv.core.formatcheck.FormatCheckSmallBoxAv1
 import com.nuvio.tv.ui.theme.NuvioTheme
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -299,6 +311,7 @@ private fun settingNoteLabel(note: FormatSettingNote): String = stringResource(
         FormatSettingNote.HDR10_PLUS_STRIPPED -> R.string.format_check_note_hdr10_plus
         FormatSettingNote.CLOSED_APP_LAST_RUN -> R.string.format_check_note_closed_app
         FormatSettingNote.DV_CLIP_NOT_JUDGED -> R.string.format_check_dv_clip_not_judged
+        FormatSettingNote.AV1_LOW_MEMORY -> R.string.format_check_av1_low_memory
     }
 )
 
@@ -447,8 +460,8 @@ private fun CountChip(@androidx.annotation.StringRes res: Int, count: Int, color
         color = NuvioTheme.colors.TextPrimary,
         modifier = Modifier
             .clip(RoundedCornerShape(NuvioTheme.radii.sm))
-            .background(NuvioTheme.colors.BackgroundCard)
-            .border(1.dp, NuvioTheme.colors.Border, RoundedCornerShape(NuvioTheme.radii.sm))
+            .background(arcSurfaceColor(NuvioTheme.colors.BackgroundCard), RoundedCornerShape(NuvioTheme.radii.sm))
+            .border(1.dp, arcControlLine(NuvioTheme.colors.Border), RoundedCornerShape(NuvioTheme.radii.sm))
             .padding(horizontal = 14.dp, vertical = 8.dp)
     )
 }
@@ -467,7 +480,8 @@ private fun ResultTile(
         onClick = { if (canTestAgain) onTestAgain() },
         modifier = modifier
             .padding(vertical = NuvioTheme.spacing.xxs)
-            .settingsItemFocus(focused)
+            .settingsRowFocus(focused, settingsRowShape())
+            .settingsCutRing({ focused }, settingsRowShape())
             .onFocusChanged { focused = it.isFocused },
         colors = settingsRowColors(),
         border = settingsRowBorder(1f, settingsRowShape()),
@@ -484,7 +498,7 @@ private fun ResultTile(
                     text = clip.label,
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.SemiBold,
-                    color = NuvioTheme.colors.TextPrimary,
+                    color = settingsRowText(NuvioTheme.colors.TextPrimary, focused),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
@@ -493,7 +507,7 @@ private fun ResultTile(
                     text = verdictLabel(result),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
-                    color = color,
+                    color = settingsStatusText(color, focused),
                     maxLines = 1
                 )
                 Spacer(Modifier.weight(1f))
@@ -501,11 +515,14 @@ private fun ResultTile(
                     Text(
                         text = stringResource(R.string.format_check_test_again_hint),
                         style = MaterialTheme.typography.labelMedium,
-                        color = NuvioTheme.colors.TextPrimary,
+                        color = settingsRowText(NuvioTheme.colors.TextPrimary, focused),
                         maxLines = 1,
                         modifier = Modifier
                             .clip(RoundedCornerShape(NuvioTheme.radii.sm))
-                            .background(NuvioTheme.colors.FocusBackground)
+                            .background(
+                                if (settingsPillOn()) com.nuvio.tv.ui.v2.appearance.PureBlackLook.PillText.copy(alpha = 0.12f)
+                                else NuvioTheme.colors.FocusBackground
+                            )
                             .padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
@@ -513,7 +530,7 @@ private fun ResultTile(
             Text(
                 text = rowDetail(clip, result),
                 style = MaterialTheme.typography.bodySmall,
-                color = NuvioTheme.colors.TextSecondary,
+                color = settingsRowText(NuvioTheme.colors.TextSecondary, focused, secondary = true),
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(start = 20.dp)
@@ -759,7 +776,7 @@ private fun BoxScope.ProgressPill(text: String) {
         modifier = Modifier
             .align(Alignment.TopStart)
             .padding(24.dp)
-            .background(NuvioTheme.colors.BackgroundElevated, RoundedCornerShape(NuvioTheme.radii.sm))
+            .arcSurface(SurfaceKind.PLAIN, RoundedCornerShape(NuvioTheme.radii.sm), NuvioTheme.colors.BackgroundElevated)
             .padding(horizontal = 14.dp, vertical = 8.dp)
     )
 }
@@ -776,10 +793,12 @@ private fun BoxScope.RunPanel(
         Modifier.nuvioGlass(GlassRole.PANEL, shape = RoundedCornerShape(NuvioTheme.radii.xxl), neutralBackdrop = true)
     } else {
         val shape = RoundedCornerShape(NuvioTheme.radii.xl)
-        Modifier
+        val body = Modifier
             .clip(shape)
-            .background(NuvioTheme.colors.BackgroundElevated)
-            .border(NuvioTheme.spacing.hairline, NuvioTheme.colors.Border, shape)
+            .arcSurface(SurfaceKind.PANEL, shape, NuvioTheme.colors.BackgroundElevated)
+        // Obsidian's pane draws its own edge.
+        if (arcLook() == ArcLook.OBSIDIAN) body
+        else body.border(NuvioTheme.spacing.hairline, NuvioTheme.colors.Border, shape)
     }
     Column(
         modifier = Modifier
@@ -910,7 +929,8 @@ private fun QuestionOption(
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 2.dp)
-            .settingsItemFocus(focused)
+            .settingsRowFocus(focused, settingsRowShape())
+            .settingsCutRing({ focused }, settingsRowShape())
             .onFocusChanged { focused = it.isFocused },
         colors = settingsRowColors(),
         border = settingsRowBorder(1f, settingsRowShape()),
@@ -925,7 +945,7 @@ private fun QuestionOption(
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyMedium,
-                color = NuvioTheme.colors.TextPrimary,
+                color = settingsRowText(NuvioTheme.colors.TextPrimary, focused),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
@@ -934,7 +954,7 @@ private fun QuestionOption(
                 Text(
                     text = hint,
                     style = MaterialTheme.typography.labelSmall,
-                    color = NuvioTheme.colors.TextSecondary,
+                    color = settingsRowText(NuvioTheme.colors.TextSecondary, focused, secondary = true),
                     maxLines = 1
                 )
             }
@@ -1033,9 +1053,19 @@ private suspend fun currentCheckSettings(context: Context): FormatCheckSettings 
                 if (!it.dts) add(AudioRoute.DTS)
                 if (!it.dtsHd) add(AudioRoute.DTS_HD)
             }
-        }.orEmpty()
+        }.orEmpty(),
+        av1Box = av1BoxFacts(context)
     )
 }
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private fun av1BoxFacts(context: Context): Av1BoxFacts? = runCatching {
+    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+    val info = android.app.ActivityManager.MemoryInfo().also(am::getMemoryInfo)
+    val hardwareAv1 = MediaCodecUtil.getDecoderInfos(MimeTypes.VIDEO_AV1, false, false)
+        .any { !isSoftwareCodec(it) }
+    Av1BoxFacts(info.totalMem, am.isLowRamDevice, hardwareAv1)
+}.getOrNull()
 
 private suspend fun runFormatCheck(context: Context, nav: NavController, start: FormatCheckStart) {
     val mode = start.mode
@@ -1063,11 +1093,32 @@ private suspend fun runFormatCheck(context: Context, nav: NavController, start: 
     val results = mutableListOf<ClipResult>()
     val settings = currentCheckSettings(context)
     val closedAppLastRun = runCatching { FormatCheckStore.runningClip(context) }.getOrNull()
+    FormatCheckSession.mpvFallbackBlocked = FormatCheckOneGbBox.applies(settings.av1Box)
     try {
         for ((index, clip) in clips.withIndex()) {
             if (clip.id == closedAppLastRun) {
                 results += FormatCheckVerdicts.skippedAfterAppClosed(clip.id)
                 FormatCheckSession.noteResult(clip.id, FormatVerdict.FAILED)
+                continue
+            }
+            if (FormatCheckSmallBoxAv1.skips(clip, settings)) {
+                settings.av1Box?.let { box ->
+                    val line = FormatCheckSmallBoxAv1.line(clip.id, box)
+                    Log.w(TAG, line)
+                    PlaybackRecorder.event(RecorderEvent.TRACK, line)
+                }
+                results += FormatCheckSmallBoxAv1.result(clip.id)
+                FormatCheckSession.noteResult(clip.id, FormatVerdict.NOT_TESTED)
+                continue
+            }
+            if (FormatCheckOneGbBox.skips(clip, settings)) {
+                settings.av1Box?.let { box ->
+                    val line = FormatCheckOneGbBox.line(clip.id, box, "4k_low_memory")
+                    Log.w(TAG, line)
+                    PlaybackRecorder.event(RecorderEvent.TRACK, line)
+                }
+                results += FormatCheckSmallBoxAv1.result(clip.id)
+                FormatCheckSession.noteResult(clip.id, FormatVerdict.NOT_TESTED)
                 continue
             }
             runCatching { FormatCheckStore.setRunningClip(context, clip.id) }
@@ -1191,6 +1242,14 @@ private suspend fun playClip(
         var verdict = FormatCheckVerdicts.of(seen, audioOnly = clip.group == FormatGroup.AUDIO, dolbyVision = clip.dolbyVision)
         if (question != null) verdict = FormatCheckVerdicts.withAnswer(verdict, question, answer)
         closeClipPlayer(nav)
+        if (seen.mpvSkippedLowMemory && !seen.firstFrame) {
+            settings.av1Box?.let { box ->
+                val line = FormatCheckOneGbBox.line(clip.id, box, "mpv_low_memory")
+                Log.w(TAG, line)
+                PlaybackRecorder.event(RecorderEvent.TRACK, line)
+            }
+            return FormatCheckSmallBoxAv1.result(clip.id)
+        }
         if (verdict == FormatVerdict.FAILED && noPicture != null && FormatCheckNoPicture.cannotJudge(clip, noPicture)) {
             return FormatCheckVerdicts.notJudged(clip.id, seen.decoder)
         }

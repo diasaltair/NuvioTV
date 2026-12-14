@@ -21,7 +21,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -53,6 +55,7 @@ import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import com.nuvio.tv.core.image.homePosterAttempt
 import com.nuvio.tv.core.poster.failedWithoutFallback
 import com.nuvio.tv.core.poster.posterFallbackUrl
 import com.nuvio.tv.domain.model.MetaPreview
@@ -64,6 +67,7 @@ import com.nuvio.tv.ui.util.rememberLongPressKeyTracker
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -76,6 +80,7 @@ fun GridContentCard(
     showLogo: Boolean = false,
     imageCrossfade: Boolean = true,
     isWatched: Boolean = false,
+    isInLibrary: Boolean? = null,
     focusRequester: FocusRequester? = null,
     upFocusRequester: FocusRequester? = null,
     downFocusRequester: FocusRequester? = null,
@@ -113,6 +118,7 @@ fun GridContentCard(
     val requestWidthPx = remember(density, requestCardWidth) { with(density) { requestCardWidth.roundToPx() }.coerceAtLeast(1) }
     val requestHeightPx = remember(density, cardHeight) { with(density) { cardHeight.roundToPx() }.coerceAtLeast(1) }
     var isFocused by remember { mutableStateOf(false) }
+    val cutRing = com.nuvio.tv.ui.v2.components.ObsidianGlass.originalCutRing()
     var longPressTriggered by remember { mutableStateOf(false) }
     val longPressKeyTracker = rememberLongPressKeyTracker()
 
@@ -192,7 +198,7 @@ fun GridContentCard(
                 focusedContainerColor = androidx.compose.ui.graphics.Color.Transparent
             ),
             border = CardDefaults.border(
-                focusedBorder = if (isV2) Border.None else Border(
+                focusedBorder = if (isV2 || cutRing) Border.None else Border(
                     border = NuvioTheme.focusRing.border(posterCardStyle.focusedBorderWidth),
                     shape = cardShape
                 )
@@ -203,6 +209,7 @@ fun GridContentCard(
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(cardShape)
+                    .then(with(com.nuvio.tv.ui.v2.components.ObsidianGlass) { Modifier.originalCutRing(cardShape, { isFocused }, cutRing) })
                     .nuvioCardDepth(
                         shape = cardShape,
                         surface = depthSurface,
@@ -226,15 +233,26 @@ fun GridContentCard(
                 } else {
                     null
                 }
+                var posterAttempt by remember(effectiveImageUrl, lateFallbackUrl) { mutableIntStateOf(0) }
+                var posterRetryPending by remember(effectiveImageUrl, lateFallbackUrl) { mutableStateOf(false) }
+                var posterFailed by remember(effectiveImageUrl, lateFallbackUrl) { mutableStateOf(false) }
+                if (posterRetryPending) {
+                    LaunchedEffect(effectiveImageUrl, posterAttempt) {
+                        delay(com.nuvio.tv.core.image.HOME_POSTER_RETRY_DELAY_MS)
+                        posterAttempt++
+                        posterRetryPending = false
+                    }
+                }
                 val portraitArtwork = rememberPortraitArtworkState(effectiveImageUrl)
                 val canFitPortraitArtwork = effectivePosterShape == PosterShape.LANDSCAPE
                 val fitPortraitArtwork = canFitPortraitArtwork && portraitArtwork.isPortrait
                 val revalidationKey = com.nuvio.tv.core.image.rememberImageRevalidationKey(effectiveImageUrl)
                 val imageModel = remember(
-                    effectiveImageUrl, requestWidthPx, requestHeightPx, revalidationKey, globalLandscape, lateFallbackUrl
+                    effectiveImageUrl, requestWidthPx, requestHeightPx, revalidationKey, globalLandscape, lateFallbackUrl, posterAttempt
                 ) {
                     val builder = ImageRequest.Builder(context)
                         .data(effectiveImageUrl)
+                        .homePosterAttempt(posterAttempt)
                         .crossfade(imageCrossfade)
                         .size(width = requestWidthPx, height = requestHeightPx)
                         .memoryCacheKey("${effectiveImageUrl}_${requestWidthPx}x${requestHeightPx}_v$revalidationKey")
@@ -249,7 +267,7 @@ fun GridContentCard(
                     }
                     builder.build()
                 }
-                if (effectiveImageUrl.isNullOrBlank()) {
+                if (effectiveImageUrl.isNullOrBlank() || posterFailed) {
                     MonochromePosterPlaceholder(contentDescription = item.name)
                 } else {
                     val watchedDim = watchedPosterDim(isWatched, isFocused)
@@ -272,6 +290,11 @@ fun GridContentCard(
                             landscapePosterFailed = true
                             if (it.result.failedWithoutFallback(effectiveImageUrl)) failedWithoutFallback = true
                             portraitArtwork.onFailed()
+                            if (com.nuvio.tv.core.image.homePosterRetryAfterError(posterAttempt)) {
+                                posterRetryPending = true
+                            } else {
+                                posterFailed = true
+                            }
                         }
                     )
                     if (fitPortraitArtwork) FittedPortraitArtwork(
@@ -391,14 +414,16 @@ fun GridContentCard(
                             .zIndex(1.9f)
                     )
                 }
-                if (isWatched) {
-                    WatchedMarker(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(end = NuvioTheme.spacing.sm, top = NuvioTheme.spacing.sm)
-                            .zIndex(2f)
-                    )
-                }
+                PosterCornerMarker(
+                    isWatched = isWatched,
+                    itemId = item.id,
+                    itemType = item.apiType,
+                    isInLibrary = isInLibrary,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = NuvioTheme.spacing.sm, top = NuvioTheme.spacing.sm)
+                        .zIndex(2f)
+                )
             }
         }
 

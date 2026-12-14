@@ -24,7 +24,7 @@
     <string name="scout_row_mixes_sub">مزيجاتك المحفوظة ومزيج العطلة في موسمه</string>
     <string name="scout_ratings_enabled">تقييم العناوين</string>
     <string name="scout_ratings_enabled_sub">يعرض زر التقييم والإبهام في قائمة الضغط المطول والسؤال بعد الفيلم</string>
-    <string name="scout_ratings_off_note">يخفي زر التقييم والإبهام في القائمة والسؤال بعد الفيلم. تبقى تقييماتك محسوبة.</string>
+    <string name="scout_ratings_off_note">يخفي زر التقييم بالإبهام، والإبهام في القائمة والسؤال بعد الفيلم. تبقى تقييماتك محسوبة.</string>
     <string name="scout_ask_enabled">السؤال عن رأيك بعد الفيلم</string>
     <string name="scout_ask_enabled_sub">ليس لي أو أعجبني أو أحببته كثيرًا عند مغادرة المشغل</string>
     <string name="scout_send_ratings">إرسال تقييماتي إلى خدمات التتبع</string>
@@ -61,7 +61,6 @@
     <string name="scout_slice_edge">تشويق شديد</string>
     <string name="scout_slice_mind">يحيّر العقل</string>
     <string name="scout_slice_dark">قاتم وقاس</string>
-    <string name="scout_slice_cosy">دافئ</string>
     <string name="scout_slice_epic">ملحمي</string>
     <string name="scout_slice_tears">مؤثر حتى البكاء</string>
     <string name="scout_slice_slow">تصاعد بطيء</string>

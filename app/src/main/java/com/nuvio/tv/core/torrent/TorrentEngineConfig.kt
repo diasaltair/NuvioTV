@@ -14,11 +14,12 @@ internal fun buildTorrentEngineConfig(
     uploadEnabled: Boolean,
     torrentProfile: TorrentProfile,
     cacheSize: TorrentCacheSize,
-    memoryStorageCapacityBytes: Long
+    memoryStorageCapacityBytes: Long,
+    diskCacheCapacityBytes: Long = cacheSize.bytes
 ): NuvioEngineConfig = NuvioEngineConfig(
     dataDirectory = stateDirectory,
     cacheDirectory = cacheDirectory,
-    diskCacheCapacityBytes = cacheSize.bytes,
+    diskCacheCapacityBytes = diskCacheCapacityBytes,
     storageMode = if (cacheSize == TorrentCacheSize.MEMORY_ONLY) {
         NuvioStorageMode.Memory
     } else {
@@ -97,6 +98,58 @@ internal fun migrateNestedPayloadDirectory(cacheDirectory: File) {
         }
     }
     nestedDirectory.deleteRecursively()
+}
+
+internal const val TorrentCacheFreeReserveBytes = 1024L * MiB
+
+/** True when the setting already fits with the reserve to spare, so the cache's own size need not be measured. */
+internal fun torrentCacheSettingFits(settingBytes: Long, usableBytes: Long): Boolean =
+    settingBytes <= 0L || usableBytes < 0L || usableBytes >= settingBytes + TorrentCacheFreeReserveBytes
+
+/**
+ * The disk cache stays [TorrentCacheFreeReserveBytes] short of filling the storage, counting what it already
+ * holds as its own. An unreadable free-space figure keeps the setting.
+ */
+internal fun torrentDiskCacheBytes(settingBytes: Long, usableBytes: Long, heldBytes: Long): Long {
+    if (torrentCacheSettingFits(settingBytes, usableBytes)) return settingBytes
+    val room = usableBytes + heldBytes.coerceAtLeast(0L) - TorrentCacheFreeReserveBytes
+    return minOf(settingBytes, room.coerceAtLeast(0L))
+}
+
+/**
+ * Messages of a cache file the engine could not find or read (Fire OS can empty the folder under it), or of a
+ * torrent the engine refused as busy. Both clear with a fresh engine.
+ */
+internal fun isTorrentFileErrorMessage(message: String?): Boolean {
+    val text = message?.lowercase() ?: return false
+    return torrentFileErrors.any { it in text } || isTorrentBusyMessage(message)
+}
+
+/**
+ * The engine's "Try again" (EAGAIN, worded by the box's C library). Seen when the next episode of a season pack
+ * starts right after the previous one: the torrent stays refused until it is added to a fresh engine.
+ */
+internal fun isTorrentBusyMessage(message: String?): Boolean {
+    val text = message?.trim()?.lowercase() ?: return false
+    return text == "try again" || text.startsWith("try again (") || "resource temporarily unavailable" in text
+}
+
+private val torrentFileErrors = listOf(
+    "no such file or directory",
+    "file too short",
+    "mismatching file size",
+    "input/output error"
+)
+
+/**
+ * Why the running engine must be started again before the next start, or null: its cache folder is gone, or a
+ * file error came since it started (the folder can be emptied and left). A fresh engine clears the error, so a
+ * file error that comes back moves the player on instead of looping.
+ */
+internal fun engineRestartReason(cacheFolderThere: Boolean, fileErrorSinceStart: Boolean): String? = when {
+    !cacheFolderThere -> "cache folder missing"
+    fileErrorSinceStart -> "file error"
+    else -> null
 }
 
 internal const val TorrentStartRoomBytes = 64L * 1024L * 1024L

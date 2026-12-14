@@ -14,6 +14,7 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.text.CuesWithTiming
 import com.nuvio.tv.R
+import com.nuvio.tv.core.player.SubtitleEpisode
 import com.nuvio.tv.ui.screens.player.audiosync.SubtitleSyncStatus
 import com.nuvio.tv.ui.screens.player.autosync.AutomaticSubtitleSync
 import com.nuvio.tv.ui.screens.player.parseSidecarTimedCuesRobust
@@ -336,7 +337,7 @@ internal class AudioSubtitleSyncController(
 
     /** Pick up a model downloaded from Settings while this session is running. */
     private fun refreshRecognizer() {
-        if (session != null && enabled && !released && recognizer == null &&
+        if (session != null && enabled && !released && recognizer == null && !recognizerHeldForMemory &&
             SubtitleSyncStatus.speechModel.value.downloaded && !audioIsForeign()) {
             ensureRecognizer()
         }
@@ -732,6 +733,30 @@ internal class AudioSubtitleSyncController(
         }
     }
 
+    @Volatile
+    private var recognizerHeldForMemory = false
+
+    /**
+     * A paused small box short of memory: the speech model is closed now instead of kept, and not loaded again until
+     * [resumeRecognizer]. Blocks up to [RECOGNITION_WAIT_MS]: call off the main thread. True when the model was closed.
+     */
+    fun releaseRecognizerForMemory(): Boolean {
+        recognizerHeldForMemory = true
+        val (engine, held) = synchronized(recognizerLock) {
+            (asr to recognizer).also { recognizer = null }
+        }
+        val idle = engine?.detachRecognizer(RECOGNITION_WAIT_MS) ?: true
+        if (held != null) SharedRecognizer.release()
+        return idle && SharedRecognizer.closeNowIfUnused()
+    }
+
+    /** Playing again after [releaseRecognizerForMemory]: the model loads again if a subtitle is being synced. */
+    fun resumeRecognizer() {
+        if (!recognizerHeldForMemory) return
+        recognizerHeldForMemory = false
+        refreshRecognizer()
+    }
+
     /**
      * Downloads the English references recognition will use ([bridgeReferences] takes the same
      * ones), as soon as they are known: by the time audio sync takes over, usually right after
@@ -851,6 +876,10 @@ internal class AudioSubtitleSyncController(
     @Volatile
     private var contentKey: String? = null
 
+    /** Picks the playing episode's subtitle when a reference comes as a season pack. */
+    @Volatile
+    private var contentEpisode: SubtitleEpisode? = null
+
     /** English subtitles from the public OpenSubtitles service, independent of addon language settings. */
     @Volatile
     private var fallbackCandidates: List<ReferenceCandidate> = emptyList()
@@ -862,7 +891,8 @@ internal class AudioSubtitleSyncController(
     private enum class FallbackState { Idle, Loading, Done }
 
     /** The title being played, used to look up English references when the addons return none. */
-    fun setContent(type: String?, videoId: String?) {
+    fun setContent(type: String?, videoId: String?, episode: SubtitleEpisode? = null) {
+        contentEpisode = episode
         val key = if (type.isNullOrBlank() || videoId.isNullOrBlank()) null else "$type|$videoId"
         if (key == contentKey) return
         contentKey = key
@@ -915,7 +945,13 @@ internal class AudioSubtitleSyncController(
         var attempt = 0
         while (true) {
             try {
-                return runBlocking { AutomaticSubtitleSync.downloadSubtitleBody(url = candidate.url, headers = candidate.headers) }
+                return runBlocking {
+                    AutomaticSubtitleSync.downloadSubtitleBody(
+                        url = candidate.url,
+                        headers = candidate.headers,
+                        episode = contentEpisode,
+                    )
+                }
             } catch (error: Exception) {
                 val throttled = error.message.orEmpty().contains("429")
                 if (!throttled || ++attempt > DOWNLOAD_RETRIES || released) throw error
@@ -1067,7 +1103,7 @@ internal class AudioSubtitleSyncController(
     var loadsRecognizerBeforeSession: Boolean = true
 
     private fun ensureRecognizer() {
-        if (recognizer != null || released || recognizerFailed) return
+        if (recognizer != null || released || recognizerFailed || recognizerHeldForMemory) return
         if (!recognizerLoading.compareAndSet(false, true)) return
         recognizerAcquireStartedAtMs = 0L
         val requestedAt = SystemClock.elapsedRealtime()
@@ -1102,6 +1138,11 @@ internal class AudioSubtitleSyncController(
                         // Also when everything that asked for it has stopped while it loaded.
                         if (released || !enabled || (session == null && !recognizerPreparationRequested)) {
                             SharedRecognizer.release()
+                            return@execute
+                        }
+                        if (recognizerHeldForMemory) {
+                            SharedRecognizer.release()
+                            SharedRecognizer.closeNowIfUnused()
                             return@execute
                         }
                         val seconds = recognizerAcquireMs / 100 / 10.0
@@ -1400,6 +1441,7 @@ internal class AudioSubtitleSyncController(
         private const val ALIGN_INTERVAL_MS = 8_000L
         private const val SEARCH_INTERVAL_MS = 3_000L
         private const val RECOGNIZER_REFRESH_MS = 1_000L
+        private const val RECOGNITION_WAIT_MS = 1_000L
         private const val DIAGNOSTICS_HEARTBEAT_MS = 15_000L
         private const val PREFERENCES = "nuvio_audio_sync"
         private const val REMEMBER_PREFIX = "v3:"

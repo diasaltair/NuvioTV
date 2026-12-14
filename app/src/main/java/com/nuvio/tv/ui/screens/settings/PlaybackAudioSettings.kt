@@ -20,9 +20,11 @@ import com.nuvio.tv.data.local.PlayerSettings
 import com.nuvio.tv.data.local.SurroundChannelTarget
 import com.nuvio.tv.data.local.SurroundFormatMode
 import com.nuvio.tv.data.local.displayName
+import com.nuvio.tv.data.local.nightScheduleTimeChoices
 import com.nuvio.tv.ui.screens.player.PlayerTunnelAvSyncPolicy
 import com.nuvio.tv.ui.screens.player.TvArcAudioOutput
 import com.nuvio.tv.ui.screens.player.nightModeLabelRes
+import com.nuvio.tv.ui.screens.player.rememberNightScheduleTimeFormatter
 
 /** Format names in learned rejection entries ("route::GROUP"), in passthrough settings order. */
 internal fun learnedRejectionFormatLabels(entries: Set<String>): String {
@@ -65,6 +67,48 @@ internal fun PlaybackAudioSection(
         onClick = { onOpenDialog(PlaybackDialog.NIGHT_MODE) }
     )
 
+    val formatTime = rememberNightScheduleTimeFormatter()
+    val schedule = settings.nightSchedule
+    SettingsToggleRow(
+        title = stringResource(R.string.audio_night_schedule_title),
+        subtitle = if (schedule.isActive) {
+            stringResource(
+                R.string.audio_night_schedule_summary,
+                stringResource(nightModeLabelRes(schedule.level)),
+                formatTime(schedule.fromMinute),
+                formatTime(schedule.untilMinute)
+            )
+        } else {
+            stringResource(R.string.audio_night_schedule_off_sub)
+        },
+        checked = schedule.enabled,
+        onToggle = { onUpdate { setNightScheduleEnabled(!schedule.enabled) } },
+        enabled = enabled
+    )
+    if (schedule.enabled) {
+        SettingsActionRow(
+            title = stringResource(R.string.audio_night_schedule_level),
+            subtitle = null,
+            value = stringResource(nightModeLabelRes(schedule.level)),
+            enabled = enabled,
+            onClick = { onOpenDialog(PlaybackDialog.NIGHT_SCHEDULE_LEVEL) }
+        )
+        SettingsActionRow(
+            title = stringResource(R.string.audio_night_schedule_from),
+            subtitle = null,
+            value = formatTime(schedule.fromMinute),
+            enabled = enabled,
+            onClick = { onOpenDialog(PlaybackDialog.NIGHT_SCHEDULE_FROM) }
+        )
+        SettingsActionRow(
+            title = stringResource(R.string.audio_night_schedule_until),
+            subtitle = null,
+            value = formatTime(schedule.untilMinute),
+            enabled = enabled,
+            onClick = { onOpenDialog(PlaybackDialog.NIGHT_SCHEDULE_UNTIL) }
+        )
+    }
+
     SettingsActionRow(
         title = stringResource(R.string.audio_preferred_lang),
         subtitle = null,
@@ -83,10 +127,14 @@ internal fun PlaybackAudioSection(
     if (isExoEngine) {
         SettingsToggleRow(
             title = stringResource(R.string.audio_skip_silence),
-            subtitle = stringResource(R.string.audio_skip_silence_sub),
+            subtitle = if (settings.effectiveTunnelingEnabled) {
+                stringResource(R.string.player_aspect_tunneling_unavailable)
+            } else {
+                stringResource(R.string.audio_skip_silence_sub)
+            },
             checked = settings.skipSilence,
             onToggle = { onUpdate { setSkipSilence(!settings.skipSilence) } },
-            enabled = enabled
+            enabled = enabled && !settings.effectiveTunnelingEnabled
         )
     }
 
@@ -174,15 +222,13 @@ private fun SurroundSettingsRows(
         onClick = { onOpenDialog(PlaybackDialog.SURROUND_FORMAT_MODE) }
     )
 
-    if (settings.surroundFormatMode == SurroundFormatMode.AUTO) {
-        SettingsToggleRow(
-            title = stringResource(R.string.audio_surround_tv_arc_soundbar),
-            subtitle = stringResource(R.string.audio_surround_tv_arc_soundbar_sub),
-            checked = settings.surroundTvArcSoundbar,
-            onToggle = { onUpdate { setSurroundTvArcSoundbar(!settings.surroundTvArcSoundbar) } },
-            enabled = enabled && settings.decoderPriority != 0
-        )
-    }
+    SettingsToggleRow(
+        title = stringResource(R.string.audio_surround_tv_arc_soundbar),
+        subtitle = stringResource(R.string.audio_surround_tv_arc_soundbar_sub),
+        checked = settings.surroundTvArcSoundbar,
+        onToggle = { onUpdate { setSurroundTvArcSoundbar(!settings.surroundTvArcSoundbar) } },
+        enabled = enabled && settings.decoderPriority != 0
+    )
 
     if (settings.surroundFormatMode == SurroundFormatMode.MANUAL) {
         val deviceOnly = settings.decoderPriority == 0
@@ -274,7 +320,7 @@ private fun SurroundSettingsRows(
         enabled = enabled && learnedFormats.isNotEmpty(),
         onClick = {
             onUpdate { forgetLearnedAudioRejections() }
-            Toast.makeText(context, clearedMessage, Toast.LENGTH_SHORT).show()
+            com.nuvio.tv.ui.components.ArcNotice.makeText(context, clearedMessage, Toast.LENGTH_SHORT).show()
         }
     )
 
@@ -294,7 +340,7 @@ private fun SurroundSettingsRows(
         onClick = {
             stallMemoCleared = true
             onUpdate { forgetTunnelStalls() }
-            Toast.makeText(context, stallsClearedMessage, Toast.LENGTH_SHORT).show()
+            com.nuvio.tv.ui.components.ArcNotice.makeText(context, stallsClearedMessage, Toast.LENGTH_SHORT).show()
         }
     )
 }
@@ -373,6 +419,33 @@ internal fun AudioSettingsDialogs(
             selectedLevel = settings.nightMode,
             onLevelSelected = { level ->
                 onUpdate { setNightMode(level) }
+                onDismiss()
+            },
+            onDismiss = onDismiss
+        )
+        PlaybackDialog.NIGHT_SCHEDULE_LEVEL -> NightModeDialog(
+            selectedLevel = settings.nightSchedule.level,
+            includeOff = false,
+            onLevelSelected = { level ->
+                onUpdate { setNightScheduleLevel(level) }
+                onDismiss()
+            },
+            onDismiss = onDismiss
+        )
+        PlaybackDialog.NIGHT_SCHEDULE_FROM -> NightScheduleTimeDialog(
+            title = stringResource(R.string.audio_night_schedule_from_title),
+            selectedMinute = settings.nightSchedule.fromMinute,
+            onMinuteSelected = { minute ->
+                onUpdate { setNightScheduleFrom(minute) }
+                onDismiss()
+            },
+            onDismiss = onDismiss
+        )
+        PlaybackDialog.NIGHT_SCHEDULE_UNTIL -> NightScheduleTimeDialog(
+            title = stringResource(R.string.audio_night_schedule_until_title),
+            selectedMinute = settings.nightSchedule.untilMinute,
+            onMinuteSelected = { minute ->
+                onUpdate { setNightScheduleUntil(minute) }
                 onDismiss()
             },
             onDismiss = onDismiss
@@ -516,14 +589,15 @@ private fun SurroundFormatModeDialog(
 private fun NightModeDialog(
     selectedLevel: NightModeLevel,
     onLevelSelected: (NightModeLevel) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    includeOff: Boolean = true
 ) {
-    val options = listOf(
-        SettingsPickerOption(
-            NightModeLevel.OFF,
-            stringResource(R.string.audio_night_mode_off),
-            stringResource(R.string.audio_night_mode_off_desc)
-        ),
+    val off = SettingsPickerOption(
+        NightModeLevel.OFF,
+        stringResource(R.string.audio_night_mode_off),
+        stringResource(R.string.audio_night_mode_off_desc)
+    )
+    val levels = listOf(
         SettingsPickerOption(
             NightModeLevel.LIGHT,
             stringResource(R.string.audio_night_mode_light),
@@ -540,6 +614,7 @@ private fun NightModeDialog(
             stringResource(R.string.audio_night_mode_strong_desc)
         )
     )
+    val options = if (includeOff) listOf(off) + levels else levels
 
     SettingsSingleChoiceDialog(
         title = stringResource(R.string.audio_night_mode_label),
@@ -549,6 +624,26 @@ private fun NightModeDialog(
         onOptionSelected = onLevelSelected,
         onDismiss = onDismiss,
         width = 460.dp,
+        maxHeight = 420.dp
+    )
+}
+
+@Composable
+private fun NightScheduleTimeDialog(
+    title: String,
+    selectedMinute: Int,
+    onMinuteSelected: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val formatTime = rememberNightScheduleTimeFormatter()
+    SettingsSingleChoiceDialog(
+        title = title,
+        subtitle = stringResource(R.string.audio_night_schedule_picker_sub),
+        options = nightScheduleTimeChoices().map { SettingsPickerOption(it, formatTime(it)) },
+        selectedValue = selectedMinute,
+        onOptionSelected = onMinuteSelected,
+        onDismiss = onDismiss,
+        width = 420.dp,
         maxHeight = 420.dp
     )
 }

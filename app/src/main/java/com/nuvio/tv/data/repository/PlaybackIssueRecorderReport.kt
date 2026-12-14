@@ -16,6 +16,9 @@ import com.nuvio.tv.core.report.FRAME_BUCKET_COUNT
 import com.nuvio.tv.data.local.PlayerSettings
 import com.nuvio.tv.core.report.FRAME_BUCKET_EDGES_MS
 import com.nuvio.tv.core.report.RECORDER_UNKNOWN
+import com.nuvio.tv.core.report.RELEASE_BUCKET_COUNT
+import com.nuvio.tv.core.report.RELEASE_GAP_EDGES_PERIODS
+import com.nuvio.tv.core.report.RELEASE_TIGHT_INDEX
 import com.nuvio.tv.core.report.RecorderSnapshot
 import com.nuvio.tv.core.player.AfrRequest
 import com.nuvio.tv.core.player.FrameRateUtils
@@ -88,7 +91,11 @@ internal fun RecorderSnapshot.toDto(
                 videoClockCorrections = it.clockCorrections.known(),
                 pictureOffsetMs = it.pictureOffsetMs.known(),
                 frameBuckets = it.frameBuckets?.let { flat -> frameBucketRows(flat, it.count) }.orEmpty(),
-                frameBucketEdgesMs = if (it.frameBuckets != null) FRAME_BUCKET_EDGES_MS.toList() else emptyList()
+                frameBucketEdgesMs = if (it.frameBuckets != null) FRAME_BUCKET_EDGES_MS.toList() else emptyList(),
+                releaseGapBuckets = it.releaseBuckets?.let { flat -> releaseGapRows(flat, it.count) }.orEmpty(),
+                releaseGapEdgesFramePeriods = if (it.releaseBuckets != null) RELEASE_GAP_EDGES_PERIODS else emptyList(),
+                tightFrames = it.releaseBuckets?.let { flat -> tightFrameColumn(flat, it.count) }.orEmpty(),
+                settling = it.settling.known()
             )
         },
         eventLines = if (recorded) newestWithinBudget(lines, RECORDING_EVENT_LINES_MAX_CHARS) else newestWithinBudget(lines),
@@ -137,6 +144,12 @@ internal fun recorderSettingsFacts(settings: PlayerSettings, audioDelayMs: Int):
         "arcSoundbar" to settings.surroundTvArcSoundbar.toString(),
         "systemPassthrough" to settings.useSystemPassthrough.toString(),
         "dvMode" to settings.dv7HandlingMode.name,
+        "frameRateMatching" to settings.frameRateMatchingMode.name,
+        "resolutionMatching" to settings.resolutionMatchingEnabled.toString(),
+        "otherResolutionIfNeeded" to settings.afrAllowOtherSizes.toString(),
+        "rateChangeWithoutBlank" to settings.afrAllowSeamlessSwitch.toString(),
+        "allow25And30Hz" to settings.afrAllowLowRates.toString(),
+        "delayAfterRateChangeS" to if (settings.afrSettleDelaySeconds == 0) "auto" else settings.afrSettleDelaySeconds.toString(),
         "customBuffers" to if (settings.bufferEngineEnabled) {
             "on min=${settings.bufferSettings.minBufferMs} max=${settings.bufferSettings.maxBufferMs} start=${settings.bufferSettings.bufferForPlaybackMs} " +
                 "restart=${settings.bufferSettings.bufferForPlaybackAfterRebufferMs} targetMb=${settings.bufferSettings.targetBufferSizeMb} " +
@@ -174,7 +187,8 @@ internal fun PlaybackIssueRecorderSamplesDto.dropOldest(count: Int): PlaybackIss
         audioClockSource = audioClockSource.rest(), audioWriteStalls = audioWriteStalls.rest(),
         videoPath = videoPath.rest(), pictureHolds = pictureHolds.rest(),
         videoClockCorrections = videoClockCorrections.rest(), pictureOffsetMs = pictureOffsetMs.rest(),
-        frameBuckets = frameBuckets.rest()
+        frameBuckets = frameBuckets.rest(), releaseGapBuckets = releaseGapBuckets.rest(), tightFrames = tightFrames.rest(),
+        settling = settling.rest()
     )
 }
 
@@ -211,6 +225,15 @@ internal fun fitRecorderToBudget(
 internal fun frameBucketRows(flat: IntArray, count: Int): List<List<Int>> = List(count) { row ->
     val start = row * FRAME_BUCKET_COUNT
     if (flat[start] == RECORDER_UNKNOWN) emptyList() else List(FRAME_BUCKET_COUNT) { flat[start + it] }
+}
+
+internal fun releaseGapRows(flat: IntArray, count: Int): List<List<Int>> = List(count) { row ->
+    val start = row * RELEASE_BUCKET_COUNT
+    if (flat[start] == RECORDER_UNKNOWN) emptyList() else List(RELEASE_TIGHT_INDEX) { flat[start + it] }
+}
+
+internal fun tightFrameColumn(flat: IntArray, count: Int): List<Int?> = List(count) { row ->
+    flat[row * RELEASE_BUCKET_COUNT + RELEASE_TIGHT_INDEX].takeUnless { it == RECORDER_UNKNOWN }
 }
 
 private fun IntArray.known(): List<Int?> = map { value -> value.takeUnless { it == RECORDER_UNKNOWN } }
@@ -265,7 +288,10 @@ internal object PlaybackReportLog {
     private const val WAIT_MS = 1_500L
     private val MARKERS = listOf(
         " GC freed ", "WaitForGcToComplete", "IecPassthrough", "IecAudioTrack",
-        "USENET_ENGINE_EXIT", "USENET_LIVE", "USENET_PREPARE"
+        "USENET_ENGINE_EXIT", "USENET_LIVE", "USENET_PREPARE",
+        "frame hand-over lead", "4K pace", "AFR_RESTORE",
+        "4K session:", "deferred (x", "4K pause cap on", "4K-E reserve", "4K-F natural funding", "lattice done:",
+        "BUFFER_MEMORY: budget", "BUFFER_MEMORY: address space"
     )
     private val TORRENT_SAMPLE = Regex("""\): (sample|startupSample) """)
 
@@ -332,6 +358,36 @@ internal fun afrTarget(request: AfrRequest?, currentModeId: Int?, currentHz: Flo
         result = request.result,
         displayOnTarget = onTarget
     )
+}
+
+internal data class DisplayModeFact(val modeId: Int, val width: Int, val height: Int, val refreshHz: Float)
+
+internal const val REPORT_DISPLAY_MODE_LIMIT = 40
+
+/** Every mode the box offers as "WxH 23.976Hz", largest size first, the active one ending in "*". Capped, active kept. */
+internal fun displayModeLabels(
+    modes: List<DisplayModeFact>,
+    activeModeId: Int?,
+    limit: Int = REPORT_DISPLAY_MODE_LIMIT
+): List<String> {
+    val active = modes.firstOrNull { it.modeId == activeModeId }
+    // No "@": the report cleaner takes "WxH@23.976" for an email address.
+    fun label(mode: DisplayModeFact) = "${mode.width}x${mode.height} ${rateLabel(mode.refreshHz)}Hz"
+    val activeLabel = active?.let(::label)
+    val labels = modes
+        .sortedWith(
+            compareByDescending<DisplayModeFact> { it.width.toLong() * it.height }
+                .thenByDescending { it.width }
+                .thenBy { it.refreshHz }
+        )
+        .map(::label)
+        .distinct()
+    val kept = if (labels.size <= limit || activeLabel == null || activeLabel in labels.take(limit)) {
+        labels.take(limit)
+    } else {
+        labels.take(limit - 1) + activeLabel
+    }
+    return kept.map { if (it == activeLabel) "$it*" else it }
 }
 
 internal fun hdrTypeName(type: Int): String = when (type) {
@@ -406,13 +462,15 @@ internal object PlaybackReportFacts {
         val manager = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
         val display = manager?.getDisplay(Display.DEFAULT_DISPLAY)
         val mode = display?.mode
+        val supported = display?.supportedModes.orEmpty()
         val rates = mode?.let { current ->
-            display?.supportedModes.orEmpty()
+            supported
                 .filter { it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight }
                 .map { (it.refreshRate * 1000f).roundToInt() / 1000f }
                 .distinct()
                 .sorted()
         }.orEmpty()
+        val modeFacts = supported.map { DisplayModeFact(it.modeId, it.physicalWidth, it.physicalHeight, it.refreshRate) }
         val systemMatch = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             manager?.matchContentFrameRateUserPreference
         } else {
@@ -426,13 +484,20 @@ internal object PlaybackReportFacts {
             width = mode?.physicalWidth,
             height = mode?.physicalHeight,
             refreshRatesAtThisSize = rates,
+            allModes = displayModeLabels(modeFacts, mode?.modeId),
+            modeCount = modeFacts.size,
             hdrTypes = display?.hdrCapabilities?.supportedHdrTypes?.map(::hdrTypeName).orEmpty(),
             systemMatchFrameRate = systemMatchLabel(systemMatch),
             arcFrameRateMatching = arcMatching,
             filmFps = fps,
             measuredHz = measuredHz,
             cadence = cadenceLabel(fps, screenHz),
-            arcTarget = afrTarget(arcRequest, mode?.modeId, mode?.refreshRate)
+            arcTarget = afrTarget(arcRequest, mode?.modeId, mode?.refreshRate),
+            seamlessRates = if (mode != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                mode.alternativeRefreshRates.map { (it * 1000f).roundToInt() / 1000f }.distinct().sorted()
+            } else {
+                emptyList()
+            }
         )
     }.getOrNull()
 

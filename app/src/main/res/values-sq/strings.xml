@@ -613,7 +613,7 @@
     <string name="playback_loading_overlay_sub">Shfaq ekranin e ngarkimit derisa të shfaqet kuadri i parë i videos.</string>
     <string name="playback_pause_overlay">Mbivendosja e pauzës</string>
     <string name="playback_pause_overlay_sub">Shfaq mbivendosjen e detajeve pas 5 sekondash gjatë pauzës.</string>
-    <string name="playback_show_clock_sub">Shfaq orën aktuale dhe orën e përfundimit kur kontrollet janë të dukshme.</string>
+    <string name="playback_show_clock_sub">Shfaq orën aktuale dhe orën e përfundimit kur kontrollet janë të dukshme, dhe orën në ekranin e pauzës.</string>
     <string name="playback_osd_clock">Ora OSD</string>
     <string name="playback_skip_intro">Kapërce hyrjen</string>
     <string name="playback_skip_intro_sub">Përdor introdb.app për të zbuluar hyrjet dhe përmbledhjet.</string>
@@ -710,8 +710,6 @@
     <string name="audio_dv5_to_dv81_sub">Sinjalizo transmetimet Profile 5 si Profile 8.1 për dalje të përputhshme me HDR10. Ndihmon në pajisje që nuk kanë dekoder native DV5.</string>
     <string name="audio_strip_hdr10plus_title">Hiq metadata HDR10+</string>
     <string name="audio_strip_hdr10plus_sub">Hiq metadata dinamike HDR10+ nga transmetimet. Kur Konverto në DV8.1 është gjithashtu aktiv, heqja kryhet pas konvertimit.</string>
-    <string name="audio_dv7_preserve_mapping_title">Ruaj hartëzimin DV (DV7 në DV8.1)</string>
-    <string name="audio_dv7_preserve_mapping_sub">Ruan tone-mapping-un origjinal të synuar nga krijuesi, me koston e pak më shumë përpunimi për kuadër.</string>
     <string name="dv7_libdovi_mode_caption" translatable="false">Conversion mode (auto-selected, do not change unless instructed). Pick one to force it; None uses auto. Active only when DV7 Handling is Convert to DV8.1.</string>
     <string name="dv7_libdovi_mode_row_title" translatable="false">Conversion mode</string>
     <string name="dv7_libdovi_mode_none_title" translatable="false">None</string>
@@ -817,7 +815,7 @@
     <string name="autoplay_regex_title">Modeli Regex</string>
     <string name="autoplay_no_items">Nuk ka artikuj të disponueshëm</string>
     <string name="autoplay_mode_manual_desc">Shfaq gjithmonë listën e burimeve dhe më lejo të zgjedh.</string>
-    <string name="autoplay_mode_first_desc">Luaj automatikisht burimin e parë të disponueshëm.</string>
+    <string name="autoplay_mode_first_desc">Luaj automatikisht burimin në krye të listës, sipas renditjes së burimeve.</string>
     <string name="autoplay_mode_regex_desc">Luaj burimin e parë teksti i të cilit përputhet me modelin tënd regex.</string>
     <string name="autoplay_scope_all_desc">Luajtja automatike mund të përdorë si shtesat e instaluara, ashtu edhe shtojcat e aktivizuara.</string>
     <string name="autoplay_scope_addons_desc">Luajtja automatike merr parasysh vetëm transmetimet nga shtesat e instaluara.</string>
@@ -1415,9 +1413,11 @@
     <string name="addon_readonly_notice">Përdor shtesat e profilit kryesor dhe nuk mund të ndryshohet</string>
     <string name="addon_install_title">Instalo shtesën</string>
     <string name="addon_install_placeholder">https://example.com</string>
+    <string name="addon_install_notice">Shtesat i bëjnë njerëz të tjerë, jo Arc. Përgjegjësia për atë që instaloni dhe luani është e juaja.</string>
     <string name="addon_installing">Duke instaluar</string>
     <string name="addon_install_btn">Instalo</string>
     <string name="addon_install_success">U instalua %1$s</string>
+    <string name="addon_link_install_body">Një lidhje kërkon të instalojë %1$s nga %2$s. Instaloni vetëm shtesa që u besoni.</string>
     <string name="addon_error_invalid_url">Shkruaj një URL të vlefshme të shtesës</string>
     <string name="addon_error_invalid_scheme">URL-ja e shtesës duhet të fillojë me http ose https</string>
     <string name="addon_installed_section">Instaluar</string>
@@ -1613,7 +1613,6 @@
     <string name="subtitle_dialog_title">Titrat</string>
     <string name="subtitle_no_builtin">Nuk ka titra të integruar të disponueshëm</string>
     <string name="subtitle_loading_addon">Duke ngarkuar titrat nga shtesat\u2026</string>
-    <string name="subtitle_no_addon">Nuk ka titra të disponueshëm nga shtesat</string>
     <string name="subtitle_text_color">Ngjyra e tekstit</string>
     <string name="subtitle_outline_color">Ngjyra e konturit</string>
     <string name="subtitle_reset_defaults">Rivendos parazgjedhjet</string>
@@ -1924,6 +1923,7 @@
     <string name="plugin_group_by_repository_title">Grupo ofruesit e shtojcave sipas depos</string>
     <string name="plugin_group_by_repository_subtitle">Te Transmetimet, shfaq një ofrues për depo në vend të një për burim</string>
     <string name="plugin_add_repository">Shto depo</string>
+    <string name="plugin_install_notice">Plugin-et i bëjnë njerëz të tjerë, jo Arc. Përgjegjësia për atë që instaloni dhe luani është e juaja.</string>
     <string name="plugin_add_btn">Shto</string>
     <string name="plugin_manage_from_phone_title">Menaxho nga telefoni</string>
     <string name="plugin_manage_from_phone_subtitle">Skano një kod QR për të shtuar ose hequr depo nga telefoni</string>
@@ -2797,7 +2797,7 @@
     <string name="playback_cache_vod_size">Madhësia e cache-it VOD</string>
     <string name="playback_cache_vod_size_sub">Përdorimi maksimal i diskut për cache-in progresiv VOD (hiqet me LRU).</string>
     <string name="playback_cache_info_range">Diapazoni: %1$d-%2$d MB.</string>
-    <string name="playback_cache_info_auto">Modaliteti automatik synon rreth 10% të hapësirës së lirë.</string>
+    <string name="playback_cache_info_auto">Modaliteti automatik synon rreth 20% të hapësirës së lirë.</string>
     <string name="playback_cache_info_manual_headroom">Modaliteti manual mban rreth %1$dMB hapësirë rezervë.</string>
     <string name="playback_cache_info_free_disk">Hapësira e lirë në disk: %1$s.</string>
     <string name="playback_cache_info_restart">Kufiri i ri i cache-it zbatohet pas rinisjes së aplikacionit kur ndryshohet modaliteti/madhësia.</string>
@@ -2884,7 +2884,6 @@
     <string name="stream_test_error_prefix">Gabim: %1$s</string>
     <string name="stream_test_video_bitrate">Bitrate mesatar i videos: %1$s</string>
     <string name="stream_test_error_connection">Lidhja dështoi. Lidhja e transmetimit të luajtur së fundi mund të ketë skaduar ose të jetë e paarritshme. Ju lutemi luajeni videon përsëri dhe provoni sërish.</string>
-    <string name="sub_libass_mode">Modaliteti i renderimit Libass</string>
-    <string name="settings_home_screen_rows">Rreshtat e ekranit kryesor</string>
-    <string name="settings_home_screen_rows_subtitle">Zgjidhni renditjen e rreshtave në ekranin kryesor</string>
+    <string name="layout_show_library_badge">Shfaq etiketën „Në bibliotekë“</string>
+    <string name="layout_show_library_badge_sub">Shënon posterat e titujve në bibliotekë me një etiketë faqeshënuesi.</string>
 </resources>

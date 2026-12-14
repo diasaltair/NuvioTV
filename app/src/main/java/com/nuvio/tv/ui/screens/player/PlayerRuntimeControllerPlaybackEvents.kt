@@ -28,7 +28,13 @@ import com.nuvio.tv.data.repository.cleanedFacts
 import com.nuvio.tv.data.repository.recorderSettingsFacts
 import com.nuvio.tv.data.repository.routeFactsFromCapabilities
 import com.nuvio.tv.data.local.InternalPlayerEngine
+import com.nuvio.tv.data.local.NightClockPoint
 import com.nuvio.tv.data.local.NightModeLevel
+import com.nuvio.tv.data.local.PlayerSettings
+import com.nuvio.tv.data.local.msToNextMinute
+import com.nuvio.tv.data.local.nightPickStartsHold
+import com.nuvio.tv.data.local.nightWindowEndMillis
+import com.nuvio.tv.data.local.resolveNightMode
 import com.nuvio.tv.data.local.rememberedNightModeLevel
 import com.nuvio.tv.data.local.SubtitleStyleSettings
 import com.nuvio.tv.data.mediaserver.ServerItemRef
@@ -42,6 +48,9 @@ import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import com.nuvio.tv.core.player.PlaceholderStreamPolicy
@@ -283,6 +292,66 @@ internal fun PlayerRuntimeController.applyNightMode(level: NightModeLevel) {
     }
 }
 
+/** Applies the level the stored level, the schedule and a hand-set level add up to right now. */
+internal fun PlayerRuntimeController.applyResolvedNightMode(settings: PlayerSettings) {
+    applyNightResolution(settings, midFilm = hasRenderedFirstFrame)
+    nightScheduleJob?.cancel()
+    nightScheduleJob = if (settings.nightSchedule.isActive) {
+        scope.launch {
+            _uiState.map { it.isPlaying }.distinctUntilChanged().collectLatest { playing ->
+                if (!playing) return@collectLatest
+                applyNightResolution(currentPlayerSettingsForReport, midFilm = true)
+                while (true) {
+                    delay(msToNextMinute(NightClockPoint.at(System.currentTimeMillis())) + NIGHT_SCHEDULE_TICK_MARGIN_MS)
+                    applyNightResolution(currentPlayerSettingsForReport, midFilm = true)
+                }
+            }
+        }
+    } else {
+        null
+    }
+}
+
+private const val NIGHT_SCHEDULE_TICK_MARGIN_MS = 50L
+
+/**
+ * On mpv night mode needs decoded sound, so switching it on or off mid-film would re-open the sound between bitstream
+ * and decoded, with a gap and a possible sync shift. There the schedule waits for the next start.
+ */
+private fun PlayerRuntimeController.applyNightResolution(settings: PlayerSettings, midFilm: Boolean = false) {
+    val resolution = resolveNightMode(
+        base = settings.nightMode,
+        schedule = settings.nightSchedule,
+        override = settings.nightOverrideLevel,
+        overrideUntilMillis = settings.nightOverrideUntilMillis,
+        clock = NightClockPoint.at(System.currentTimeMillis())
+    )
+    if (resolution.level != _uiState.value.nightMode) {
+        if (midFilm && isUsingMpvEngine() && mpvView?.nightModeSwitchesSoundOutput(resolution.level) == true) return
+        applyNightMode(resolution.level)
+    }
+    if (resolution.scheduleUntilMinute != _uiState.value.nightScheduleUntilMinute) {
+        _uiState.update { it.copy(nightScheduleUntilMinute = resolution.scheduleUntilMinute) }
+    }
+}
+
+/** A level picked in the player: while the schedule's window is open it holds until the window ends. */
+internal fun PlayerRuntimeController.setNightModeByHand(level: NightModeLevel) {
+    applyNightMode(level)
+    val settings = currentPlayerSettingsForReport
+    val clock = NightClockPoint.at(System.currentTimeMillis())
+    val windowEnd = nightWindowEndMillis(settings.nightSchedule, clock)
+    val holds = windowEnd != null && nightPickStartsHold(
+        settings.nightMode, settings.nightSchedule, settings.nightOverrideLevel, settings.nightOverrideUntilMillis, clock
+    )
+    if (windowEnd != null && holds) {
+        _uiState.update { it.copy(nightScheduleUntilMinute = null) }
+        scope.launch { playerSettingsDataStore.setNightOverride(level, windowEnd) }
+    } else {
+        scope.launch { playerSettingsDataStore.setNightMode(level) }
+    }
+}
+
 /**
  * Adding the processor needs the sink to rebuild its chain. Turning everything off does
  * not: the processor eases back to unity and drops out at the next flush, so the level
@@ -291,10 +360,7 @@ internal fun PlayerRuntimeController.applyNightMode(level: NightModeLevel) {
  */
 private fun PlayerRuntimeController.onSoundProcessingChanged(wasActive: Boolean) {
     if (wasActive || !gainAudioProcessor.isProcessingEnabled() || isUsingMpvEngine() || isAudioOutputBypassing) return
-    playbackSpeedAwareAudioSink?.notifyAudioProcessingRequirementChanged()
-    _exoPlayer?.let { player ->
-        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().build()
-    }
+    _exoPlayer?.let { reselectForAudioChange(it) }
 }
 
 internal fun PlayerRuntimeController.applyCenterMixLevel(db: Int) {
@@ -469,8 +535,13 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
                                 hasRenderedFirstFrame = true
                                 com.nuvio.tv.core.formatcheck.FormatCheckSession.onFirstFrame()
                                 playerSession.firstFrame()
+                                if (mpvFallbackUserAgentRetried) {
+                                    PlayerPlaybackNetworking.rememberFallbackUserAgentHost(currentStreamUrl)
+                                }
                                 markMpvChaptersStale()
                                 recordPlayedRelease()
+                                noteHdmiOutputSoon()
+                                refreshAudioDelayFormatClass("playback started")
                                 resetMpvStartupWatchdog()
                                 scheduleMpvStableProgressReset()
                                 val clickToFirstFrameMs = launchStartedAtElapsedMs
@@ -569,6 +640,7 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
                             playbackEnded = naturalEnded || recordingEnded
                         )
                     }
+                    if (playingForWatchClock) tryShowParentalGuide()
                     // libmpv has no Media3 listener callbacks. Keep Android's active media
                     // session in sync with the state sampled by this existing progress tick.
                     refreshMpvMediaSession()
@@ -603,13 +675,17 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
                 updateExoWatchStats(player)
                 val pos = player.currentPosition.coerceAtLeast(0L)
                 val playerDuration = player.duration
+                // The IEC route (TrueHD, DTS-HD) never reaches the inner sink's position-advancing callback.
+                if (playbackSpeedAwareAudioSink?.iecAudioPlayed() == true && audioSinkStreamUrl == currentStreamUrl) {
+                    audioPlayedStreamUrls.add(currentStreamUrl)
+                }
                 if (playerDuration > lastKnownDuration) {
                     lastKnownDuration = playerDuration
                 }
                 // Placeholder duration backstop. Content-length was judged at READY;
                 // here the decoded duration is trustworthy. Guarded on a blank error so
                 // it fires once -- the reject sets error, and every later tick short-circuits.
-                if (hasRenderedFirstFrame && _uiState.value.error.isNullOrBlank()) {
+                if (hasRenderedFirstFrame && _uiState.value.error.isNullOrBlank() && !placeholderRejectedForCurrentStream) {
                     val placeholderDurationVerdict = PlaceholderStreamPolicy.evaluate(
                         contentLengthBytes = null,
                         durationMs = getEffectiveDuration(pos),
@@ -634,23 +710,13 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
                         !com.nuvio.tv.livetv.record.RecordingResume.isRecording(contentType),
                     isPlaying = player.isPlaying
                 )
-                // Live TV fork: a recording that has played to its end finishes (and returns to
-                // Recordings) whatever its length; Nuvio's own end check skips anything under
-                // about two minutes as a placeholder clip.
-                if (com.nuvio.tv.livetv.record.RecordingResume.isRecording(contentType) &&
-                    player.playbackState == Player.STATE_ENDED &&
-                    !player.isCurrentMediaItemLive &&
-                    !_uiState.value.playbackEnded &&
-                    _uiState.value.error.isNullOrBlank()
-                ) {
-                    _uiState.update { it.copy(playbackEnded = true, isBuffering = false) }
-                }
-                playbackAnalyticsDiagnostics.recordProgressSnapshot(
+                val freezeHeld = playbackAnalyticsDiagnostics.recordProgressSnapshot(
                     player = player,
                     hasRenderedFirstFrame = hasRenderedFirstFrame,
                     rebufferCount = rebufferCount,
                     rebufferTotalMs = rebufferTotalMs
                 )
+                if (freezeHeld) reseekFrozenPlayback(player, pos)
                 // Update torrent rebuffer progress from ExoPlayer's buffer state
                 if (isTorrentStream && _uiState.value.isBuffering && hasRenderedFirstFrame) {
                     val bufferedAheadMs = (player.bufferedPosition - pos).coerceAtLeast(0)
@@ -692,6 +758,7 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
                     )
                 }
                 checkExoPlaybackOverrun(player, pos, playerDuration)
+                tendPausedMemory(player)
 
                 if (player.isPlaying) {
                     val now = System.currentTimeMillis()
@@ -964,6 +1031,8 @@ internal fun PlayerRuntimeController.openReportPanel(afterRecording: Boolean = f
     } else ""
     val keptMinutes = com.nuvio.tv.core.report.PlaybackRecorder.keptMinutes()
     val recorded = com.nuvio.tv.core.report.PlaybackRecorder.finishedSummary()
+    val stallCheck = if (afterRecording || state.errorCard.matching(state.error) != null) null
+    else runCatching { stallCheckCard() ?: foundCheckCard() }.getOrNull()
     _uiState.update {
         it.copy(
             showReportPanel = true,
@@ -974,7 +1043,7 @@ internal fun PlayerRuntimeController.openReportPanel(afterRecording: Boolean = f
             reportPanelRecordingMarks = recorded?.marks ?: 0,
             reportPanelFileName = reportFileName(),
             reportPanelSource = reportSourceLine(),
-            reportPanelCheck = if (afterRecording) null else it.errorCard.matching(it.error),
+            reportPanelCheck = if (afterRecording) null else it.errorCard.matching(it.error) ?: stallCheck,
             reportPanelTitle = title.takeUnless { LivePlaybackUiPolicy.isLiveContentType(contentType) }
                 ?.takeIf { name -> name.isNotBlank() }
                 ?.plus(episode),
@@ -1045,8 +1114,8 @@ internal fun PlayerRuntimeController.submitPlaybackIssueReport(choices: Playback
                     "tvArcSoundbar=${currentPlayerSettingsForReport.surroundTvArcSoundbar} " +
                     "iecActive=${playbackSpeedAwareAudioSink?.isIecHbrActive()} " +
                     "forceOptical=${currentPlayerSettingsForReport.forceOpticalPassthrough} " +
-                    "tunnelingEffective=${state.tunnelingEnabled}"
-            )
+                    "tunnelingEffective=${actualTunnelling(state.tunnelingEnabled)} tunnelingAsked=${state.tunnelingEnabled}"
+            ) + listOfNotNull(runCatching { com.nuvio.tv.core.player.thumbnail.SeekThumbnails.stateLine() }.getOrNull())
         )
     }
     val liveChannel = LivePlaybackUiPolicy.isLiveContentType(contentType)
@@ -1146,6 +1215,10 @@ internal fun PlayerRuntimeController.submitPlaybackIssueReport(choices: Playback
     }
 }
 
+/** What the player really does: Arc's own passthrough turns tunnelling off even when it was asked for. */
+private fun PlayerRuntimeController.actualTunnelling(asked: Boolean): Boolean =
+    runCatching { _exoPlayer?.isTunnelingEnabled }.getOrNull() ?: asked
+
 /** The same route facts the Diagnostics card shows, read again when the report is built. */
 private fun recorderRouteFacts(audioPath: String?, diagnosticsCapabilities: String?): Map<String, String> {
     val facts = LinkedHashMap<String, String>()
@@ -1175,7 +1248,7 @@ private fun PlayerRuntimeController.buildPlaybackIssuePlaybackSettingsInput(): P
         audioOutputChannels = settings.audioOutputChannels.settingValue,
         maintainOriginalAudioOnDownmix = settings.maintainOriginalAudioOnDownmix,
         tunnelingEnabled = settings.tunnelingEnabled,
-        tunnelingEffective = state.tunnelingEnabled,
+        tunnelingEffective = actualTunnelling(state.tunnelingEnabled),
         forceOpticalPassthrough = settings.forceOpticalPassthrough,
         skipSilence = settings.skipSilence,
         audioAmplificationDb = settings.audioAmplificationDb,
@@ -1188,6 +1261,8 @@ private fun PlayerRuntimeController.buildPlaybackIssuePlaybackSettingsInput(): P
         secondaryPreferredSubtitleLanguage = settings.subtitleStyle.secondaryPreferredLanguage,
         tertiaryPreferredSubtitleLanguage = settings.subtitleStyle.tertiaryPreferredLanguage,
         useForcedSubtitles = settings.subtitleStyle.useForcedSubtitles,
+        preferSdhSubtitles = settings.subtitleStyle.preferSdhSubtitles,
+        stripSdhEffective = settings.subtitleStyle.effectiveStripSdh,
         showOnlyPreferredSubtitleLanguages = settings.subtitleStyle.showOnlyPreferredLanguages,
         useLibass = settings.useLibass,
         activePlayerUsesLibass = requestedUseLibassByUser && !isUsingMpvEngine(),
@@ -1304,7 +1379,8 @@ internal fun PlayerRuntimeController.getEffectiveDuration(position: Long): Long 
     val isEnded = if (isUsingMpvEngine()) {
         position >= (effectiveDuration - 500L)
     } else {
-        _exoPlayer?.playbackState == Player.STATE_ENDED || exoEndOverrunHandled || exoSourceEndReached
+        val engineEnded = exitPlaybackSnapshot?.ended ?: (_exoPlayer?.playbackState == Player.STATE_ENDED)
+        engineEnded || exoEndOverrunHandled || exoSourceEndReached
     }
     if (!isEnded && effectiveDuration < position) return 0L
 
@@ -1682,6 +1758,10 @@ internal fun PlayerRuntimeController.emitScrobbleStart() {
         // Wait for the episode mapping to finish (with its own timeout) so that
         // the scrobble start is sent with the correct season/episode number.
         traktMappingJob?.join()
+        if (exitState.left) {
+            logScrobbleDiagnostic("start_cancelled", "reason=exit requestGeneration=$requestGeneration")
+            return@launch
+        }
         currentScrobbleItem = buildScrobbleItem()
         val item = currentScrobbleItem
         if (item == null) {
@@ -1749,6 +1829,10 @@ internal fun PlayerRuntimeController.emitScrobbleStartAboveCompletionBar(progres
         // The episode mapping decides the season and episode number a start is sent with, the same
         // as on the way below the bar.
         traktMappingJob?.join()
+        if (exitState.left) {
+            logScrobbleDiagnostic("start_cancelled", "reason=above_completion_exit")
+            return@launch
+        }
         currentScrobbleItem = buildScrobbleItem()
         val item = currentScrobbleItem
         if (item == null) {
@@ -2020,6 +2104,15 @@ internal fun PlayerRuntimeController.emitSeekScrobbleRestart(progressPercent: Fl
 internal fun PlayerRuntimeController.flushPlaybackSnapshotForSwitchOrExit(
     timing: com.nuvio.tv.core.player.PlayerTeardownTiming? = null,
     offMain: Boolean = false
+) {
+    if (exitState.skipFlush()) return
+    flushPlaybackSnapshotNow(timing, offMain)
+}
+
+/** The stop for the trackers and the progress save, without the once-per-exit guard. */
+internal fun PlayerRuntimeController.flushPlaybackSnapshotNow(
+    timing: com.nuvio.tv.core.player.PlayerTeardownTiming?,
+    offMain: Boolean
 ) {
     logScrobbleDiagnostic("flush_switch_or_exit")
     dispatchScrobblesOffMain = offMain
@@ -2370,10 +2463,14 @@ fun PlayerRuntimeController.hideControls() {
     _uiState.update { it.copy(showControls = false, showSeekOverlay = false, showMoreDialog = false) }
 }
 
+internal fun Player.isBufferingWithPlayIntent(): Boolean =
+    playbackState == Player.STATE_BUFFERING && playWhenReady
+
 fun PlayerRuntimeController.onEvent(
     event: PlayerEvent,
     showPlaybackControls: Boolean = true,
 ) {
+    if (exitState.pending) return
     if (partyBridge?.onPlayerEvent(event) == true) return
     if (showPlaybackControls && event != PlayerEvent.OnParentalGuideHide && event != PlayerEvent.OnToggleDetails &&
         event != PlayerEvent.OnCloseDetails
@@ -2381,18 +2478,33 @@ fun PlayerRuntimeController.onEvent(
         onUserInteraction()
     }
     when (event) {
-        PlayerEvent.OnPlayPause -> {
+        is PlayerEvent.AiSubtitles -> onAiSubtitleEvent(event)
+        PlayerEvent.OnPlayPause, is PlayerEvent.OnSetPlaybackPaused -> {
             if (finishSeekSettle(seek = true, reason = "ok")) return
             // A play/pause press during a held scrub is the user's own choice from here on.
             scrubHoldPaused = false
             dropPausedThumbnail()
-            var pausedNow = false
-            if (isUsingMpvEngine()) {
-                val playing = MpvStartupWatchdogPolicy.playPauseShouldPause(
-                    isPlaying = isPlaybackCurrentlyPlaying(),
+            val usingMpv = isUsingMpvEngine()
+            val player = _exoPlayer
+            val bufferingWithPlayIntent = !usingMpv && player?.isBufferingWithPlayIntent() == true
+            val playIntent = if (usingMpv) {
+                isPlaybackCurrentlyPlaying()
+            } else {
+                player?.isPlaying == true || bufferingWithPlayIntent
+            }
+            // OK keeps the very first load going; the remote's own Pause key always pauses.
+            val canPause = if (event is PlayerEvent.OnSetPlaybackPaused) {
+                playIntent
+            } else {
+                MpvStartupWatchdogPolicy.playPauseShouldPause(
+                    isPlaying = playIntent,
                     hasRenderedFirstFrame = hasRenderedFirstFrame
                 )
-                if (playing) {
+            }
+            if (event is PlayerEvent.OnSetPlaybackPaused && event.paused != canPause) return
+            var pausedNow = false
+            if (usingMpv) {
+                if (canPause) {
                     userPausedManually = true
                     pausedNow = true
                     setPlaybackPaused(true)
@@ -2411,23 +2523,25 @@ fun PlayerRuntimeController.onEvent(
                     scheduleHideControls()
                     emitScrobbleStart()
                 }
-            } else {
-                _exoPlayer?.let { player ->
-                    if (player.isPlaying) {
-                        userPausedManually = true
-                        pausedNow = true
-                        player.pause()
-                        schedulePauseOverlay()
-                        schedulePausedOutputCheck()
-                        // A parked auto-restore subtitle attaches here,
-                        // while paused, so the reload lands invisibly.
-                        maybeAttachDeferredAddonSubtitle()
-                    } else {
-                        userPausedManually = false
-                        cancelPauseOverlay()
-                        cancelPausedOutputCheck()
-                        player.play()
+            } else if (player != null) {
+                if (canPause) {
+                    userPausedManually = true
+                    pausedNow = true
+                    player.pause()
+                    if (bufferingWithPlayIntent && hasRenderedFirstFrame) {
+                        emitPauseScrobbleForCurrentProgress()
+                        saveWatchProgress()
                     }
+                    schedulePauseOverlay()
+                    schedulePausedOutputCheck()
+                    // A parked auto-restore subtitle attaches here,
+                    // while paused, so the reload lands invisibly.
+                    maybeAttachDeferredAddonSubtitle()
+                } else {
+                    userPausedManually = false
+                    cancelPauseOverlay()
+                    cancelPausedOutputCheck()
+                    player.play()
                 }
             }
             if (showPlaybackControls) {
@@ -2602,10 +2716,7 @@ fun PlayerRuntimeController.onEvent(
             }
         }
         is PlayerEvent.OnSetNightMode -> {
-            applyNightMode(event.level)
-            scope.launch {
-                playerSettingsDataStore.setNightMode(event.level)
-            }
+            setNightModeByHand(event.level)
         }
         is PlayerEvent.OnSetCenterMixLevelDb -> {
             val clampedDb = event.db.coerceIn(DIALOGUE_BOOST_MIN_DB, DIALOGUE_BOOST_MAX_DB)
@@ -2622,6 +2733,7 @@ fun PlayerRuntimeController.onEvent(
                 message = "index=${event.index}"
             )
             com.nuvio.tv.core.report.PlaybackRecorder.event(com.nuvio.tv.core.report.RecorderEvent.TRACK, "subtitle_selected index=${event.index}")
+            if (event.openPanel) onAiSubtitleManualChange(null)
             autoSubtitleSelected = true
             pendingAddonSubtitleLanguage = null
             pendingAddonSubtitleTrackId = null
@@ -2632,6 +2744,7 @@ fun PlayerRuntimeController.onEvent(
                 selectServerSubtitle(event.index)
             } else {
                 rememberInternalSubtitleSelection(event.index)
+                if (isUsingMpvEngine()) cancelMpvAddonSubtitlePick()
                 selectSubtitleTrack(event.index)
             }
             _uiState.update {
@@ -2647,6 +2760,7 @@ fun PlayerRuntimeController.onEvent(
         }
         PlayerEvent.OnDisableSubtitles, PlayerEvent.OnDisableSubtitlesQuietly -> {
             val openPanel = event == PlayerEvent.OnDisableSubtitles
+            if (openPanel) onAiSubtitleManualChange(null)
             logSwitchTrace(
                 stage = "event-disable-subtitles",
                 message = "selectedSubtitleIndex=${_uiState.value.selectedSubtitleTrackIndex}"
@@ -2658,6 +2772,7 @@ fun PlayerRuntimeController.onEvent(
             resetSubtitleAutoSyncState()
             cancelAutomaticSubtitleSync() // AutoSync hook
             rememberSubtitleDisabled()
+            if (isUsingMpvEngine()) cancelMpvAddonSubtitlePick()
             disableSubtitles()
             if (hasBurnedInServerSubtitle) clearServerSubtitle()
             _uiState.update {
@@ -2677,6 +2792,7 @@ fun PlayerRuntimeController.onEvent(
                 stage = "event-select-subtitle-addon",
                 message = "addonId=${event.subtitle.id} addonLang=${event.subtitle.lang} addonName=${event.subtitle.addonName}"
             )
+            if (event.openPanel) onAiSubtitleManualChange(event.subtitle)
             autoSubtitleSelected = true
             rememberAddonSubtitleSelection(event.subtitle)
             selectAddonSubtitle(event.subtitle)
@@ -2942,7 +3058,7 @@ fun PlayerRuntimeController.onEvent(
             resetErrorRetryState()
             deadSourceFailoverCount = 0
             liveWindowRecovery.reset()
-            torrentErrorRecoveryHash = null
+            clearTorrentErrorRecovery()
             serverDeadAnswerRetried.clear()
             lastPlaybackIssueError = null
             clearPendingEngineSwitchTrackPreference()
@@ -3171,6 +3287,22 @@ fun PlayerRuntimeController.onEvent(
                 message = "requestedByUser=true"
             )
             switchToInternalPlayerEngine(InternalPlayerEngine.MVP_PLAYER, reason = "user-error-dialog-switch-to-mpv")
+        }
+        PlayerEvent.OnPlayWithoutAudio -> {
+            _uiState.update {
+                it.copy(
+                    canPlayWithoutAudio = false,
+                    error = null,
+                    isBuffering = true,
+                    showLoadingOverlay = true,
+                    showPauseOverlay = false
+                )
+            }
+            pendingAudioPcmFallbackRebuild = true
+            audioDisabledForcedStreamUrls.add(currentStreamUrl)
+            retryCurrentStreamWithAudioDisabled(
+                _exoPlayer?.currentPosition ?: _playbackTimeline.value.currentPosition
+            )
         }
         PlayerEvent.OnShowStreamInfo -> {
             val info = buildStreamInfoData()
@@ -3720,3 +3852,46 @@ private fun PlayerRuntimeController.autoSpeedupKeeper(): com.nuvio.tv.core.playe
 }
 
 private const val FULL_MARGIN_BYTES = 2 * 1024 * 1024
+
+/** Playback that says it is playing while the position stands still gets one seek to the same spot. */
+internal fun PlayerRuntimeController.reseekFrozenPlayback(player: Player, positionMs: Long) {
+    val nowMs = android.os.SystemClock.elapsedRealtime()
+    val routeKey = runCatching { AudioOutputRouteDetector.detect(context)?.key }.getOrNull()
+    // Decoded sound keeps its clock without a bitstream output; only a bitstream route can stand still for a lost output.
+    val outputReady = if (isAudioOutputBypassing) {
+        AudioSinkStuckDetector.outputPresent(PassthroughOutputReturn.liveEncodings(context), routeKey)
+    } else {
+        routeKey != null
+    }
+    val decision = AudioSinkStuckDetector.decide(
+        outputReady = outputReady,
+        recoveryRunning = playbackRecoveryJob?.isActive == true,
+        tunneling = _uiState.value.tunnelingEnabled,
+        nowMs = nowMs,
+        lastOutputChangeMs = lastOutputChangeForTunnelMs
+    )
+    val route = "bypass=$isAudioOutputBypassing iec=${playbackSpeedAwareAudioSink?.isIecHbrActive() == true} route=$routeKey"
+    if (decision != AudioSinkStuckDetector.Decision.FIRE) {
+        Log.i("NuvioPosFreeze", "FREEZE_RECOVER held decision=$decision positionMs=$positionMs $route")
+        return
+    }
+    val reseek = positionStallRecovery.shouldReseek(
+        nowMs = nowMs,
+        streamKey = currentStreamUrl,
+        seekable = player.isCurrentMediaItemSeekable,
+        userSeeking = previewDisplayPosition() != null || _uiState.value.pendingSeekPosition != null || scrubHoldPaused
+    )
+    if (!reseek) return
+    playbackAnalyticsDiagnostics.recordStallReseek(positionMs, positionStallRecovery.reseekCount, route)
+    com.nuvio.tv.core.report.PlaybackRecorder.event(
+        com.nuvio.tv.core.report.RecorderEvent.STALL,
+        "freeze_recover reseek attempt=${positionStallRecovery.reseekCount} $route"
+    )
+    // Set only across the call: the player reports the seek and its buffering before seekTo returns.
+    positionStallSelfSeek = true
+    try {
+        player.seekTo(positionMs)
+    } finally {
+        positionStallSelfSeek = false
+    }
+}

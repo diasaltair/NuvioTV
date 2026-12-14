@@ -1,5 +1,7 @@
 package com.nuvio.tv.ui.screens.cast
 
+import com.nuvio.tv.ui.util.isRtlLayout
+import androidx.compose.ui.graphics.graphicsLayer
 import com.nuvio.tv.ui.theme.NuvioTheme
 
 import androidx.activity.compose.BackHandler
@@ -92,6 +94,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.domain.model.PersonDetail
+import com.nuvio.tv.core.tmdb.newestFirstObscureLast
 import com.nuvio.tv.ui.components.GridContentCard
 import com.nuvio.tv.ui.components.PosterCardStyle
 import com.nuvio.tv.ui.components.rememberPosterCardStyle
@@ -101,6 +104,8 @@ import com.nuvio.tv.ui.components.LocalLandscapePosterMode
 import com.nuvio.tv.ui.components.rememberShimmerFill
 import com.nuvio.tv.ui.components.shimmerFill
 import com.nuvio.tv.ui.screens.detail.requestFocusAfterFrames
+import com.nuvio.tv.ui.v2.components.SurfaceKind
+import com.nuvio.tv.ui.v2.components.arcSurface
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -108,6 +113,7 @@ import java.util.Locale
 import androidx.compose.ui.res.stringResource
 import com.nuvio.tv.R
 import kotlinx.coroutines.launch
+import com.nuvio.tv.core.util.firstGraphemeOrNull
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -195,13 +201,13 @@ private fun CastDetailContent(
     val allCredits = remember(person.movieCredits, person.tvCredits) {
         (person.movieCredits + person.tvCredits)
             .distinctBy { it.id }
-            .sortedByDescending { releaseYearSortKey(it.releaseInfo) }
+            .newestFirstObscureLast()
     }
     val movieCredits = remember(person.movieCredits) {
-        person.movieCredits.sortedByDescending { releaseYearSortKey(it.releaseInfo) }
+        person.movieCredits.newestFirstObscureLast()
     }
     val seriesCredits = remember(person.tvCredits) {
-        person.tvCredits.sortedByDescending { releaseYearSortKey(it.releaseInfo) }
+        person.tvCredits.newestFirstObscureLast()
     }
     val showFilmographyFilter = movieCredits.isNotEmpty() && seriesCredits.isNotEmpty()
     var filmographyFilter by rememberSaveable(person.tmdbId) { mutableStateOf(FilmographyFilter.ALL) }
@@ -261,9 +267,11 @@ private fun CastDetailContent(
             )
         }
         // Accent goes on top of the plain background to provide the Cast theme coloring
+        // (mirrored in RTL so the accent stays on the start side, like the content)
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .then(if (isRtlLayout()) Modifier.graphicsLayer { scaleX = -1f } else Modifier)
                 .background(accentGradient)
         )
 
@@ -336,13 +344,6 @@ private fun CastDetailContent(
     }
 }
 
-private fun releaseYearSortKey(releaseInfo: String?): Int {
-    return releaseInfo
-        ?.trim()
-        ?.take(4)
-        ?.toIntOrNull()
-        ?: 0
-}
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -453,7 +454,7 @@ private fun HeroSection(
                     )
                 } else {
                     Text(
-                        text = person.name.firstOrNull()?.uppercase() ?: "?",
+                        text = person.name.firstGraphemeOrNull()?.uppercase() ?: "?",
                         style = MaterialTheme.typography.displayLarge,
                         color = NuvioTheme.colors.TextTertiary
                     )
@@ -593,10 +594,7 @@ private fun SectionHeader(
             style = MaterialTheme.typography.labelMedium,
             color = NuvioTheme.colors.TextTertiary,
             modifier = Modifier
-                .background(
-                    color = NuvioTheme.colors.SurfaceVariant,
-                    shape = RoundedCornerShape(NuvioTheme.radii.xs)
-                )
+                .arcSurface(SurfaceKind.PLAIN, RoundedCornerShape(NuvioTheme.radii.xs), NuvioTheme.colors.SurfaceVariant)
                 .padding(horizontal = NuvioTheme.spacing.sm, vertical = NuvioTheme.spacing.xxs)
         )
         Spacer(modifier = Modifier.width(NuvioTheme.spacing.lg))
@@ -629,7 +627,7 @@ private fun FilmographyFilterTabs(
                     text = when (filter) {
                         FilmographyFilter.ALL -> stringResource(R.string.cast_detail_filter_all)
                         FilmographyFilter.MOVIES -> stringResource(R.string.type_movies)
-                        FilmographyFilter.SERIES -> stringResource(R.string.type_series)
+                        FilmographyFilter.SERIES -> stringResource(R.string.type_series_plural)
                     },
                     style = MaterialTheme.typography.labelLarge,
                     modifier = Modifier.padding(
@@ -751,7 +749,12 @@ private fun CastDetailSkeleton(personName: String) {
             )
         }
         // Accent gradient provides skeleton color depth
-        Box(modifier = Modifier.fillMaxSize().background(accentGradient))
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (isRtlLayout()) Modifier.graphicsLayer { scaleX = -1f } else Modifier)
+                .background(accentGradient)
+        )
 
         Column(modifier = Modifier.fillMaxSize()) {
             // Hero skeleton

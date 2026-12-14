@@ -189,12 +189,12 @@ class TraktCommentsService @Inject constructor(
             )
         }
 
-        val tmdbId = resolveTmdbCandidate(meta = meta, fallbackItemId = fallbackItemId) ?: return null
+        val (idType, lookupId) = traktSearchLookup(meta.id, fallbackItemId) ?: return null
         val searchResponse = traktAuthService.executeAuthorizedRequest { authHeader ->
             traktApi.searchById(
                 authorization = authHeader,
-                idType = "tmdb",
-                id = tmdbId.toString(),
+                idType = idType,
+                id = lookupId,
                 type = type.apiValue
             )
         } ?: throw IllegalStateException("Trakt TMDB search request failed")
@@ -228,7 +228,7 @@ class TraktCommentsService @Inject constructor(
             return when (meta.type) {
                 ContentType.SERIES, ContentType.TV -> TraktCommentsType.EPISODE
                 else -> when (meta.apiType.trim().lowercase()) {
-                    "series", "show", "tv" -> TraktCommentsType.EPISODE
+                    "series", "show", "tv", "tvshow" -> TraktCommentsType.EPISODE
                     else -> null
                 }
             }
@@ -244,34 +244,14 @@ class TraktCommentsService @Inject constructor(
             ContentType.SERIES, ContentType.TV -> TraktCommentsType.SHOW
             else -> when (normalizedType) {
                 "movie" -> TraktCommentsType.MOVIE
-                "series", "show", "tv" -> TraktCommentsType.SHOW
+                "series", "show", "tv", "tvshow" -> TraktCommentsType.SHOW
                 else -> null
             }
         }
     }
 
-    private fun resolveDirectPathId(meta: Meta, fallbackItemId: String?): String? {
-        meta.imdbId?.takeIf { it.isNotBlank() }?.let { return it }
-
-        val metaIds = parseContentIds(meta.id)
-        metaIds.imdb?.takeIf { it.isNotBlank() }?.let { return it }
-        metaIds.trakt?.let { return it.toString() }
-
-        meta.slug?.takeIf { it.isNotBlank() }?.let { return it }
-
-        val fallbackIds = parseContentIds(fallbackItemId)
-        fallbackIds.imdb?.takeIf { it.isNotBlank() }?.let { return it }
-        fallbackIds.trakt?.let { return it.toString() }
-
-        return null
-    }
-
-    private fun resolveTmdbCandidate(meta: Meta, fallbackItemId: String?): Int? {
-        val metaIds = parseContentIds(meta.id)
-        if (metaIds.tmdb != null) return metaIds.tmdb
-
-        return parseContentIds(fallbackItemId).tmdb
-    }
+    private fun resolveDirectPathId(meta: Meta, fallbackItemId: String?): String? =
+        traktDirectPathId(meta.imdbId, meta.id, fallbackItemId)
 }
 
 internal fun filterDisplayableComments(comments: List<TraktCommentDto>): List<TraktCommentDto> {

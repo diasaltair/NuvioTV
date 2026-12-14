@@ -69,6 +69,7 @@ import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import com.nuvio.tv.core.image.homePosterAttempt
 import com.nuvio.tv.core.poster.failedWithoutFallback
 import com.nuvio.tv.core.poster.posterFallbackUrl
 import com.nuvio.tv.domain.model.ContentType
@@ -107,10 +108,12 @@ fun ContentCard(
     focusedPosterBackdropExpandDelaySeconds: Int = 3,
     focusedPosterBackdropTrailerEnabled: Boolean = false,
     focusedPosterBackdropTrailerMuted: Boolean = true,
+    descriptionAutoScrollEnabled: Boolean = false,
     trailerPreviewUrl: String? = null,
     trailerPreviewAudioUrl: String? = null,
     onRequestTrailerPreview: (MetaPreview) -> Unit = {},
     isWatched: Boolean = false,
+    isInLibrary: Boolean? = null,
     onFocus: (MetaPreview) -> Unit = {},
     onBackdropExpandedChanged: ((Boolean) -> Unit)? = null,
     expandedDownFocusRequester: FocusRequester? = null,
@@ -142,6 +145,7 @@ fun ContentCard(
     val effectiveExpandEnabled = backdropExpansionEnabled
 
     var isFocused by remember { mutableStateOf(false) }
+    val cutRing = com.nuvio.tv.ui.v2.components.ObsidianGlass.originalCutRing()
     var longPressTriggered by remember { mutableStateOf(false) }
     val longPressKeyTracker = rememberLongPressKeyTracker()
     var interactionNonce by remember { mutableIntStateOf(0) }
@@ -286,15 +290,26 @@ fun ContentCard(
         } else {
             null
         }
+        var posterAttempt by remember(imageUrl, lateFallbackUrl) { mutableIntStateOf(0) }
+        var posterRetryPending by remember(imageUrl, lateFallbackUrl) { mutableStateOf(false) }
+        var posterFailed by remember(imageUrl, lateFallbackUrl) { mutableStateOf(false) }
+        if (posterRetryPending) {
+            LaunchedEffect(imageUrl, posterAttempt) {
+                delay(com.nuvio.tv.core.image.HOME_POSTER_RETRY_DELAY_MS)
+                posterAttempt++
+                posterRetryPending = false
+            }
+        }
         val portraitArtwork = rememberPortraitArtworkState(imageUrl)
         val canFitPortraitArtwork = effectivePosterShape == PosterShape.LANDSCAPE || showsLandscapeArtwork
         val fitPortraitArtwork = canFitPortraitArtwork && portraitArtwork.isPortrait
         val revalidationKey = com.nuvio.tv.core.image.rememberImageRevalidationKey(imageUrl)
         val imageModel = remember(
-            imageUrl, requestWidthPx, requestHeightPx, revalidationKey, showsLandscapeArtwork, lateFallbackUrl
+            imageUrl, requestWidthPx, requestHeightPx, revalidationKey, showsLandscapeArtwork, lateFallbackUrl, posterAttempt
         ) {
             val builder = ImageRequest.Builder(context)
                 .data(imageUrl)
+                .homePosterAttempt(posterAttempt)
                 .crossfade(true)
                 .memoryCacheKey("${imageUrl}_${requestWidthPx}x${requestHeightPx}_v$revalidationKey")
                 .size(width = requestWidthPx, height = requestHeightPx)
@@ -409,7 +424,7 @@ fun ContentCard(
                 focusedContainerColor = Color.Transparent
             ),
             border = CardDefaults.border(
-                focusedBorder = if (isV2) Border.None else Border(
+                focusedBorder = if (isV2 || cutRing) Border.None else Border(
                     border = NuvioTheme.focusRing.border(posterCardStyle.focusedBorderWidth),
                     shape = cardShape
                 )
@@ -421,6 +436,7 @@ fun ContentCard(
                     .fillMaxWidth()
                     .height(baseCardHeight)
                     .clip(cardShape)
+                    .then(with(com.nuvio.tv.ui.v2.components.ObsidianGlass) { Modifier.originalCutRing(cardShape, { isFocused }, cutRing) })
                     .nuvioCardDepth(
                         shape = cardShape,
                         surface = CardDepthSurface.POSTERS,
@@ -442,7 +458,7 @@ fun ContentCard(
                                 backgroundColor = NuvioTheme.colors.BackgroundCard
                             )
                     )
-                } else if (!imageUrl.isNullOrBlank()) {
+                } else if (!imageUrl.isNullOrBlank() && !posterFailed) {
                     val watchedDim = watchedPosterDim(isWatched, isFocused)
                     AsyncImage(
                         model = imageModel,
@@ -457,6 +473,11 @@ fun ContentCard(
                             landscapePosterFailed = true
                             if (it.result.failedWithoutFallback(imageUrl)) failedWithoutFallback = true
                             portraitArtwork.onFailed()
+                            if (com.nuvio.tv.core.image.homePosterRetryAfterError(posterAttempt)) {
+                                posterRetryPending = true
+                            } else {
+                                posterFailed = true
+                            }
                         },
                         contentDescription = item.name,
                         modifier = Modifier.fillMaxSize().portraitArtworkBackdrop(fitPortraitArtwork).watchedPosterFade(watchedDim),
@@ -679,14 +700,16 @@ fun ContentCard(
                             .zIndex(1.9f)
                     )
                 }
-                if (isWatched) {
-                    WatchedMarker(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(end = NuvioTheme.spacing.sm, top = NuvioTheme.spacing.sm)
-                            .zIndex(2f)
-                    )
-                }
+                PosterCornerMarker(
+                    isWatched = isWatched,
+                    itemId = item.id,
+                    itemType = item.apiType,
+                    isInLibrary = isInLibrary,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = NuvioTheme.spacing.sm, top = NuvioTheme.spacing.sm)
+                        .zIndex(2f)
+                )
             }
         }
 
@@ -763,14 +786,14 @@ fun ContentCard(
                     }
                     item.description?.takeIf { it.isNotBlank() }?.let { description ->
                         Spacer(modifier = Modifier.height(NuvioTheme.spacing.xs))
-                        Text(
+                        AutoScrollingText(
                             text = description,
                             style = MaterialTheme.typography.bodySmall.copy(
                                 textDirection = description.contentTextDirection()
                             ),
                             color = NuvioTheme.colors.TextPrimary,
                             maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            autoScrollEnabled = descriptionAutoScrollEnabled
                         )
                     }
                     } // Column (expanded)

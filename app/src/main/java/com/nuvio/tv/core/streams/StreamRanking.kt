@@ -137,6 +137,9 @@ data class StreamRankingFacts(
     }
 }
 
+// The case-sensitive iTunes source tag can appear alongside a separate Italian language tag.
+internal val ITUNES_SOURCE_TAG = Regex("(?<![A-Za-z0-9])iT(?![A-Za-z0-9])")
+
 /**
  * Its own fixed patterns run on java.util.regex, native on Android and about twice as fast as RE2J
  * for them; they stay linear in the bounded title, since none nests or leaves open a quantifier.
@@ -146,7 +149,7 @@ data class StreamRankingFacts(
 private object StreamReleaseParser {
     private fun pattern(value: String) = NativePattern.compile(value, NativePattern.CASE_INSENSITIVE)
     private fun token(value: String) = pattern("(?:^|[^a-z0-9])(?:$value)(?:\\z|[^a-z0-9])")
-    private val resolution = pattern("(?:^|[^0-9])(2160|1440|1080|720|576|480|360)p?(?:\\z|[^0-9])")
+    private val resolution = pattern("(?:^|[^0-9])(2160|1440|1080|720|576|480|360|240|144)p?(?:\\z|[^0-9])")
     private val uhd = token("4k|uhd")
     private val remux = token("remux")
     private val bluray = token("blu[ ._-]?ray|b[dr]rip|bdremux|b[dr]mv")
@@ -176,12 +179,15 @@ private object StreamReleaseParser {
         "fr" to token("french|fre|fra|vff|vfq|truefrench|fr"), "nl" to token("dutch|nld|nederlands|nl"),
         "es" to token("spanish|spa|castellano|es"), "it" to token("italian|ita|it"), "pt" to token("portuguese|por|ptbr|pt"),
         "ko" to token("korean|kor|ko"), "zh" to token("chinese|chi|zho|mandarin|zh"), "hi" to token("hindi|hin|hi"),
-        "ru" to token("russian|rus|ru"), "uk" to token("ukrainian|ukr"), "ar" to token("arabic|ara"),
+        "ru" to token("russian|rus|ru"), "uk" to token("ukrainian|ukr"), "ar" to token("arabic|ara"), "he" to token("hebrew|heb"),
         "pl" to token("polish|pol"), "tr" to token("turkish|tur"), "multi" to token("multi|multi[ ._-]?audio"),
         "dual" to token("dual|dual[ ._-]?audio")
     )
     private fun NativePattern.has(text: String) = matcher(text).find()
-    fun languages(title: String): Set<String> = languagePatterns.filterValues { it.has(title) }.keys.toSet()
+    fun languages(title: String): Set<String> {
+        val languageTitle = ITUNES_SOURCE_TAG.replace(title, " ")
+        return languagePatterns.filterValues { it.has(languageTitle) }.keys.toSet()
+    }
     fun parse(title: String): StreamRankingFacts {
         // Bound custom/indexer input before applying even linear-time matchers.
         val text = extension.matcher(title.take(2048)).replaceFirst("")
@@ -228,6 +234,7 @@ private object StreamReleaseParser {
     }
 }
 
+/** [indexerOrder] is the indexer's priority, lowest first; indexers of equal priority tie. */
 data class StreamRankingCandidate<T>(val value: T, val facts: StreamRankingFacts, val key: String,
     val reliability: Int = 1, val indexerOrder: Int = 0)
 data class StreamRankingResult<T>(val candidate: StreamRankingCandidate<T>, val score: Int,
@@ -288,7 +295,8 @@ class StreamRankingEngine(val profile: StreamRankingProfile) {
     private val scoring = rules.filter { it.source.action == StreamRankingAction.BOOST }
     private val filtering = rules.filter { it.source.action != StreamRankingAction.BOOST }
 
-    fun <T> rank(candidates: List<StreamRankingCandidate<T>>, now: Long = System.currentTimeMillis()): List<StreamRankingResult<T>> {
+    fun <T> rank(candidates: List<StreamRankingCandidate<T>>, now: Long = System.currentTimeMillis(),
+        preference: Comparator<T>? = null): List<StreamRankingResult<T>> {
         var accepted = candidates
         for (rule in filtering) {
             val filtered = accepted.filter {
@@ -297,6 +305,10 @@ class StreamRankingEngine(val profile: StreamRankingProfile) {
             if (rule.source.minimumRemaining == 0 || filtered.count { it.reliability < 2 } >= rule.source.minimumRemaining) accepted = filtered
         }
         data class Ranked<T>(val result: StreamRankingResult<T>, val keys: Map<StreamRankingKey, Double?>)
+        val priority = Comparator<StreamRankingCandidate<T>> { a, b ->
+            val reliability = a.reliability.compareTo(b.reliability)
+            if (reliability != 0) reliability else preference?.compare(a.value, b.value) ?: 0
+        }
         val ranked = accepted.map { candidate ->
             val facts = candidate.facts
             val matching = scoring.filter { it.matches(facts, now) }
@@ -311,13 +323,13 @@ class StreamRankingEngine(val profile: StreamRankingProfile) {
                 StreamRankingKey.SIZE_PREFERENCE to (if (preferredSize > 0 && facts.sizeBytes != null && facts.sizeBytes > preferredSize * GIB) 0.0 else 1.0),
                 StreamRankingKey.RESOLUTION to facts.resolution.takeIf { it > 0 }?.toDouble(),
                 StreamRankingKey.QUALITY to QUALITY_VALUES[facts.quality]?.toDouble(),
-                StreamRankingKey.SIZE to facts.sizeBytes?.toDouble(),
+                StreamRankingKey.SIZE to facts.sizeBytes?.let { sizeAsShown(it).toDouble() },
                 StreamRankingKey.AGE to facts.publishedAt?.toDouble(),
                 StreamRankingKey.INDEXER to -candidate.indexerOrder.toDouble()
             )
             Ranked(StreamRankingResult(candidate, score, profile.tiers.getOrNull(tier)?.name, matching.map { it.source.name }), keys)
         }.sortedWith { left, right ->
-            var compared = left.result.candidate.reliability.compareTo(right.result.candidate.reliability)
+            var compared = priority.compare(left.result.candidate, right.result.candidate)
             for (sort in profile.sort) {
                 if (compared != 0) break
                 val a = left.keys[sort.key]
@@ -341,11 +353,18 @@ class StreamRankingEngine(val profile: StreamRankingProfile) {
             if (count < profile.topPerBucket) leaders += it else overflow += it.copy(overflow = true)
         }
         // Reliability is authoritative even when adding variety; known dead releases cannot jump the queue.
-        return (leaders + overflow).sortedBy { it.candidate.reliability }
+        return (leaders + overflow).sortedWith { a, b -> priority.compare(a.candidate, b.candidate) }
     }
 
     companion object {
         const val GIB = 1073741824.0
+
+        /**
+         * A size in hundredths of a GB, as results show it. Indexers report the same release a few
+         * bytes apart, so sizes that look equal are ordered by the next key rather than by those bytes.
+         */
+        fun sizeAsShown(bytes: Long): Long = Math.round(bytes / (GIB / 100))
+
         private val NUMERIC_FIELDS = setOf(StreamRankingField.SIZE_GB, StreamRankingField.AGE_DAYS, StreamRankingField.RESOLUTION)
         private val QUALITY_VALUES = mapOf(StreamReleaseQuality.REMUX to 7, StreamReleaseQuality.BLURAY to 6,
             StreamReleaseQuality.WEB_DL to 5, StreamReleaseQuality.WEBRIP to 4, StreamReleaseQuality.HDTV to 3,

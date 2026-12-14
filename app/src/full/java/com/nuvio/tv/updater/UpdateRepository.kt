@@ -19,18 +19,8 @@ class UpdateRepository @Inject constructor(
         "https://github.com/${BuildConfig.GITHUB_OWNER}/$it/releases/download/"
     }
 
-    suspend fun getLatestUpdate(
-        supportedAbis: List<String> =
-            AbiSelector.installedFirst(android.os.Build.SUPPORTED_ABIS?.toList().orEmpty())
-    ): Result<AppUpdate> = try {
-        if (SelfUpdate.enabled) Result.success(SelfUpdate.latest(okHttpClient)) else fromGitHub(supportedAbis)
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (error: Exception) {
-        Result.failure(error)
-    }
-
-    private suspend fun fromGitHub(supportedAbis: List<String>): Result<AppUpdate> = run {
+    suspend fun getLatestUpdate(supportedAbis: List<String>): Result<AppUpdate> = try {
+        if (SelfUpdate.enabled) return Result.success(SelfUpdate.latest(okHttpClient))
         // List releases includes prereleases; /latest does not. Inspect all pages.
         val releases = mutableListOf<com.nuvio.tv.data.remote.dto.GitHubReleaseDto>()
         var page = 1
@@ -57,5 +47,9 @@ class UpdateRepository @Inject constructor(
             releaseUrl = dto.htmlUrl, assetName = asset.name, assetUrl = asset.browserDownloadUrl,
             assetSizeBytes = asset.size, versionCode = ReleaseSelector.versionCode(dto)
         ))
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Result.failure(error)
     }
 }

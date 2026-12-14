@@ -99,6 +99,7 @@ fun TrailerPlayer(
     onError: () -> Unit = {},
     onFirstFrameRendered: () -> Unit = {},
     muted: Boolean = false,
+    volume: Float = 1f,
     seekRequestToken: Int = 0,
     seekDeltaMs: Long = 0L,
     onProgressChanged: (positionMs: Long, durationMs: Long) -> Unit = { _, _ -> },
@@ -185,11 +186,17 @@ fun TrailerPlayer(
         onDispose { binding.close() }
     }
 
+    // Home's volume applies only to the playback it was carried into, and only until the mute setting here changes.
+    var carriedVolume by remember(trailerUrl) { mutableStateOf<Float?>(null) }
+    var carriedForMuted by remember(trailerUrl) { mutableStateOf<Boolean?>(null) }
+
     // Configure player settings when acquired
-    LaunchedEffect(trailerPlayer, playbackGeneration, muted, cropToFill) {
+    LaunchedEffect(trailerPlayer, playbackGeneration, muted, volume, cropToFill, carriedVolume) {
         val player = trailerPlayer ?: return@LaunchedEffect
         if (resolvedPool?.isOwner(playerOwner) != true) return@LaunchedEffect
-        player.volume = if (muted) 0f else 1f
+        player.volume = carriedVolume?.takeIf { carriedForMuted == muted }
+            ?: trailerUrl?.let { resolvedPool?.pendingCarryVolume(it) }
+            ?: if (muted) 0f else volume
         player.videoScalingMode = if (cropToFill) {
             C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
         } else {
@@ -204,6 +211,19 @@ fun TrailerPlayer(
         val player = acquiredPlayer ?: return@LaunchedEffect
         if (resolvedPool?.isOwner(playerOwner) != true) return@LaunchedEffect
         if (playbackActive && trailerUrl != null) {
+            // A carry that failed during the hand-over is claimed and dropped, so it can't restart the trailer later.
+            val carried = resolvedPool?.claimCarry(playerOwner, trailerUrl)?.takeIf { player.playerError == null }
+            if (carried != null) {
+                carriedVolume = carried.volume
+                carriedForMuted = muted
+                player.volume = carried.volume
+                // The Home trailer carried into this screen: it is already playing, so only the picture moves here.
+                // Its first frame on this screen's surface is reported by the listener below.
+                loadedTrailerUrl = trailerUrl
+                player.playWhenReady = !currentIsPaused
+                return@LaunchedEffect
+            }
+            carriedVolume = null
             val subtitle = if (subtitleFailedUrl == trailerUrl) null else resolvedPool?.subtitleFor(trailerUrl)
             subtitleTrack = subtitle
             player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
@@ -222,6 +242,7 @@ fun TrailerPlayer(
             android.util.Log.d("TrailerPlayback", "prepare provider=${if (trailerUrl.contains(".media-imdb.com")) "imdb" else "other"} separateAudio=${!trailerAudioUrl.isNullOrBlank()}")
             player.prepare()
             player.playWhenReady = !currentIsPaused
+            resolvedPool?.noteLoaded(playerOwner, trailerUrl)
         }
     }
 
@@ -308,6 +329,7 @@ fun TrailerPlayer(
                     return
                 }
                 loadedTrailerUrl = null
+                resolvedPool?.noteLoaded(playerOwner, null)
                 failedUrl?.let(TrailerPlaybackFailures::report)
                 if (currentIsPlaying) currentOnError()
             }

@@ -102,6 +102,12 @@ internal val localOnlyPlayerProfileSettingsKeys = setOf(
     "persist_audio_amplification",
     "night_mode",
     "night_mode_last_on",
+    "night_schedule_enabled",
+    "night_schedule_level",
+    "night_schedule_from_minute",
+    "night_schedule_until_minute",
+    "night_override_level",
+    "night_override_until_ms",
     "remember_audio_delay_per_device",
     "force_optical_passthrough",
     "allow_ac3_passthrough",
@@ -132,6 +138,7 @@ internal val localOnlyPlayerProfileSettingsKeys = setOf(
     "frame_rate_matching",
     "frame_rate_matching_mode",
     "resolution_matching_enabled",
+    "afr_allow_other_sizes",
     "external_player_forward_subtitles",
     "external_player_send_skip_segments",
     "vod_cache_enabled",
@@ -516,7 +523,7 @@ class ProfileSettingsSyncService @Inject constructor(
             return userId
         }
         // A session still being restored at startup belongs to the account that was signed in last.
-        if (authManager.authState.value is AuthState.Loading) return syncStateStore.lastUserId
+        if (authManager.authState.value is AuthState.Loading) return syncStateStore.restoringOwner()
         syncStateStore.lastUserId = null
         return null
     }

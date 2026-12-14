@@ -1,5 +1,7 @@
 package com.nuvio.tv.ui.screens.collection
 
+import com.nuvio.tv.ui.v2.components.ArcOwnSurface
+import com.nuvio.tv.ui.v2.components.ArcOwnButton
 import androidx.activity.compose.BackHandler
 import com.nuvio.tv.ui.theme.NuvioTheme
 
@@ -180,13 +182,10 @@ fun NuvioTextField(
         runCatching { surfaceFocusRequester.requestFocus() }
     }
 
-    Surface(
+    ArcOwnSurface(
         onClick = { isEditing = true },
         modifier = modifier.focusRequester(surfaceFocusRequester),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = NuvioTheme.colors.BackgroundElevated,
-            focusedContainerColor = NuvioTheme.colors.BackgroundElevated
-        ),
+        rest = NuvioTheme.colors.BackgroundElevated,
         border = ClickableSurfaceDefaults.border(
             border = Border(
                 border = BorderStroke(NuvioTheme.spacing.hairline, NuvioTheme.colors.Border),
@@ -197,9 +196,9 @@ fun NuvioTextField(
                 shape = RoundedCornerShape(NuvioTheme.radii.md)
             )
         ),
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(NuvioTheme.radii.md)),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f)
-    ) {
+        shape = RoundedCornerShape(NuvioTheme.radii.md),
+        scale = 1f
+    ) { focusedInk ->
         Box(modifier = Modifier.padding(NuvioTheme.spacing.md)) {
             BasicTextField(
                 value = value,
@@ -226,37 +225,17 @@ fun NuvioTextField(
                     }
                 ),
                 textStyle = MaterialTheme.typography.bodyMedium.copy(
-                    color = NuvioTheme.colors.TextPrimary,
-                    textDirection = if (prefixText == null) TextDirection.Content else TextDirection.Ltr
+                    color = focusedInk ?: NuvioTheme.colors.TextPrimary,
+                                            textDirection = TextDirection.Content
                 ),
                 cursorBrush = SolidColor(if (isEditing) NuvioTheme.colors.Primary else Color.Transparent),
                 decorationBox = { innerTextField ->
-                    if (prefixText == null) {
-                        if (value.isEmpty() && placeholder.isNotEmpty()) {
-                            Text(
-                                text = placeholder,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = NuvioTheme.colors.TextTertiary
-                            )
-                        }
-                        innerTextField()
-                    } else CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        // Keep the editable node in this same slot when a full URL is pasted.
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (prefixText.isNotEmpty()) Text(
-                                text = prefixText,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = NuvioTheme.colors.TextPrimary
-                            )
-                            Box(Modifier.weight(1f)) {
-                                if (value.isEmpty() && placeholder.isNotEmpty()) Text(
-                                    text = placeholder,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = NuvioTheme.colors.TextTertiary
-                                )
-                                innerTextField()
-                            }
-                        }
+                    if (value.isEmpty() && placeholder.isNotEmpty()) {
+                        Text(
+                            text = placeholder,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = focusedInk ?: NuvioTheme.colors.TextTertiary
+                        )
                     }
                 }
             )
@@ -272,16 +251,14 @@ fun NuvioButton(
     enabled: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    Button(
+    ArcOwnButton(
         onClick = onClick,
         modifier = modifier.then(if (!enabled) Modifier.alpha(0.35f) else Modifier),
         enabled = enabled,
-        colors = ButtonDefaults.colors(
-            containerColor = NuvioTheme.colors.BackgroundCard,
-            contentColor = NuvioTheme.colors.TextPrimary,
-            focusedContainerColor = NuvioTheme.colors.FocusBackground,
-            focusedContentColor = NuvioTheme.colors.Primary
-        ),
+        rest = NuvioTheme.colors.BackgroundCard,
+        ink = NuvioTheme.colors.TextPrimary,
+        focusedRest = NuvioTheme.colors.FocusBackground,
+        focusedInk = NuvioTheme.colors.Primary,
         border = ButtonDefaults.border(
             focusedBorder = Border(
                 border = NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs),
@@ -289,7 +266,7 @@ fun NuvioButton(
             ),
             focusedDisabledBorder = tvReorderDisabledFocusBorder(RoundedCornerShape(NuvioTheme.radii.md))
         ),
-        shape = ButtonDefaults.shape(RoundedCornerShape(NuvioTheme.radii.md)),
+        shape = RoundedCornerShape(NuvioTheme.radii.md),
         content = { content() }
     )
 }

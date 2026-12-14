@@ -150,7 +150,7 @@ fun DebridSettingsContent(
 
     LaunchedEffect(uiState.serverError) {
         val error = uiState.serverError ?: return@LaunchedEffect
-        Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
+        com.nuvio.tv.ui.components.ArcNotice.makeText(context, error, Toast.LENGTH_SHORT).show()
     }
 
     Column(
@@ -346,7 +346,16 @@ fun DebridSettingsContent(
                                     value = stringResource(R.string.debrid_formatter_configure),
                                     onClick = { viewModel.startFormatterQrMode() },
                                     modifier = Modifier.focusRequester(formatterFocusRequester),
-                                    enabled = uiState.enabled
+                                    enabled = true
+                                )
+                            }
+
+                            item(key = "debrid_format_server_results") {
+                                SettingsToggleRow(
+                                    title = stringResource(R.string.debrid_format_server_results),
+                                    subtitle = stringResource(R.string.debrid_format_server_results_description),
+                                    checked = uiState.formatServerResults,
+                                    onToggle = { viewModel.setFormatServerResults(!uiState.formatServerResults) }
                                 )
                             }
 
@@ -356,7 +365,7 @@ fun DebridSettingsContent(
                                     subtitle = stringResource(R.string.debrid_formatter_reset_subtitle),
                                     value = stringResource(R.string.layout_reset_default),
                                     onClick = { viewModel.resetFormatterTemplates() },
-                                    enabled = uiState.enabled
+                                    enabled = true
                                 )
                             }
                         }
@@ -410,6 +419,16 @@ fun DebridSettingsContent(
                                         subtitle = stringResource(R.string.debrid_stream_per_quality_limit_subtitle),
                                         value = streamMaxResultsLabel(uiState.streamPreferences.maxPerQuality),
                                         onClick = { activeStreamPicker = DebridStreamPicker.MAX_PER_QUALITY },
+                                        enabled = true
+                                    )
+                                }
+
+                                item(key = "debrid_per_resolution_quality_limit") {
+                                    SettingsActionRow(
+                                        title = stringResource(R.string.debrid_stream_per_resolution_quality_limit_title),
+                                        subtitle = stringResource(R.string.debrid_stream_per_resolution_quality_limit_subtitle),
+                                        value = streamMaxResultsLabel(uiState.streamPreferences.maxPerResolutionQuality),
+                                        onClick = { activeStreamPicker = DebridStreamPicker.MAX_PER_RESOLUTION_QUALITY },
                                         enabled = true
                                     )
                                 }
@@ -561,6 +580,14 @@ fun DebridSettingsContent(
             selectedValue = uiState.streamPreferences.maxPerQuality,
             onSelected = { value ->
                 viewModel.setStreamPreferences(uiState.streamPreferences.copy(maxPerQuality = value))
+                activeStreamPicker = null
+            },
+            onDismiss = { activeStreamPicker = null }
+        )
+        DebridStreamPicker.MAX_PER_RESOLUTION_QUALITY -> DebridMaxResultsDialog(
+            selectedValue = uiState.streamPreferences.maxPerResolutionQuality,
+            onSelected = { value ->
+                viewModel.setStreamPreferences(uiState.streamPreferences.copy(maxPerResolutionQuality = value))
                 activeStreamPicker = null
             },
             onDismiss = { activeStreamPicker = null }
@@ -1051,8 +1078,8 @@ internal fun DebridTextListDialog(
             onClick = { inputFocusRequester.requestFocus() },
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.colors(
-                containerColor = Color.Black.copy(alpha = 0.85f),
-                focusedContainerColor = Color.Black.copy(alpha = 0.85f)
+                containerColor = settingsItemColor(NuvioTheme.colors.BackgroundCard),
+                focusedContainerColor = settingsItemColor(NuvioTheme.colors.BackgroundCard)
             ),
             shape = CardDefaults.shape(RoundedCornerShape(10.dp)),
             scale = CardDefaults.scale(focusedScale = 1f)
@@ -1616,8 +1643,6 @@ private fun DebridApiKeyDialog(
     onDismiss: () -> Unit
 ) {
     var value by remember(currentValue) { mutableStateOf(currentValue) }
-    var isInputFocused by remember { mutableStateOf(false) }
-    val inputFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val validating by viewModel.validating.collectAsStateWithLifecycle()
@@ -1632,7 +1657,7 @@ private fun DebridApiKeyDialog(
 
     LaunchedEffect(Unit) {
         viewModel.validationError.collect { message ->
-            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            com.nuvio.tv.ui.components.ArcNotice.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -1643,72 +1668,14 @@ private fun DebridApiKeyDialog(
         width = 700.dp,
         suppressFirstKeyUp = false
     ) {
-        Card(
-            onClick = { inputFocusRequester.requestFocus() },
-            modifier = Modifier
-                .fillMaxWidth()
-                .onFocusChanged { isInputFocused = it.isFocused || it.hasFocus },
-            colors = CardDefaults.colors(
-                containerColor = Color.Black.copy(alpha = 0.85f),
-                focusedContainerColor = Color.Black.copy(alpha = 0.85f)
-            ),
-            border = CardDefaults.border(
-                border = Border(
-                    border = BorderStroke(NuvioTheme.spacing.hairline, NuvioTheme.colors.Border),
-                    shape = RoundedCornerShape(10.dp)
-                ),
-                focusedBorder = Border(
-                    border = NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs),
-                    shape = RoundedCornerShape(10.dp)
-                )
-            ),
-            shape = CardDefaults.shape(RoundedCornerShape(10.dp)),
-            scale = CardDefaults.scale(focusedScale = 1f)
-        ) {
-            Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = NuvioTheme.spacing.md)) {
-                BasicTextField(
-                    value = value,
-                    onValueChange = { value = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusRequester(inputFocusRequester)
-                        .onKeyEvent { event ->
-                            val native = event.nativeKeyEvent
-                            when {
-                                native.keyCode == KeyEvent.KEYCODE_DPAD_CENTER &&
-                                    native.action == KeyEvent.ACTION_DOWN -> true
-                                (native.keyCode == KeyEvent.KEYCODE_ENTER ||
-                                    native.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) &&
-                                    native.action == KeyEvent.ACTION_DOWN -> {
-                                    submit()
-                                    true
-                                }
-                                else -> false
-                            }
-                        },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(
-                        onDone = { submit() }
-                    ),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = NuvioTheme.colors.TextPrimary,
-                                            textDirection = TextDirection.Content),
-                    cursorBrush = SolidColor(
-                        if (isInputFocused) Color.White else Color.Transparent
-                    ),
-                    decorationBox = { innerTextField ->
-                        if (value.isBlank()) {
-                            Text(
-                                text = placeholder,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = NuvioTheme.colors.TextTertiary
-                            )
-                        }
-                        innerTextField()
-                    }
-                )
-            }
-        }
+        com.nuvio.tv.ui.screens.account.InputField(
+            value = value,
+            onValueChange = { value = it },
+            placeholder = placeholder,
+            imeAction = ImeAction.Done,
+            onImeAction = { submit() },
+            modifier = Modifier.fillMaxWidth()
+        )
 
         SettingsDialogActionRow {
             SettingsDialogActionButton(
@@ -1750,6 +1717,7 @@ internal enum class DebridStreamPicker {
     MAX_RESULTS,
     MAX_PER_RESOLUTION,
     MAX_PER_QUALITY,
+    MAX_PER_RESOLUTION_QUALITY,
     SORT_MODE,
     SIZE_RANGE,
     PREFERRED_RESOLUTIONS,

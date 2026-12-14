@@ -80,6 +80,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNull;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.checkerframework.checker.nullness.qual.RequiresNonNull;
@@ -290,6 +292,12 @@ public class MatroskaExtractor implements Extractor {
   private static final int MAX_E_AC3_PROBE_BYTES = 8192; // Two syncframes of up to 4096 bytes.
   private static final int MAX_EBML_HEADER_SIZE = 12; // 4-byte id + 8-byte data size.
   private static final int MAX_SEEK_HEAD_FOLLOWS = 4;
+  // Cues up to this size are read in one go and walked in memory (see readWholeCues), which holds
+  // them twice for a moment (the peek buffer and the copy). Remuxes carry 1-2 MB of them, long 4K
+  // remuxes just over 4 MB; larger ones are read element by element as before.
+  public static final int MAX_WHOLE_CUES_BYTES = 8 * 1024 * 1024;
+  public static final int MAX_WHOLE_CUES_BYTES_ONE_GB_BOX = 2 * 1024 * 1024;
+  private static final int MAX_EBML_ID_BYTES = 4;
 
   private static final String DOC_TYPE_MATROSKA = "matroska";
   private static final String DOC_TYPE_WEBM = "webm";
@@ -355,6 +363,14 @@ public class MatroskaExtractor implements Extractor {
   // scan (see resyncToNextCluster). Bulk-peeked and scanned for the Cluster ID
   // instead of walking one byte at a time - ~100x faster on device.
   private static final int RESYNC_BLOCK_BYTES = 64 * 1024;
+  // A far jump that failed after this long timed out: the playback client's read timeout is 15 s,
+  // while a refusal plus the longest retry wait (5 s) and the head reopen stays under it.
+  static final long SLOW_INDEX_JUMP_MS = 12_000;
+  // After a seek by estimate, a landing further than this before or after the target is put right
+  // once by a second jump worked out from the landed Cluster's timecode.
+  static final long MAX_EARLY_LANDING_US = 15_000_000L;
+  static final long MAX_LATE_LANDING_US = 60_000_000L;
+  static final long LAST_STRETCH_US = 10_000_000L;
   private static final int ID_TIME_CODE = 0xE7;
   private static final int ID_SIMPLE_BLOCK = 0xA3;
   private static final int ID_BLOCK_GROUP = 0xA0;
@@ -609,7 +625,8 @@ public class MatroskaExtractor implements Extractor {
   private final EbmlReader reader;
   private final VarintReader varintReader;
   private final SparseArray<Track> tracks;
-  private final boolean seekForCuesEnabled;
+  private boolean seekForCuesEnabled;
+  @Nullable private BooleanSupplier cuesOutOfReach;
   private final boolean parseSubtitlesDuringExtraction;
   private final SubtitleParser.Factory subtitleParserFactory;
   @Nullable private final DolbyVisionSampleTransformer dolbyVisionSampleTransformer;
@@ -679,6 +696,7 @@ public class MatroskaExtractor implements Extractor {
   // Master seek entry related elements.
   private int seekEntryId;
   private long seekEntryPosition;
+  private boolean seekEntryIdInvalid;
 
   // Cue related elements.
   private final SparseArray<List<MatroskaSeekMap.CuePointData>> perTrackCues;
@@ -707,6 +725,12 @@ public class MatroskaExtractor implements Extractor {
   private boolean chaptersDetourLanding;
   private boolean chaptersDetourTried;
   private long inputLength = C.LENGTH_UNSET;
+  // Cues the in-memory walk turned down, and where to go back to read them element by element.
+  private long wholeCuesRejectedContentPosition = C.INDEX_UNSET;
+  private long pendingWholeCuesRetryPosition = C.INDEX_UNSET;
+  /** Off in tests that compare the in-memory walk with the reader. */
+  boolean readCuesWhole = true;
+  private int maxWholeCuesBytes = MAX_WHOLE_CUES_BYTES;
   // Tracks placed after the Clusters (the SeekHead points at them): read them before any Cluster.
   private long tracksContentPosition = C.INDEX_UNSET;
   private boolean seekForTracks;
@@ -714,6 +738,19 @@ public class MatroskaExtractor implements Extractor {
   private boolean returnFromTracks;
   private long seekPositionAfterReadingTracks = C.INDEX_UNSET;
   private long clusterTimecodeUs = C.TIME_UNSET;
+  // A jump far into the file for the index: where it went and when. A first read anywhere else
+  // means the jump failed and the loader came back to where it left off.
+  private long indexJumpTarget = C.INDEX_UNSET;
+  private long indexJumpStartMs;
+  private long firstClusterContentPosition = C.INDEX_UNSET;
+  private boolean seekingByEstimate;
+  @Nullable private EstimatedSeekMap estimatedSeekMap;
+  private boolean resyncAfterEstimatedSeek;
+  private long estimateTargetUs = C.TIME_UNSET;
+  private long estimateCorrectionPosition = C.INDEX_UNSET;
+  private long currentClusterContentPosition = C.INDEX_UNSET;
+  /** Replaced in tests. */
+  LongSupplier clockMs = SystemClock::elapsedRealtime;
 
   // Reading state.
   private boolean haveOutputSample;
@@ -742,6 +779,7 @@ public class MatroskaExtractor implements Extractor {
   private int samplePartitionCount;
   private byte sampleSignalByte;
   private boolean sampleInitializationVectorRead;
+  private boolean deferSupplementalMainSampleSizePrefix;
 
   // Extractor outputs.
   private @MonotonicNonNull ExtractorOutput extractorOutput;
@@ -851,6 +889,42 @@ public class MatroskaExtractor implements Extractor {
     pendingEndTracks = true;
   }
 
+  /**
+   * Asked once, when the index is first needed: true when the source cannot jump within the file, so
+   * the film plays from the start without reading the index near its end.
+   */
+  public final void setCuesOutOfReach(@Nullable BooleanSupplier cuesOutOfReach) {
+    this.cuesOutOfReach = cuesOutOfReach;
+  }
+
+  /** Largest Cues read in one go; larger ones are read element by element. */
+  public final void setMaxWholeCuesBytes(int maxWholeCuesBytes) {
+    this.maxWholeCuesBytes = maxWholeCuesBytes;
+  }
+
+
+  @Nullable
+  public final BooleanSupplier getCuesOutOfReach() {
+    return cuesOutOfReach;
+  }
+
+  private boolean cuesSeekEnabled() {
+    BooleanSupplier check = cuesOutOfReach;
+    if (check != null) {
+      cuesOutOfReach = null;
+      boolean wanted = cuesSeekStillWanted(seekForCuesEnabled, check);
+      if (seekForCuesEnabled && !wanted) {
+        Log.i(TAG, "MKV index not read: the source cannot jump within the file");
+      }
+      seekForCuesEnabled = wanted;
+    }
+    return seekForCuesEnabled;
+  }
+
+  static boolean cuesSeekStillWanted(boolean seekForCuesEnabled, @Nullable BooleanSupplier outOfReach) {
+    return seekForCuesEnabled && (outOfReach == null || !outOfReach.getAsBoolean());
+  }
+
   @Override
   public final boolean sniff(ExtractorInput input) throws IOException {
     return new Sniffer().sniff(input);
@@ -868,6 +942,10 @@ public class MatroskaExtractor implements Extractor {
   @Override
   public void seek(long position, long timeUs) {
     resetParsingState();
+    indexJumpTarget = C.INDEX_UNSET;
+    resyncAfterEstimatedSeek = seekingByEstimate;
+    estimateTargetUs = seekingByEstimate ? timeUs : C.TIME_UNSET;
+    estimateCorrectionPosition = C.INDEX_UNSET;
   }
 
   // NuvioTV fork: extracted verbatim from the original seek() body so the
@@ -875,6 +953,7 @@ public class MatroskaExtractor implements Extractor {
   private void resetParsingState() {
     clusterTimecodeUs = C.TIME_UNSET;
     blockState = BLOCK_STATE_START;
+    pendingWholeCuesRetryPosition = C.INDEX_UNSET;
     reader.reset();
     varintReader.reset();
     resetWriteSampleData();
@@ -961,19 +1040,27 @@ public class MatroskaExtractor implements Extractor {
       return readFromInput(input, seekPosition);
     } catch (EOFException e) {
       if (sentSeekMap) {
-        Log.w(TAG, "MKV stream ended mid-element after seek map; treating as end of input");
+        android.util.Log.w(TAG, "MKV stream ended mid-element after seek map; treating as end of input");
         return finishReadAtEndOfInput();
+      }
+      if (awayForIndex()) {
+        return playWithoutIndex(seekPosition);
       }
       throw e;
     } catch (ParserException e) {
+      if (awayForIndex()
+          && e.getMessage() != null
+          && e.getMessage().startsWith(DefaultEbmlReader.PAST_END_OF_INPUT)) {
+        return playWithoutIndex(seekPosition);
+      }
       if (shouldTreatEbmlErrorAsEndOfInput(input, e)) {
-        Log.w(TAG, "Ignoring truncated MKV tail: " + e.getMessage());
+        android.util.Log.w(TAG, "Ignoring truncated MKV tail: " + e.getMessage());
         return finishReadAtEndOfInput();
       }
       throw e;
     } catch (IllegalStateException e) {
       if (shouldTreatEbmlErrorAsEndOfInput(input, e)) {
-        Log.w(TAG, "Ignoring truncated MKV tail: " + e.getMessage());
+        android.util.Log.w(TAG, "Ignoring truncated MKV tail: " + e.getMessage());
         return finishReadAtEndOfInput();
       }
       throw e;
@@ -982,6 +1069,25 @@ public class MatroskaExtractor implements Extractor {
 
   private int readFromInput(ExtractorInput input, PositionHolder seekPosition) throws IOException {
     inputLength = input.getLength();
+    if (indexJumpTarget != C.INDEX_UNSET) {
+      long target = indexJumpTarget;
+      indexJumpTarget = C.INDEX_UNSET;
+      long waitedMs = clockMs.getAsLong() - indexJumpStartMs;
+      boolean cutShort = IndexJumpWatch.takeGaveUp(target);
+      if (!sentSeekMap
+          && indexJumpFailed(target, input.getPosition(), waitedMs, cutShort)
+          && startWithoutIndex(input, seekPosition, target, waitedMs)) {
+        return Extractor.RESULT_SEEK;
+      }
+    }
+    if (resyncAfterEstimatedSeek) {
+      // An estimated position lands inside a Cluster; parsing starts at the next one.
+      if (!resyncToNextCluster(input)) {
+        resyncAfterEstimatedSeek = false;
+        return finishReadAtEndOfInput();
+      }
+      resyncAfterEstimatedSeek = false;
+    }
     if (inChaptersDetour) {
       try {
         return readFromInputUnchecked(input, seekPosition);
@@ -1048,6 +1154,13 @@ public class MatroskaExtractor implements Extractor {
         analyzePendingAudioTracksEarly(input);
         finishTracksElement();
       }
+      if (continueReading && estimateCorrectionPosition != C.INDEX_UNSET) {
+        seekPosition.position = estimateCorrectionPosition;
+        resetParsingState();
+        estimateCorrectionPosition = C.INDEX_UNSET;
+        resyncAfterEstimatedSeek = true;
+        return Extractor.RESULT_SEEK;
+      }
       if (continueReading && maybeSeekForCues(seekPosition, input.getPosition())) {
         return Extractor.RESULT_SEEK;
       }
@@ -1056,9 +1169,92 @@ public class MatroskaExtractor implements Extractor {
       if (inChaptersDetour) {
         return leaveChaptersDetour(input, seekPosition);
       }
+      if (awayForIndex()) {
+        return playWithoutIndex(seekPosition);
+      }
       return finishReadAtEndOfInput();
     }
     return Extractor.RESULT_CONTINUE;
+  }
+
+  private static final long CUT_CUES_MAX_GAP_US = 60_000_000L;
+
+  /** True while the extractor has left the first Cluster for the index and has not built it yet. */
+  private boolean awayForIndex() {
+    return !sentSeekMap && !inChaptersDetour && seekPositionAfterBuildingCues != C.INDEX_UNSET;
+  }
+
+  /**
+   * The index runs into the end of the input, as in a cut-off copy. The cue points read before the
+   * cut are kept when they reach nearly to the end of the film; otherwise seeking goes by an even
+   * spread of the bytes before the Cues, as in {@link #startWithoutIndex}. Either way playback goes
+   * back to the first Cluster.
+   */
+  private int playWithoutIndex(PositionHolder seekPosition) throws ParserException {
+    List<MatroskaSeekMap.CuePointData> primaryCues = perTrackCues.get(primarySeekTrackNumber);
+    boolean keepCues = cutCuesReachTheEnd(primaryCues, durationUs);
+    int primaryCuePoints = primaryCues == null ? 0 : primaryCues.size();
+    if (!keepCues) {
+      perTrackCues.clear();
+      long segmentEnd =
+          segmentContentPosition == C.INDEX_UNSET || segmentContentSize <= 0
+              ? C.INDEX_UNSET
+              : segmentContentPosition + segmentContentSize;
+      estimatedSeekMap =
+          estimateWithoutIndex(
+              durationUs, firstClusterContentPosition, cuesContentPosition, segmentEnd, inputLength);
+      seekingByEstimate = estimatedSeekMap != null;
+    }
+    String line = cutIndexLine(keepCues, seekingByEstimate, primaryCuePoints);
+    android.util.Log.w(TAG, line);
+    TtffTrace.INSTANCE.mirror(line);
+    reader.reset();
+    pendingWholeCuesRetryPosition = C.INDEX_UNSET;
+    endMasterElement(ID_CUES);
+    seekPosition.position = seekPositionAfterBuildingCues;
+    seekPositionAfterBuildingCues = C.INDEX_UNSET;
+    return Extractor.RESULT_SEEK;
+  }
+
+  static String cutIndexLine(boolean kept, boolean byEstimate, int primaryCuePoints) {
+    return "[mkv_index] cut off by the end of the input, "
+        + (kept
+            ? "kept " + primaryCuePoints + " cue points"
+            : byEstimate ? "seeking by estimate" : "playing without it");
+  }
+
+  /**
+   * An even spread of the bytes from the first Cluster to the nearest known end of the film's
+   * data, or null when the first Cluster, that end or the duration is unknown.
+   */
+  @Nullable
+  static EstimatedSeekMap estimateWithoutIndex(
+      long durationUs,
+      long firstClusterContentPosition,
+      long cuesPosition,
+      long segmentEnd,
+      long inputLength) {
+    if (firstClusterContentPosition == C.INDEX_UNSET
+        || durationUs == C.TIME_UNSET
+        || durationUs <= 0) {
+      return null;
+    }
+    long start = Math.max(0, firstClusterContentPosition - MAX_EBML_HEADER_SIZE);
+    long end = estimatedDataEnd(start, C.INDEX_UNSET, cuesPosition, segmentEnd, inputLength);
+    return end == C.INDEX_UNSET ? null : new EstimatedSeekMap(durationUs, start, end);
+  }
+
+  /** A seek past the last cue point plays forward from it, so a short index is worse than none. */
+  private static boolean cutCuesReachTheEnd(
+      @Nullable List<MatroskaSeekMap.CuePointData> primaryCues, long durationUs) {
+    if (primaryCues == null || durationUs == C.TIME_UNSET || durationUs <= 0) {
+      return false;
+    }
+    long lastCueTimeUs = C.TIME_UNSET;
+    for (int i = 0; i < primaryCues.size(); i++) {
+      lastCueTimeUs = Math.max(lastCueTimeUs, primaryCues.get(i).timeUs);
+    }
+    return lastCueTimeUs != C.TIME_UNSET && durationUs - lastCueTimeUs <= CUT_CUES_MAX_GAP_US;
   }
 
   private int finishReadAtEndOfInput() throws ParserException {
@@ -1095,7 +1291,8 @@ public class MatroskaExtractor implements Extractor {
       return false;
     }
     return message.contains("No valid varint length mask found")
-        || message.contains("EBML lacing sample size out of range");
+        || message.contains("EBML lacing sample size out of range")
+        || message.startsWith(DefaultEbmlReader.PAST_END_OF_INPUT);
   }
 
   /**
@@ -1263,6 +1460,7 @@ public class MatroskaExtractor implements Extractor {
       case ID_SEEK:
         seekEntryId = UNSET_ENTRY_ID;
         seekEntryPosition = C.INDEX_UNSET;
+        seekEntryIdInvalid = false;
         break;
       case ID_CUES:
         if (!sentSeekMap) {
@@ -1287,6 +1485,10 @@ public class MatroskaExtractor implements Extractor {
         }
         break;
       case ID_CLUSTER:
+        if (firstClusterContentPosition == C.INDEX_UNSET) {
+          firstClusterContentPosition = contentPosition;
+        }
+        currentClusterContentPosition = contentPosition;
         if (seekPositionAfterReadingTracks != C.INDEX_UNSET) {
           // The SeekHead's Tracks position led to a Cluster instead; go back and carry on.
           returnFromTracks = true;
@@ -1301,7 +1503,7 @@ public class MatroskaExtractor implements Extractor {
         }
         if (!sentSeekMap) {
           if (shouldSeekForChapters(
-              seekForCuesEnabled,
+              cuesSeekEnabled(),
               chapterParser.isFinished() || chaptersDetourTried,
               chaptersContentPosition,
               contentPosition,
@@ -1395,6 +1597,9 @@ public class MatroskaExtractor implements Extractor {
         }
         break;
       case ID_SEEK:
+        if (seekEntryIdInvalid) {
+          break;
+        }
         if (seekEntryId == UNSET_ENTRY_ID || seekEntryPosition == C.INDEX_UNSET) {
           throw ParserException.createForMalformedContainer(
               "Mandatory element SeekID or SeekPosition not found", /* cause= */ null);
@@ -1428,7 +1633,8 @@ public class MatroskaExtractor implements Extractor {
           }
           if (!hasAnyCues || durationUs == C.TIME_UNSET) {
             // Cues are missing, empty, or duration is unknown.
-            extractorOutput.seekMap(new SeekMap.Unseekable(durationUs));
+            extractorOutput.seekMap(
+                estimatedSeekMap != null ? estimatedSeekMap : new SeekMap.Unseekable(durationUs));
           } else {
             for (int i = 0; i < perTrackCues.size(); i++) {
               Collections.sort(perTrackCues.valueAt(i));
@@ -1535,6 +1741,16 @@ public class MatroskaExtractor implements Extractor {
           throw ParserException.createForMalformedContainer(
               "CodecId is missing in TrackEntry element", /* cause= */ null);
         } else {
+          Track published = sentSeekMap ? tracks.get(currentTrack.number) : null;
+          if (published != null
+              && currentTrack.codecId.equals(published.codecId)
+              && currentTrack.type == published.type
+              && Arrays.equals(currentTrack.codecPrivate, published.codecPrivate)) {
+            // Re-read from the start (a restart without a usable index): keep the published track.
+            // A fresh one goes out with a provisional format that nothing refines once the seek map is out.
+            this.currentTrack = null;
+            break;
+          }
           if (isCodecSupported(currentTrack.codecId)) {
             currentTrack.initializeFormat(currentTrack.number, dolbyVisionSampleTransformer);
             if (chaptersMetadata != null) {
@@ -1585,7 +1801,7 @@ public class MatroskaExtractor implements Extractor {
 
     // If we're not going to seek for cues, output the formats immediately.
     boolean mayBeSendFormatsEarly =
-        !seekForCuesEnabled
+        !cuesSeekEnabled()
             || (cuesContentPosition == C.INDEX_UNSET && pendingSeekHeadPosition == C.INDEX_UNSET);
 
     for (int i = 0; i < tracks.size(); i++) {
@@ -1663,6 +1879,10 @@ public class MatroskaExtractor implements Extractor {
         seekEntryPosition = value + segmentContentPosition;
         break;
       case ID_TIMECODE_SCALE:
+        if (value <= 0) {
+          throw ParserException.createForMalformedContainer(
+              "Invalid timecode scale: " + value, /* cause= */ null);
+        }
         timecodeScale = value;
         break;
       case ID_PIXEL_WIDTH:
@@ -1829,6 +2049,7 @@ public class MatroskaExtractor implements Extractor {
         break;
       case ID_TIME_CODE:
         clusterTimecodeUs = scaleTimecodeToUs(value);
+        maybeCorrectEstimatedLanding();
         break;
       case ID_BLOCK_DURATION:
         blockDurationUs = scaleTimecodeToUs(value);
@@ -2020,6 +2241,12 @@ public class MatroskaExtractor implements Extractor {
   protected void binaryElement(int id, int contentSize, ExtractorInput input) throws IOException {
     switch (id) {
       case ID_SEEK_ID:
+        if (contentSize > 4) {
+          input.skipFully(contentSize);
+          seekEntryId = UNSET_ENTRY_ID;
+          seekEntryIdInvalid = true;
+          break;
+        }
         Arrays.fill(seekEntryIdBytes.getData(), (byte) 0);
         input.readFully(seekEntryIdBytes.getData(), 4 - contentSize, contentSize);
         seekEntryIdBytes.setPosition(0);
@@ -2198,6 +2425,7 @@ public class MatroskaExtractor implements Extractor {
         break;
       case ID_BLOCK_ADDITIONAL:
         if (blockState != BLOCK_STATE_DATA) {
+          input.skipFully(contentSize);
           return;
         }
         handleBlockAdditionalData(
@@ -2407,7 +2635,6 @@ public class MatroskaExtractor implements Extractor {
       }
     }
 
-    boolean deferSupplementalMainSampleSizePrefix = false;
     if (CODEC_ID_SUBRIP.equals(track.codecId)) {
       writeSubtitleSampleData(input, SUBRIP_PREFIX, size);
       return finishWriteSampleData();
@@ -2927,6 +3154,7 @@ public class MatroskaExtractor implements Extractor {
     samplePartitionCount = 0;
     sampleSignalByte = (byte) 0;
     sampleInitializationVectorRead = false;
+    deferSupplementalMainSampleSizePrefix = false;
     sampleStrippedBytes.reset(/* limit= */ 0);
   }
 
@@ -3073,6 +3301,11 @@ public class MatroskaExtractor implements Extractor {
    * @return Whether the seek position was updated.
    */
   private boolean maybeSeekForCues(PositionHolder seekPosition, long currentPosition) {
+    if (pendingWholeCuesRetryPosition != C.INDEX_UNSET) {
+      seekPosition.position = pendingWholeCuesRetryPosition;
+      pendingWholeCuesRetryPosition = C.INDEX_UNSET;
+      return true;
+    }
     if (seekForTracks) {
       seekForTracks = false;
       seekedForTracks = true;
@@ -3095,6 +3328,7 @@ public class MatroskaExtractor implements Extractor {
       inChaptersDetour = true;
       chaptersDetourLanding = true;
       seekPosition.position = chaptersContentPosition;
+      noteIndexJump(chaptersContentPosition);
       return true;
     }
     if (seekForSeekHead) {
@@ -3115,6 +3349,7 @@ public class MatroskaExtractor implements Extractor {
       }
       seekPosition.position = target;
       followedSeekHeadCount++;
+      noteIndexJump(target);
       return true;
     }
     if (seekForCues) {
@@ -3123,6 +3358,7 @@ public class MatroskaExtractor implements Extractor {
       }
       seekPosition.position = cuesContentPosition;
       seekForCues = false;
+      noteIndexJump(cuesContentPosition);
       return true;
     }
     // After parsing Cues, seek back to original position if available. We will not do this unless
@@ -3140,7 +3376,7 @@ public class MatroskaExtractor implements Extractor {
     if (sentSeekMap) {
       return;
     }
-    if (seekForCuesEnabled && cuesContentPosition != C.INDEX_UNSET) {
+    if (cuesSeekEnabled() && cuesContentPosition != C.INDEX_UNSET) {
       seekForCues = true;
     } else if (shouldFollowNestedSeekHead(
         seekForCuesEnabled, cuesContentPosition, pendingSeekHeadPosition, followedSeekHeadCount)) {
@@ -3149,6 +3385,190 @@ public class MatroskaExtractor implements Extractor {
       // No Cues: allow playback, but disable seeking.
       checkNotNull(extractorOutput).seekMap(new SeekMap.Unseekable(durationUs));
       sentSeekMap = true;
+    }
+  }
+
+  private void noteIndexJump(long target) {
+    if (!sentSeekMap) {
+      indexJumpTarget = target;
+      indexJumpStartMs = clockMs.getAsLong();
+      IndexJumpWatch.expect(target);
+    }
+  }
+
+  static boolean indexJumpFailedSlowly(long target, long position, long waitedMs) {
+    return position != target && waitedMs >= SLOW_INDEX_JUMP_MS;
+  }
+
+  /** Timed out on its own, or given up early by the data source's short wait for the far end. */
+  static boolean indexJumpFailed(long target, long position, long waitedMs, boolean cutShort) {
+    return indexJumpFailedSlowly(target, position, waitedMs) || (cutShort && position != target);
+  }
+
+  /**
+   * The server timed out on the far end of the file: play from where reading stopped without the
+   * index. Seeking and resume then go by an even spread of the bytes over the film's length.
+   */
+  private boolean startWithoutIndex(
+      ExtractorInput input, PositionHolder seekPosition, long target, long waitedMs) {
+    if (tracks.size() == 0) {
+      return false;
+    }
+    long backTo = seekPositionAfterBuildingCues;
+    seekForCues = false;
+    seekForSeekHead = false;
+    seekForChapters = false;
+    inChaptersDetour = false;
+    chaptersDetourLanding = false;
+    inCuesElement = false;
+    cuesStartMs = C.TIME_UNSET;
+    seekPositionAfterBuildingCues = C.INDEX_UNSET;
+    perTrackCues.clear();
+    long segmentEnd =
+        segmentContentPosition == C.INDEX_UNSET || segmentContentSize <= 0
+            ? C.INDEX_UNSET
+            : segmentContentPosition + segmentContentSize;
+    long start =
+        firstClusterContentPosition == C.INDEX_UNSET
+            ? C.INDEX_UNSET
+            : Math.max(0, firstClusterContentPosition - MAX_EBML_HEADER_SIZE);
+    long end = estimatedDataEnd(start, target, cuesContentPosition, segmentEnd, inputLength);
+    SeekMap seekMap;
+    if (start == C.INDEX_UNSET || end == C.INDEX_UNSET || durationUs == C.TIME_UNSET || durationUs <= 0) {
+      seekMap = new SeekMap.Unseekable(durationUs);
+    } else {
+      estimatedSeekMap = new EstimatedSeekMap(durationUs, start, end);
+      seekMap = estimatedSeekMap;
+      seekingByEstimate = true;
+    }
+    checkNotNull(extractorOutput).seekMap(seekMap);
+    sentSeekMap = true;
+    for (int i = 0; i < tracks.size(); i++) {
+      Track track = tracks.valueAt(i);
+      track.assertOutputInitialized();
+      track.output.format(checkNotNull(track.format));
+    }
+    maybeEndTracks();
+    String line =
+        "[mkv_index] not read: the jump to byte "
+            + target
+            + " failed after "
+            + waitedMs
+            + " ms, "
+            + (seekingByEstimate ? "seeking by estimate" : "no seeking");
+    android.util.Log.w(TAG, line);
+    TtffTrace.INSTANCE.mirror(line);
+    // The jump may have left from the far end (after Chapters or a nested SeekHead read there):
+    // go back to the first Cluster, as after a read index.
+    if (backTo != C.INDEX_UNSET && input.getPosition() != backTo) {
+      reader.reset();
+      pendingWholeCuesRetryPosition = C.INDEX_UNSET;
+      seekPosition.position = backTo;
+      return true;
+    }
+    return false;
+  }
+
+  private void maybeCorrectEstimatedLanding() {
+    EstimatedSeekMap map = estimatedSeekMap;
+    if (estimateTargetUs == C.TIME_UNSET || map == null) {
+      return;
+    }
+    long targetUs = estimateTargetUs;
+    estimateTargetUs = C.TIME_UNSET;
+    estimateCorrectionPosition =
+        correctedEstimatePosition(
+            targetUs,
+            clusterTimecodeUs,
+            currentClusterContentPosition,
+            map.durationUs,
+            map.start,
+            map.end);
+  }
+
+  /**
+   * Where to jump again when an estimated seek landed too far from its target, or unset. The bytes
+   * per second are taken from the stretch between the first Cluster and the landing.
+   */
+  static long correctedEstimatePosition(
+      long targetUs, long landedUs, long landedPosition, long durationUs, long start, long end) {
+    if (targetUs == C.TIME_UNSET || landedUs == C.TIME_UNSET || landedPosition == C.INDEX_UNSET) {
+      return C.INDEX_UNSET;
+    }
+    long earlyUs = targetUs - landedUs;
+    if (earlyUs <= MAX_EARLY_LANDING_US && -earlyUs <= MAX_LATE_LANDING_US) {
+      return C.INDEX_UNSET;
+    }
+    double bytesPerUs =
+        landedUs > 0 && landedPosition > start
+            ? (double) (landedPosition - start) / landedUs
+            : (double) (end - start) / Math.max(1, durationUs);
+    long position = landedPosition + Math.round(earlyUs * bytesPerUs);
+    return Math.max(start, Math.min(position, lastLanding(durationUs, start, end)));
+  }
+
+  /** The nearest known point past the first Cluster where the film's data ends, or unset. */
+  static long estimatedDataEnd(
+      long start, long jumpTarget, long cuesPosition, long segmentEnd, long inputLength) {
+    if (start == C.INDEX_UNSET) {
+      return C.INDEX_UNSET;
+    }
+    long end = C.INDEX_UNSET;
+    for (long candidate : new long[] {jumpTarget, cuesPosition, segmentEnd, inputLength}) {
+      if (candidate > start && (end == C.INDEX_UNSET || candidate < end)) {
+        end = candidate;
+      }
+    }
+    return end;
+  }
+
+  static long estimatedPosition(long timeUs, long durationUs, long start, long end) {
+    if (timeUs <= 0 || durationUs <= 0 || end <= start) {
+      return start;
+    }
+    double fraction = Math.min(1.0, (double) timeUs / durationUs);
+    return Math.min(start + (long) ((end - start) * fraction), lastLanding(durationUs, start, end));
+  }
+
+  /**
+   * The furthest an estimated seek may land: about the film's last ten seconds of bytes before the
+   * end, so a seek into the last minute finds the last Cluster instead of running past it.
+   */
+  static long lastLanding(long durationUs, long start, long end) {
+    if (end <= start) {
+      return start;
+    }
+    long tail =
+        durationUs > 0
+            ? Math.round((double) (end - start) * LAST_STRETCH_US / durationUs)
+            : 1;
+    return Math.max(start, end - Math.max(1, tail));
+  }
+
+  static final class EstimatedSeekMap implements SeekMap {
+    private final long durationUs;
+    private final long start;
+    private final long end;
+
+    EstimatedSeekMap(long durationUs, long start, long end) {
+      this.durationUs = durationUs;
+      this.start = start;
+      this.end = end;
+    }
+
+    @Override
+    public boolean isSeekable() {
+      return true;
+    }
+
+    @Override
+    public long getDurationUs() {
+      return durationUs;
+    }
+
+    @Override
+    public SeekPoints getSeekPoints(long timeUs) {
+      return new SeekPoints(new SeekPoint(timeUs, estimatedPosition(timeUs, durationUs, start, end)));
     }
   }
 
@@ -3193,7 +3613,7 @@ public class MatroskaExtractor implements Extractor {
   }
 
   private void maybeFollowPendingIndexAfterSeekHead() {
-    if (sentSeekMap || !seekForCuesEnabled || seekPositionAfterBuildingCues == C.INDEX_UNSET) {
+    if (sentSeekMap || seekPositionAfterBuildingCues == C.INDEX_UNSET || !cuesSeekEnabled()) {
       return;
     }
     if (cuesContentPosition != C.INDEX_UNSET) {
@@ -3635,6 +4055,283 @@ public class MatroskaExtractor implements Extractor {
     public void binaryElement(int id, int contentsSize, ExtractorInput input) throws IOException {
       MatroskaExtractor.this.binaryElement(id, contentsSize, input);
     }
+
+    @Override
+    public boolean readWholeMasterElement(
+        int id, long elementPosition, long contentPosition, long contentSize, ExtractorInput input)
+        throws IOException {
+      return id == ID_CUES
+          && MatroskaExtractor.this.readWholeCues(
+              elementPosition, contentPosition, contentSize, input);
+    }
+  }
+
+  /**
+   * Reads a Cues element in one go and passes its cue points to the same handlers the reader
+   * calls. A remux's Cues hold a few hundred thousand tiny elements, and reading each of them
+   * through the input took 0.3-1.4 s on TV boxes before playback could start.
+   *
+   * <p>Only Cues the in-memory walk handles exactly as the reader does are taken: well-formed
+   * elements that stay inside their parent, CuePoints in the Cues and CueTrackPositions in a
+   * CuePoint as the only masters, the four cue values as integers of up to 8 bytes, and elements
+   * this extractor does not know, which the reader skips too. For anything else the extractor
+   * seeks back to the element, and the reader reads it element by element as before.
+   */
+  private boolean readWholeCues(
+      long elementPosition, long contentPosition, long contentSize, ExtractorInput input)
+      throws IOException {
+    if (!readCuesWhole
+        || sentSeekMap
+        || contentSize <= 0
+        || contentPosition == wholeCuesRejectedContentPosition) {
+      return false;
+    }
+    long inputLength = input.getLength();
+    if (inputLength != C.LENGTH_UNSET && contentSize > inputLength - contentPosition) {
+      return readCutOffCues(contentPosition, contentSize, inputLength - contentPosition, input);
+    }
+    if (contentSize > maxWholeCuesBytes) {
+      return false;
+    }
+    byte[] cues = new byte[(int) contentSize];
+    // Peeked, so an I/O error leaves the input at the content, where the next attempt starts.
+    try {
+      input.peekFully(cues, 0, cues.length);
+    } catch (EOFException e) {
+      // The input ends inside the Cues. The reader meets that end element by element, after the seek.
+      rejectWholeCues(elementPosition, contentPosition, input);
+      return true;
+    }
+    // Cue element IDs are one byte, so their types are looked up once per Cues, not per element.
+    int[] oneByteIdTypes = new int[0x80];
+    Arrays.fill(oneByteIdTypes, -1);
+    if (!isWalkableCues(cues, 0, cues.length, /* depth= */ 0, oneByteIdTypes)) {
+      // The read position is still the content, but returning false would make the reader take every element out of
+      // the peek buffer, and DefaultExtractorInput copies what is left of it on each read. The seek drops it instead.
+      rejectWholeCues(elementPosition, contentPosition, input);
+      return true;
+    }
+    input.skipFully(cues.length);
+    startMasterElement(ID_CUES, contentPosition, contentSize);
+    walkCues(cues, 0, cues.length, contentPosition, oneByteIdTypes);
+    endMasterElement(ID_CUES);
+    return true;
+  }
+
+  /** Thrown to leave a cut-off index at once; {@link #read} takes it as the end of the input. */
+  private static final class CutOffCuesRead extends EOFException {
+    CutOffCuesRead() {
+      super("cut-off Cues read");
+    }
+  }
+
+  /**
+   * Cues that run past the end of the input. Read element by element they cost seconds of tiny reads on the way to
+   * that end. When the cue points that are there could reach nearly to the end of the film, they are peeked in one go
+   * and the complete ones walked in memory; when they could not, the Cues are not read at all. Either way the input's
+   * end is then taken as reached, and {@link #playWithoutIndex} keeps the cue points or seeks by estimate. Only
+   * while the extractor is away from the first Cluster for the index; anything else is read as before.
+   */
+  private boolean readCutOffCues(
+      long contentPosition, long contentSize, long available, ExtractorInput input) throws IOException {
+    if (!awayForIndex() || available <= 0) {
+      return false;
+    }
+    boolean mayReachTheEnd = cutCuesMayReachTheEnd(durationUs, contentSize, available);
+    if (mayReachTheEnd && available > maxWholeCuesBytes) {
+      return false;
+    }
+    byte[] cues = null;
+    if (mayReachTheEnd) {
+      // Read before the Cues are opened, so a failed read leaves them unopened for the next attempt.
+      cues = new byte[(int) available];
+      input.peekFully(cues, 0, cues.length);
+      input.resetPeekPosition();
+    }
+    startMasterElement(ID_CUES, contentPosition, contentSize);
+    int walked = 0;
+    if (cues != null) {
+      int[] oneByteIdTypes = new int[0x80];
+      Arrays.fill(oneByteIdTypes, -1);
+      walked = completeCuePointsEnd(cues, oneByteIdTypes);
+      walkCues(cues, 0, walked, contentPosition, oneByteIdTypes);
+    }
+    String line = cutOffCuesLine(available, contentSize, mayReachTheEnd, walked);
+    android.util.Log.i(TAG, line);
+    TtffTrace.INSTANCE.mirror(line);
+    throw new CutOffCuesRead();
+  }
+
+  static String cutOffCuesLine(long available, long contentSize, boolean peeked, int walkedBytes) {
+    return "[mkv_index] cut-off Cues, " + available + " of " + contentSize + " bytes there, "
+        + (peeked ? "walked " + walkedBytes + " bytes in memory" : "not read, too short to reach the end");
+  }
+
+  /**
+   * Whether the cue points before the cut could reach to within {@link #CUT_CUES_MAX_GAP_US} of the end, taking the
+   * Cues to spread evenly over the film, with room to spare. With the duration unknown they are never kept, so no.
+   */
+  static boolean cutCuesMayReachTheEnd(long durationUs, long contentSize, long available) {
+    if (durationUs == C.TIME_UNSET || durationUs <= 0 || contentSize <= 0) {
+      return false;
+    }
+    double missingShare = (double) (contentSize - available) / contentSize;
+    return durationUs * missingShare <= 2.0 * CUT_CUES_MAX_GAP_US;
+  }
+
+  /** The end of the last complete, walkable CuePoint at the start of [data]. */
+  private int completeCuePointsEnd(byte[] data, int[] oneByteIdTypes) {
+    int position = 0;
+    while (position < data.length) {
+      int idLength = varintLength(data[position]);
+      if (idLength > MAX_EBML_ID_BYTES || data.length - position < idLength) {
+        break;
+      }
+      int afterId = position + idLength;
+      if (afterId >= data.length) {
+        break;
+      }
+      int sizeLength = varintLength(data[afterId]);
+      if (sizeLength > 8 || data.length - afterId < sizeLength) {
+        break;
+      }
+      long size = assembleVarint(data, afterId, sizeLength, /* removeLengthMask= */ true);
+      int contentStart = afterId + sizeLength;
+      if (size < 0 || size > data.length - contentStart) {
+        break;
+      }
+      int end = contentStart + (int) size;
+      if (!isWalkableCues(data, position, end, /* depth= */ 0, oneByteIdTypes)) {
+        break;
+      }
+      position = end;
+    }
+    return position;
+  }
+
+  private void rejectWholeCues(long elementPosition, long contentPosition, ExtractorInput input) {
+    input.resetPeekPosition();
+    wholeCuesRejectedContentPosition = contentPosition;
+    pendingWholeCuesRetryPosition = elementPosition;
+  }
+
+  private boolean isWalkableCues(
+      byte[] data, int start, int end, int depth, int[] oneByteIdTypes) {
+    int position = start;
+    while (position < end) {
+      int idLength = varintLength(data[position]);
+      if (idLength > MAX_EBML_ID_BYTES || end - position < idLength) {
+        return false;
+      }
+      int id = (int) assembleVarint(data, position, idLength, /* removeLengthMask= */ false);
+      position += idLength;
+      if (position >= end) {
+        return false;
+      }
+      int sizeLength = varintLength(data[position]);
+      if (sizeLength > 8 || end - position < sizeLength) {
+        return false;
+      }
+      long size = assembleVarint(data, position, sizeLength, /* removeLengthMask= */ true);
+      position += sizeLength;
+      if (size < 0 || size > end - position) {
+        return false;
+      }
+      int contentEnd = position + (int) size;
+      switch (elementType(id, idLength, oneByteIdTypes)) {
+        case EbmlProcessor.ELEMENT_TYPE_MASTER:
+          // Only the layout muxers write is taken, so the walk is never more than two levels deep
+          // however deep a file nests these; the reader keeps deeper nesting on the heap.
+          int expectedMaster = depth == 0 ? ID_CUE_POINT : ID_CUE_TRACK_POSITIONS;
+          if (depth > 1
+              || id != expectedMaster
+              || !isWalkableCues(data, position, contentEnd, depth + 1, oneByteIdTypes)) {
+            return false;
+          }
+          break;
+        case EbmlProcessor.ELEMENT_TYPE_UNSIGNED_INT:
+          if (!isCueValue(id) || size > 8) {
+            return false;
+          }
+          break;
+        case EbmlProcessor.ELEMENT_TYPE_UNKNOWN:
+          break;
+        default:
+          return false;
+      }
+      position = contentEnd;
+    }
+    return true;
+  }
+
+  /** Walks Cues accepted by {@link #isWalkableCues}, making the reader's calls in its order. */
+  private void walkCues(
+      byte[] data, int start, int end, long dataPosition, int[] oneByteIdTypes)
+      throws ParserException {
+    int position = start;
+    while (position < end) {
+      int idLength = varintLength(data[position]);
+      int id = (int) assembleVarint(data, position, idLength, /* removeLengthMask= */ false);
+      position += idLength;
+      int sizeLength = varintLength(data[position]);
+      long size = assembleVarint(data, position, sizeLength, /* removeLengthMask= */ true);
+      position += sizeLength;
+      int contentEnd = position + (int) size;
+      switch (elementType(id, idLength, oneByteIdTypes)) {
+        case EbmlProcessor.ELEMENT_TYPE_MASTER:
+          startMasterElement(id, dataPosition + position, size);
+          walkCues(data, position, contentEnd, dataPosition, oneByteIdTypes);
+          endMasterElement(id);
+          break;
+        case EbmlProcessor.ELEMENT_TYPE_UNSIGNED_INT:
+          long value = 0;
+          for (int i = position; i < contentEnd; i++) {
+            value = (value << 8) | (data[i] & 0xFF);
+          }
+          integerElement(id, value);
+          break;
+        default:
+          break;
+      }
+      position = contentEnd;
+    }
+  }
+
+  private @EbmlProcessor.ElementType int elementType(
+      int id, int idLength, int[] oneByteIdTypes) {
+    if (idLength != 1) {
+      return getElementType(id);
+    }
+    int type = oneByteIdTypes[id & 0x7F];
+    if (type < 0) {
+      type = getElementType(id);
+      oneByteIdTypes[id & 0x7F] = type;
+    }
+    return type;
+  }
+
+  /** The length of the varint starting with this byte; 9 when the byte has no length marker. */
+  private static int varintLength(byte firstByte) {
+    return Integer.numberOfLeadingZeros(firstByte & 0xFF) - 23;
+  }
+
+  private static boolean isCueValue(int id) {
+    return id == ID_CUE_TIME
+        || id == ID_CUE_TRACK
+        || id == ID_CUE_CLUSTER_POSITION
+        || id == ID_CUE_RELATIVE_POSITION;
+  }
+
+  private static long assembleVarint(
+      byte[] data, int offset, int length, boolean removeLengthMask) {
+    long value = data[offset] & 0xFFL;
+    if (removeLengthMask) {
+      value &= ~(0x80L >> (length - 1));
+    }
+    for (int i = 1; i < length; i++) {
+      value = (value << 8) | (data[offset + i] & 0xFFL);
+    }
+    return value;
   }
 
   /** Holds data corresponding to a single track. */
@@ -3786,7 +4483,12 @@ public class MatroskaExtractor implements Extractor {
           break;
         case CODEC_ID_H265:
           mimeType = MimeTypes.VIDEO_H265;
-          HevcConfig hevcConfig = HevcConfig.parse(new ParsableByteArray(getCodecPrivate(codecId)));
+          HevcConfig hevcConfig;
+          try {
+            hevcConfig = HevcConfig.parse(new ParsableByteArray(getCodecPrivate(codecId)));
+          } catch (IllegalArgumentException e) {
+            throw ParserException.createForMalformedContainer("Error parsing HEVC config", e);
+          }
           initializationData = hevcConfig.initializationData;
           nalUnitLengthFieldLength = hevcConfig.nalUnitLengthFieldLength;
           codecs = hevcConfig.codecs;

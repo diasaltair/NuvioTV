@@ -45,6 +45,8 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
   private static final int ELEMENT_STATE_READ_CONTENT_SIZE = 1;
   private static final int ELEMENT_STATE_READ_CONTENT = 2;
 
+  /* package */ static final String PAST_END_OF_INPUT = "Element size runs past the end of the input";
+
   private static final int MAX_ID_BYTES = 4;
   private static final int MAX_LENGTH_BYTES = 8;
 
@@ -60,6 +62,9 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
   private @ElementState int elementState;
   private int elementId;
   private long elementContentSize;
+  private long elementContentStart;
+  private int elementIdLength;
+  private int elementContentSizeLength;
 
   public DefaultEbmlReader() {
     scratch = new byte[8];
@@ -93,6 +98,8 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
         long result = varintReader.readUnsignedVarint(input, true, false, MAX_ID_BYTES);
         if (result == C.RESULT_MAX_LENGTH_EXCEEDED) {
           result = maybeResyncToNextLevel1Element(input);
+        } else {
+          elementIdLength = varintReader.getLastLength();
         }
         if (result == C.RESULT_END_OF_INPUT) {
           return false;
@@ -104,6 +111,8 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
 
       if (elementState == ELEMENT_STATE_READ_CONTENT_SIZE) {
         elementContentSize = varintReader.readUnsignedVarint(input, false, true, MAX_LENGTH_BYTES);
+        elementContentSizeLength = varintReader.getLastLength();
+        elementContentStart = input.getPosition();
         elementState = ELEMENT_STATE_READ_CONTENT;
       }
 
@@ -111,6 +120,12 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
       switch (type) {
         case EbmlProcessor.ELEMENT_TYPE_MASTER:
           long elementContentPosition = input.getPosition();
+          long elementPosition = elementContentPosition - elementIdLength - elementContentSizeLength;
+          if (processor.readWholeMasterElement(
+              elementId, elementPosition, elementContentPosition, elementContentSize, input)) {
+            elementState = ELEMENT_STATE_READ_ID;
+            return true;
+          }
           long elementEndPosition = elementContentPosition + elementContentSize;
           masterElementsStack.push(new MasterElement(elementId, elementEndPosition));
           processor.startMasterElement(elementId, elementContentPosition, elementContentSize);
@@ -134,18 +149,28 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
           elementState = ELEMENT_STATE_READ_ID;
           return true;
         case EbmlProcessor.ELEMENT_TYPE_STRING:
-          if (elementContentSize > Integer.MAX_VALUE) {
+          if (elementContentSize < 0 || elementContentSize > Integer.MAX_VALUE) {
             throw ParserException.createForMalformedContainer(
                 "String element size: " + elementContentSize, /* cause= */ null);
           }
+          checkContentFitsInInput(input);
           processor.stringElement(elementId, readString(input, (int) elementContentSize));
           elementState = ELEMENT_STATE_READ_ID;
           return true;
         case EbmlProcessor.ELEMENT_TYPE_BINARY:
+          if (elementContentSize < 0 || elementContentSize > Integer.MAX_VALUE) {
+            throw ParserException.createForMalformedContainer(
+                "Binary element size: " + elementContentSize, /* cause= */ null);
+          }
+          checkContentFitsInInput(input);
           processor.binaryElement(elementId, (int) elementContentSize, input);
           elementState = ELEMENT_STATE_READ_ID;
           return true;
         case EbmlProcessor.ELEMENT_TYPE_UNKNOWN:
+          if (elementContentSize < 0 || elementContentSize > Integer.MAX_VALUE) {
+            throw ParserException.createForMalformedContainer(
+                "Unknown element size: " + elementContentSize, /* cause= */ null);
+          }
           input.skipFully((int) elementContentSize);
           elementState = ELEMENT_STATE_READ_ID;
           elementContentSize = 0;
@@ -155,6 +180,14 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
           throw ParserException.createForMalformedContainer(
               "Invalid element type " + type, /* cause= */ null);
       }
+    }
+  }
+
+  private void checkContentFitsInInput(ExtractorInput input) throws ParserException {
+    long length = input.getLength();
+    if (length != C.LENGTH_UNSET && elementContentSize > length - elementContentStart) {
+      throw ParserException.createForMalformedContainer(
+          PAST_END_OF_INPUT + ": " + elementContentSize, /* cause= */ null);
     }
   }
 
@@ -180,6 +213,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
         int potentialId = (int) VarintReader.assembleVarint(scratch, varintLength, false);
         if (processor.isLevel1Element(potentialId)) {
           input.skipFully(varintLength);
+          elementIdLength = varintLength;
           return potentialId;
         }
       }

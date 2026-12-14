@@ -105,6 +105,13 @@ internal object MpvCachedProperty {
     const val DECODER_FRAME_DROP_COUNT = "decoder-frame-drop-count"
     const val VIDEO_GAMMA = "video-params/gamma"
     const val AUDIO_OUT_CHANNEL_COUNT = "audio-out-params/channel-count"
+    const val AUDIO_OUT_FORMAT = "audio-out-params/format"
+    const val VIDEO_OUT_ASPECT = "video-out-params/aspect"
+    const val VIDEO_ASPECT = "video-params/aspect"
+    const val VIDEO_OUT_DW = "video-out-params/dw"
+    const val VIDEO_OUT_DH = "video-out-params/dh"
+    const val VIDEO_W = "video-params/w"
+    const val VIDEO_H = "video-params/h"
 
     val all: Map<String, MpvCachedFormat> = linkedMapOf(
         DURATION to MpvCachedFormat.DOUBLE,
@@ -125,6 +132,15 @@ internal object MpvCachedProperty {
         FRAME_DROP_COUNT to MpvCachedFormat.INT64,
         DECODER_FRAME_DROP_COUNT to MpvCachedFormat.INT64,
         VIDEO_GAMMA to MpvCachedFormat.STRING,
-        AUDIO_OUT_CHANNEL_COUNT to MpvCachedFormat.INT64
+        AUDIO_OUT_CHANNEL_COUNT to MpvCachedFormat.INT64,
+        AUDIO_OUT_FORMAT to MpvCachedFormat.STRING,
+        VIDEO_OUT_ASPECT to MpvCachedFormat.DOUBLE,
+        VIDEO_ASPECT to MpvCachedFormat.DOUBLE,
+        VIDEO_OUT_DW to MpvCachedFormat.INT64,
+        VIDEO_OUT_DH to MpvCachedFormat.INT64,
+        VIDEO_W to MpvCachedFormat.INT64,
+        VIDEO_H to MpvCachedFormat.INT64
     )
+
+    val videoAspect: Set<String> = setOf(VIDEO_OUT_ASPECT, VIDEO_ASPECT, VIDEO_OUT_DW, VIDEO_OUT_DH, VIDEO_W, VIDEO_H)
 }

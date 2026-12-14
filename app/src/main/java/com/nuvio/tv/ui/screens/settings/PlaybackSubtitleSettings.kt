@@ -90,6 +90,7 @@ internal fun PlaybackSubtitlesSection(
     )
     autoSyncSettingsItems(enabled = enabled) // AutoSync hook
     audioSyncSettingsItems(enabled = enabled)
+    aiSubtitleSettingsItems(enabled = enabled)
 
     SettingsToggleRow(
         title = stringResource(R.string.sub_use_forced_subtitles),
@@ -99,11 +100,24 @@ internal fun PlaybackSubtitlesSection(
         enabled = enabled
     )
     SettingsToggleRow(
-        title = stringResource(R.string.sub_show_only_preferred_languages),
-        subtitle = stringResource(R.string.sub_show_only_preferred_languages_desc),
-        checked = style.showOnlyPreferredLanguages,
-        onToggle = { onUpdate { setSubtitleShowOnlyPreferredLanguages(!style.showOnlyPreferredLanguages) } },
+        title = stringResource(R.string.sub_prefer_sdh),
+        subtitle = stringResource(R.string.sub_prefer_sdh_desc),
+        checked = style.preferSdhSubtitles,
+        onToggle = { onUpdate { setPreferSdhSubtitles(!style.preferSdhSubtitles) } },
         enabled = enabled
+    )
+    SettingsToggleRow(
+        title = stringResource(R.string.sub_show_only_preferred_languages),
+        subtitle = stringResource(
+            if (style.hasPreferredSubtitleLanguage) {
+                R.string.sub_show_only_preferred_languages_desc
+            } else {
+                R.string.sub_show_only_preferred_languages_needs_language
+            }
+        ),
+        checked = style.filtersToPreferredLanguages,
+        onToggle = { onUpdate { setSubtitleShowOnlyPreferredLanguages(!style.filtersToPreferredLanguages) } },
+        enabled = enabled && style.hasPreferredSubtitleLanguage
     )
     SettingsToggleRow(
         title = stringResource(R.string.sub_addon_subtitles),
@@ -121,10 +135,10 @@ internal fun PlaybackSubtitlesSection(
     )
     SettingsToggleRow(
         title = stringResource(R.string.sub_strip_sdh),
-        subtitle = stringResource(R.string.sub_strip_sdh_desc),
+        subtitle = stringResource(if (style.preferSdhSubtitles) R.string.sub_strip_sdh_ignored_by_prefer_sdh else R.string.sub_strip_sdh_desc),
         checked = style.stripSdh,
         onToggle = { onUpdate { setSubtitleStripSdh(!style.stripSdh) } },
-        enabled = enabled
+        enabled = enabled && !style.preferSdhSubtitles
     )
 
     SettingsSectionLabel(text = stringResource(R.string.sub_style_label))

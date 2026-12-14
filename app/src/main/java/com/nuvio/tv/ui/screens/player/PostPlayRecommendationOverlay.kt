@@ -5,6 +5,7 @@
 
 package com.nuvio.tv.ui.screens.player
 
+import com.nuvio.tv.ui.util.isRtlLayout
 import android.view.KeyEvent as AndroidKeyEvent
 import androidx.annotation.RawRes
 import androidx.compose.animation.AnimatedContent
@@ -99,6 +100,14 @@ import com.nuvio.tv.ui.util.localizedGenreLabel
 import com.nuvio.tv.ui.util.rememberLongPressKeyTracker
 import java.util.Locale
 import kotlinx.coroutines.delay
+import com.nuvio.tv.ui.v2.components.nuvioControlSurface
+import com.nuvio.tv.ui.v2.components.arcSurfaceColor
+import com.nuvio.tv.ui.v2.components.arcControlFloor
+import com.nuvio.tv.ui.v2.components.arcControlFocusContent
+import com.nuvio.tv.ui.v2.components.arcControlFocusFill
+import com.nuvio.tv.ui.v2.components.arcPrimaryContent
+import com.nuvio.tv.ui.v2.components.arcPrimaryFill
+import com.nuvio.tv.ui.v2.appearance.LocalV2Appearance
 
 @Composable
 fun PostPlayRecommendationOverlay(
@@ -127,7 +136,7 @@ fun PostPlayRecommendationOverlay(
     val nextRecommendationFocusRequester = remember { FocusRequester() }
     val context = LocalContext.current
     val imageLoader = context.imageLoader
-    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val isRtl = isRtlLayout()
     val playPainter = rememberPostPlayRecommendationIcon(R.raw.ic_player_play)
     val detailsPainter = rememberVectorPainter(Icons.Default.Info)
     val trailerPainter = rememberPostPlayRecommendationIcon(R.raw.trailer_play_button)
@@ -272,6 +281,7 @@ fun PostPlayRecommendationOverlay(
                     trailerAudioUrl = recommendation.trailerAudioUrl,
                     isPlaying = state.isTrailerPlaying,
                     onEnded = onTrailerEnded,
+                    volume = POST_PLAY_TRAILER_VOLUME,
                     cropToFill = true,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -322,7 +332,7 @@ fun PostPlayRecommendationOverlay(
                     val showTrailerButton = shouldShowPostPlayTrailerAction(
                         recommendation = recommendation,
                         isTrailerPlaying = state.isTrailerPlaying,
-                        inAppTrailerPlaybackEnabled = AppFeaturePolicy.inAppTrailerPlaybackEnabled
+                        inAppTrailerPlaybackEnabled = AppFeaturePolicy.youTubeTrailerPlaybackEnabled
                     )
                     val showNavigationButtons = state.recommendationCount > 1
                     val actionButtonCount = if (showTrailerButton) 2 else 1
@@ -531,7 +541,8 @@ private fun PostPlayRecommendationSummary(
             label = "postPlayRecommendationTitle"
         ) { displayedRecommendation ->
             var logoLoadFailed by remember(displayedRecommendation.logo) { mutableStateOf(false) }
-            val showLogo = !displayedRecommendation.logo.isNullOrBlank() && !logoLoadFailed
+            val showLogo = !displayedRecommendation.logo.isNullOrBlank() && !logoLoadFailed &&
+                !com.nuvio.tv.ui.components.titlesAsText()
             if (showLogo) {
                 AsyncImage(
                     model = ImageRequest.Builder(context)
@@ -556,11 +567,9 @@ private fun PostPlayRecommendationSummary(
                 ) { trailerPlaying ->
                     Text(
                         text = displayedRecommendation.title,
-                        style = if (trailerPlaying) {
-                            MaterialTheme.typography.headlineMedium
-                        } else {
-                            MaterialTheme.typography.displayMedium
-                        },
+                        style = com.nuvio.tv.ui.components.titleStyle(
+                            if (trailerPlaying) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.displayMedium
+                        ),
                         color = NuvioTheme.colors.TextPrimary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
@@ -717,19 +726,26 @@ private fun PostPlayRecommendationNavigationButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val arc = LocalV2Appearance.current != null
     IconButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier
             .size(NuvioTheme.spacing.xxxl)
-            .focusRequester(focusRequester),
-        colors = IconButtonDefaults.colors(
-            containerColor = NuvioTheme.colors.BackgroundCard,
+            .focusRequester(focusRequester)
+            .nuvioControlSurface(CircleShape),
+        colors = if (arc) IconButtonDefaults.colors(
+            containerColor = arcControlFloor(),
+            focusedContainerColor = arcControlFocusFill(arcControlFloor()),
+            contentColor = Color.White,
+            focusedContentColor = arcControlFocusContent(Color.White)
+        ) else IconButtonDefaults.colors(
+            containerColor = arcSurfaceColor(NuvioTheme.colors.BackgroundCard),
             focusedContainerColor = NuvioTheme.colors.Secondary,
             contentColor = NuvioTheme.colors.TextPrimary,
             focusedContentColor = NuvioTheme.colors.OnSecondary
         ),
-        border = IconButtonDefaults.border(
+        border = if (arc) IconButtonDefaults.border(border = Border.None, focusedBorder = Border.None) else IconButtonDefaults.border(
             focusedBorder = Border(
                 border = NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs),
                 shape = CircleShape
@@ -756,6 +772,7 @@ private fun PostPlayRecommendationButton(
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(NuvioTheme.spacing.xxl)
+    val arc = LocalV2Appearance.current != null
     var longPressTriggered by remember { mutableStateOf(false) }
     val longPressKeyTracker = rememberLongPressKeyTracker()
     Button(
@@ -768,6 +785,7 @@ private fun PostPlayRecommendationButton(
         },
         modifier = modifier
             .focusRequester(focusRequester)
+            .nuvioControlSurface(shape, hasLabel = true)
             .onPreviewKeyEvent { event ->
                 val native = event.nativeKeyEvent
                 if (onLongPress != null &&
@@ -798,14 +816,19 @@ private fun PostPlayRecommendationButton(
                 }
                 false
             },
-        colors = ButtonDefaults.colors(
-            containerColor = if (primary) Color.White else NuvioTheme.colors.BackgroundCard,
+        colors = if (arc) ButtonDefaults.colors(
+            containerColor = if (primary) arcPrimaryFill() else arcControlFloor(),
+            focusedContainerColor = if (primary) arcPrimaryFill() else arcControlFocusFill(arcControlFloor()),
+            contentColor = if (primary) arcPrimaryContent() else Color.White,
+            focusedContentColor = if (primary) arcPrimaryContent() else arcControlFocusContent(Color.White)
+        ) else ButtonDefaults.colors(
+            containerColor = if (primary) Color.White else arcSurfaceColor(NuvioTheme.colors.BackgroundCard),
             focusedContainerColor = if (primary) Color.White else NuvioTheme.colors.Secondary,
             contentColor = if (primary) Color.Black else NuvioTheme.colors.TextPrimary,
             focusedContentColor = if (primary) Color.Black else NuvioTheme.colors.OnSecondary
         ),
         shape = ButtonDefaults.shape(shape = shape),
-        border = ButtonDefaults.border(
+        border = if (arc) ButtonDefaults.border(border = Border.None, focusedBorder = Border.None) else ButtonDefaults.border(
             focusedBorder = Border(
                 border = NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs),
                 shape = shape

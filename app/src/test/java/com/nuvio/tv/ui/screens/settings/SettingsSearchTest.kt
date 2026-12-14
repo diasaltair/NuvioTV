@@ -172,8 +172,29 @@ class SettingsSearchTest {
     private val rowsWithoutSearch = setOf(
         "experience_mode_switch_to_advanced", "dv_output_title",
         "usenet_source_edit", "usenet_priority", "usenet_provider_tune", "usenet_source_enabled", "usenet_move_up",
-        "usenet_move_down", "usenet_source_delete", "usenet_provider_tls", "usenet_fetch_limit"
+        "usenet_move_down", "usenet_source_delete", "usenet_provider_tls", "usenet_fetch_limit",
+        "usenet_search_mode", "usenet_reject_conflicting_ids", "usenet_strict_title_matching", "usenet_language_order",
+        "usenet_sort_criteria", "usenet_sort_smallest", "usenet_sort_oldest",
+        // Shown only while the schedule is on; search finds the schedule row above them.
+        "audio_night_schedule_level", "audio_night_schedule_from", "audio_night_schedule_until"
     ) + classicHomeRows
+
+    @Test
+    fun `no search result borrows its page's subtitle`() {
+        val pageSubtitles = setOf(R.string.backup_subtitle)
+        assertEquals(emptyList<SettingsSearchEntry>(), SETTINGS_SEARCH_ENTRIES.filter { it.explanation in pageSubtitles })
+    }
+
+    @Test
+    fun `Simkl's own rows are only offered while Simkl is connected`() {
+        val simklOnly = SETTINGS_SEARCH_ENTRIES.filter { !it.connectedFor(simklConnected = false) }.map { it.title }.toSet()
+        assertEquals(
+            setOf(R.string.tracking_simkl_anime_id_title, R.string.settings_tracking_completion_title, R.string.settings_tracking_rewatch_title),
+            simklOnly
+        )
+        assertTrue(SETTINGS_SEARCH_ENTRIES.all { it.connectedFor(simklConnected = true) })
+        assertTrue(SETTINGS_SEARCH_ENTRIES.single { it.title == R.string.simkl_name }.connectedFor(simklConnected = false))
+    }
 
     @Test
     fun `Background sound is found on a box with the memory for it and not offered on a small one`() {
@@ -191,6 +212,13 @@ class SettingsSearchTest {
     fun `rows of the Classic and Grid Home are not offered`() {
         val index = File(settingsFolder, "SettingsSearchIndex.kt").readText()
         assertEquals(emptyList<String>(), classicHomeRows.filter { "R.string.$it," in index })
+    }
+
+    @Test
+    fun `button labels are offered in Nuvio V2 only`() {
+        val entry = SETTINGS_SEARCH_ENTRIES.single { it.title == R.string.layout_detail_button_labels }
+        assertTrue(entry.shownIn(isV2 = true))
+        assertTrue(!entry.shownIn(isV2 = false))
     }
 
     @Test
@@ -218,13 +246,42 @@ class SettingsSearchTest {
     @Test
     fun `Atmosphere sits below Colour theme and above Screensaver on Appearance`() {
         val page = File(settingsFolder, "ThemeSettingsScreen.kt").readText()
-        val atmosphere = page.indexOf("AtmosphereSettingsControls(")
+        val atmosphere = page.indexOf("AtmosphereAppearanceRow(")
         assertTrue(atmosphere > page.indexOf("V2PreferenceControls("))
-        assertTrue(atmosphere > page.indexOf("R.string.appearance_amoled"))
+        assertTrue(atmosphere > page.indexOf("R.string.v2_look_standard"))
         assertTrue(atmosphere > page.indexOf("title = stringResource(R.string.appearance_color_theme)"))
         assertTrue(atmosphere < page.indexOf("R.string.appearance_screensaver_group_title"))
-        assertEquals(atmosphere, page.lastIndexOf("AtmosphereSettingsControls("))
+        assertEquals(atmosphere, page.lastIndexOf("AtmosphereAppearanceRow("))
     }
+
+    @Test
+    fun `Atmosphere's rows are searched on its own page and its row on Appearance`() {
+        val atmosphere = SETTINGS_SEARCH_ENTRIES.filter { it.category == SettingsCategory.APPEARANCE && it.look == SettingsSearchLook.V2 }
+            .filter { entry -> atmosphereKeys.any { it == entry.title } }
+        assertEquals(atmosphereKeys.size, atmosphere.size)
+        assertFalse(atmosphere.single { it.title == R.string.atmosphere_title }.atmosphere)
+        assertTrue(atmosphere.filter { it.title != R.string.atmosphere_title }.all { it.atmosphere })
+        val pageSource = File(settingsFolder, "AtmosphereSettingsControls.kt").readText()
+        val appearanceSource = File(settingsFolder, "ThemeSettingsScreen.kt").readText()
+        listOf(
+            "atmosphere_amount_title", "atmosphere_greeting_title", "atmosphere_decorations_title", "atmosphere_less_flashing_title",
+            "atmosphere_opening_sound_title", "atmosphere_moment_sounds_title", "atmosphere_background_sound_title",
+            "atmosphere_theme_label"
+        ).forEach { key ->
+            assertTrue(key, "R.string.$key" in pageSource.substringAfter("internal fun AtmospherePage("))
+            assertFalse(key, "R.string.$key" in appearanceSource)
+        }
+        assertTrue("R.string.atmosphere_title" in pageSource.substringAfter("internal fun AtmosphereAppearanceRow(").substringBefore("internal fun AtmospherePage("))
+        val themes = SETTINGS_SEARCH_ENTRIES.single { it.title == R.string.atmosphere_theme_label }
+        assertTrue("christmas" in themes.keywords && "storm" in themes.keywords)
+        assertFalse("christmas" in SETTINGS_SEARCH_ENTRIES.single { it.title == R.string.atmosphere_title }.keywords)
+    }
+
+    private val atmosphereKeys = listOf(
+        R.string.atmosphere_title, R.string.atmosphere_amount_title, R.string.atmosphere_greeting_title,
+        R.string.atmosphere_decorations_title, R.string.atmosphere_less_flashing_title, R.string.atmosphere_opening_sound_title,
+        R.string.atmosphere_moment_sounds_title, R.string.atmosphere_background_sound_title, R.string.atmosphere_theme_label
+    )
 
     @Test
     fun `every entry still points at a row`() {

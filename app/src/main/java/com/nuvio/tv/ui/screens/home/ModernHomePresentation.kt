@@ -7,6 +7,7 @@ import com.nuvio.tv.R
 import com.nuvio.tv.core.image.HomeLoadLevel
 import com.nuvio.tv.core.image.homeRowEndsWithSeeAll
 import com.nuvio.tv.core.util.withAppLocale
+import com.nuvio.tv.data.mediaserver.ServerCatalog
 import com.nuvio.tv.domain.model.CatalogRow
 import com.nuvio.tv.domain.model.Collection
 import com.nuvio.tv.domain.model.PLACEHOLDER_IMAGE_URL
@@ -35,7 +36,8 @@ internal fun buildModernHomePresentation(
     input: ModernHomePresentationInput,
     cache: ModernCarouselRowBuildCache,
     context: Context,
-    maxCatalogRows: Int? = null
+    maxCatalogRows: Int? = null,
+    rowTitleLimit: Int? = HomeLoadLevel.current.rowTitleLimit
 ): ModernHomePresentationState {
     val visibleHomeRows = resolveVisibleHomeRows(input)
     val localizedContext = context.withAppLocale()
@@ -199,8 +201,8 @@ internal fun buildModernHomePresentation(
                     } else {
                         val rowItemOccurrenceCounts = mutableMapOf<String, Int>()
                         val rowItemCache = cache.catalogItemCache.getOrPut(rowKey) { mutableMapOf() }
-                        val titleLimit = HomeLoadLevel.current.rowTitleLimit
-                        val seeAll = homeRowEndsWithSeeAll(row.items.size, row.hasMore, titleLimit)
+                        val titleLimit = rowTitleLimit ?: row.items.size
+                        val seeAll = homeRowEndsWithSeeAll(row.items.size, row.hasMore, rowTitleLimit)
                         HeroCarouselRow(
                             key = rowKey,
                             title = catalogRowTitle(
@@ -395,11 +397,17 @@ internal fun buildModernHomePresentation(
  */
 internal fun withUniqueRowKeys(rows: List<HeroCarouselRow>): List<HeroCarouselRow> {
     val seen = HashMap<String, Int>(rows.size)
+    val taken = rows.mapTo(HashSet(rows.size * 2)) { it.key }
     var changed = false
     val unique = rows.map { row ->
         val earlier = seen.getOrDefault(row.key, 0)
         seen[row.key] = earlier + 1
-        val keyed = if (earlier == 0) row else row.copy(key = "${row.key}#$earlier")
+        val keyed = if (earlier == 0) row else {
+            var n = earlier
+            var key = "${row.key}#$n"
+            while (!taken.add(key)) key = "${row.key}#${++n}"
+            row.copy(key = key)
+        }
         val items = withUniqueItemKeys(keyed.items.list)
         val result = if (items === keyed.items.list) keyed else keyed.copy(items = items.asStable())
         if (result !== row) changed = true
@@ -425,13 +433,24 @@ internal fun withUniqueItemKeys(items: List<ModernCarouselItem>): List<ModernCar
 }
 
 private fun resolveVisibleHomeRows(input: ModernHomePresentationInput): List<HomeRow> {
+    val shownIds = HashSet<String>()
+    val shownNames = HashSet<String>()
+    input.continueWatchingItems.forEach { item ->
+        val (id, name) = when (item) {
+            is ContinueWatchingItem.InProgress -> item.progress.contentId to item.progress.name
+            is ContinueWatchingItem.NextUp -> item.info.contentId to item.info.name
+        }
+        shownIds += id
+        name.trim().lowercase().takeIf { it.isNotEmpty() }?.let(shownNames::add)
+    }
+    fun visible(row: CatalogRow) = ServerCatalog.withoutContinueWatching(row, shownIds, shownNames)
     if (input.homeRows.isNotEmpty()) {
         val latestCatalogByKey = input.catalogRows.associateBy(::catalogRowKey)
         return input.homeRows.mapNotNull { homeRow ->
             when (homeRow) {
                 is HomeRow.Catalog -> {
                     val latest = latestCatalogByKey[catalogRowKey(homeRow.row)] ?: homeRow.row
-                    latest.takeIf { it.items.isNotEmpty() }?.let(HomeRow::Catalog)
+                    visible(latest).takeIf { it.items.isNotEmpty() }?.let(HomeRow::Catalog)
                 }
                 is HomeRow.CollectionRow -> {
                     homeRow.collection.takeIf(Collection::hasVisibleFolders)?.let(HomeRow::CollectionRow)
@@ -446,6 +465,7 @@ private fun resolveVisibleHomeRows(input: ModernHomePresentationInput): List<Hom
     }
 
     return input.catalogRows
+        .map(::visible)
         .filter { it.items.isNotEmpty() }
         .map(HomeRow::Catalog)
 }

@@ -1,9 +1,11 @@
 package com.nuvio.tv.ui.screens.player
 
 import androidx.compose.runtime.Immutable
+import com.nuvio.tv.core.util.isEpisodeFlaggedUnavailable
 import com.nuvio.tv.domain.model.ContentType
 import com.nuvio.tv.domain.model.MDBListRatings
 import com.nuvio.tv.domain.model.MetaPreview
+import java.time.Clock
 import kotlin.math.ceil
 
 @Immutable
@@ -97,6 +99,9 @@ internal const val POST_PLAY_RECOMMENDATION_PREFETCH_REMAINING_MS = 10 * 60_000L
 internal const val POST_PLAY_RECOMMENDATION_TRAILER_COUNTDOWN_SECONDS = 5
 internal const val POST_PLAY_RECOMMENDATION_TRANSITION_MS = 420
 
+// Trailers are mastered about 10 dB louder than film dialogue, and this one starts at the volume set for the film.
+internal const val POST_PLAY_TRAILER_VOLUME = 0.3f
+
 internal fun shouldPrefetchPostPlayRecommendation(
     positionMs: Long,
     durationMs: Long,
@@ -128,13 +133,15 @@ internal fun shouldUsePostPlayRecommendation(
     nextEpisodeHasAired: Boolean?,
     nextEpisodeAvailable: Boolean? = null,
     nextEpisodeReleased: String? = "",
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    nextEpisodeVideoId: String? = null,
+    clock: Clock = Clock.systemDefaultZone()
 ): Boolean = enabled && when (resolvePostPlayContentType(contentType)) {
     ContentType.MOVIE -> true
     ContentType.SERIES -> {
         if (!isNextEpisodeMetadataResolved) false
         else if (nextEpisodeHasAired != true) true
-        else nextEpisodeReleased.isNullOrBlank() && nextEpisodeAvailable == false
+        else isEpisodeFlaggedUnavailable(nextEpisodeVideoId, nextEpisodeAvailable, nextEpisodeReleased, clock)
     }
     else -> false
 }

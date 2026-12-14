@@ -62,6 +62,7 @@ import com.nuvio.tv.domain.model.StreamBadge
 import com.nuvio.tv.domain.model.Video
 import com.nuvio.tv.domain.model.StreamDebridCacheState
 import com.nuvio.tv.domain.model.enabledAddons
+import com.nuvio.tv.domain.model.flattenInSearchOrder
 import com.nuvio.tv.domain.repository.AddonRepository
 import com.nuvio.tv.domain.repository.MetaRepository
 import com.nuvio.tv.domain.repository.StreamRepository
@@ -254,7 +255,7 @@ class StreamScreenViewModel @Inject constructor(
     private var streamFilterExpandJob: Job? = null
     private var streamFilterFullList: List<Stream> = emptyList()
     @Volatile
-    private var listSortBestFirst = false
+    private var listSort = StreamListSort.SOURCE_ORDER
     @Volatile
     private var listOrder: StreamListOrder? = null
     private val listOrderLock = Any()
@@ -382,7 +383,7 @@ class StreamScreenViewModel @Inject constructor(
         updateUiStateIfChanged { state ->
             val updatedAddonStreams = withComputedBadges(state.addonStreams, computedBadges) { it.badgeMergeKey() }
             if (updatedAddonStreams === state.addonStreams) return@updateUiStateIfChanged state
-            val updatedAllStreams = updatedAddonStreams.flatMap { it.streams }
+            val updatedAllStreams = updatedAddonStreams.flattenInSearchOrder()
             val fullFiltered = viewOf(updatedAllStreams, state.selectedAddonFilter)
             streamFilterFullList = fullFiltered
             val pageEnd = state.filteredStreams.size
@@ -619,7 +620,15 @@ class StreamScreenViewModel @Inject constructor(
             // badge-merge and chip-merge work on Main afterwards. Logging only.
             val loadSplitT0 = SystemClock.elapsedRealtime()
             val playerSettings = playerSettingsDataStore.playerSettings.first().forMixPick(pickForMe)
-            listSortBestFirst = playerSettings.streamListSort == StreamListSort.BEST_QUALITY_FIRST
+            val newListSort = playerSettings.streamListSort
+            synchronized(listOrderLock) {
+                if (newListSort != listSort) {
+                    listSort = newListSort
+                    listOrderJob?.cancel()
+                    listOrderJob = null
+                    listOrder = null
+                }
+            }
             android.util.Log.i(TAG, "LOAD_SPLIT playerSettings=${SystemClock.elapsedRealtime() - loadSplitT0}ms")
             if (latestDebridStreamPreferences == null) {
                 latestDebridStreamPreferences = debridSettingsDataStore.settings.first().streamPreferences
@@ -824,7 +833,8 @@ class StreamScreenViewModel @Inject constructor(
                 installedAddonNames = installedAddonOrder.toSet(),
                 selectedAddons = playerSettings.streamAutoPlaySelectedAddons,
                 selectedPlugins = playerSettings.streamAutoPlaySelectedPlugins,
-                preferredBingeGroup = persistedBingeGroup
+                preferredBingeGroup = persistedBingeGroup,
+                listSort = playerSettings.streamListSort
             )
             val usenetHoldUntilMs = if (!directAutoPlayFlowEnabledForSession) 0L else UsenetBestQualityWait.holdUntilMs(
                 mode = playerSettings.streamAutoPlayMode,
@@ -843,7 +853,7 @@ class StreamScreenViewModel @Inject constructor(
             fun noteUsenet(groups: List<AddonStreams>?) {
                 if (usenetAnswered.value) return
                 val listed = groups.orEmpty().any {
-                    it.addonName == com.nuvio.tv.core.usenet.BuiltInUsenetService.GROUP_NAME && it.streams.isNotEmpty()
+                    it.streams.any { stream -> stream.builtInUsenetRank != null }
                 }
                 if (listed || streamRepository.builtInUsenetAnswered(contentType, videoId, season, episode, usenetClockT0)) {
                     usenetAnswered.value = true
@@ -894,7 +904,7 @@ class StreamScreenViewModel @Inject constructor(
                     }
                 }
 
-                val allStreams = mergedAddonStreams.flatMap { it.streams }
+                val allStreams = mergedAddonStreams.flattenInSearchOrder()
                 val applyBadgeMs = SystemClock.elapsedRealtime() - applyT0 - applyOrderMs
                 // Results-page only: no extra search, delay, or request from details.
                 prefetchTopUsenet(allStreams)
@@ -956,7 +966,11 @@ class StreamScreenViewModel @Inject constructor(
                     val debridPreferences = latestDebridStreamPreferences
                     withContext(Dispatchers.Default) {
                         com.nuvio.tv.core.player.serverFirstPick(allStreams, serverFirstNames) { own ->
-                            AutoPlaySelection.select(streams = own, inputs = autoPlayInputs, debridStreamPreferences = debridPreferences)
+                            AutoPlaySelection.select(
+                                streams = own,
+                                inputs = autoPlayInputs.allowing(serverFirstNames),
+                                debridStreamPreferences = debridPreferences
+                            )
                         }
                     }.takeUnless { resolvedAutoPlayTarget || autoPlayHandledForSession }
                 } else null
@@ -1033,7 +1047,8 @@ class StreamScreenViewModel @Inject constructor(
                     resolvedAutoPlayTarget = true
                 }
 
-                val fullFiltered = viewOf(allStreams, _uiState.value.selectedAddonFilter)
+                val currentFilter = _uiState.value.selectedAddonFilter?.takeIf { it in availableAddons }
+                val fullFiltered = viewOf(allStreams, currentFilter)
                 streamFilterFullList = fullFiltered
                 val currentPageSize = _uiState.value.filteredStreams.size
                 val isFirstLoad = currentPageSize == 0
@@ -1049,6 +1064,7 @@ class StreamScreenViewModel @Inject constructor(
                         addonStreams = mergedAddonStreams,
                         allStreams = allStreams,
                         filteredStreams = paginatedStreams,
+                        selectedAddonFilter = currentFilter,
                         availableAddons = availableAddons,
                         sourceChips = mergeSourceChipStatuses(
                             existing = _uiState.value.sourceChips,
@@ -1246,7 +1262,7 @@ class StreamScreenViewModel @Inject constructor(
                                 val orderedStreams = StreamAutoPlaySelector.orderAddonStreams(
                                     result.data, sourceOrder, preferredServerNames
                                 )
-                                val allStreams = orderedStreams.flatMap { it.streams }
+                                val allStreams = orderedStreams.flattenInSearchOrder()
                                 val debridPreferences = latestDebridStreamPreferences
                                 val earlyMatch = withContext(Dispatchers.Default) {
                                     bingeGroupFileMatch(
@@ -1523,9 +1539,13 @@ class StreamScreenViewModel @Inject constructor(
         )
     }
 
+    private fun currentListOrder(): StreamListOrder? = listOrder?.takeIf { it.sort == listSort }
+
     private fun shownOrder(): List<Stream> {
         val all = _uiState.value.allStreams
-        val order = listOrder?.takeIf { listSortBestFirst && it.covers(all) } ?: return all
+        val order = currentListOrder()?.takeIf {
+            listSort != StreamListSort.SOURCE_ORDER && it.covers(all)
+        } ?: return all
         return order.apply(all)
     }
 
@@ -1621,7 +1641,6 @@ class StreamScreenViewModel @Inject constructor(
         existing: List<SourceChipItem>,
         succeededNames: List<String>
     ): List<SourceChipItem> {
-        if (succeededNames.isEmpty()) return existing
         if (existing.isEmpty()) {
             return succeededNames.distinct().map { name ->
                 SourceChipItem(name = name, status = SourceChipStatus.SUCCESS)
@@ -1629,9 +1648,9 @@ class StreamScreenViewModel @Inject constructor(
         }
 
         val successSet = succeededNames.toSet()
-        val updated = existing.map { chip ->
-            if (chip.name in successSet) chip.copy(status = SourceChipStatus.SUCCESS) else chip
-        }.toMutableList()
+        val updated = existing.filter { it.status != SourceChipStatus.SUCCESS || it.name in successSet }
+            .map { chip -> if (chip.name in successSet) chip.copy(status = SourceChipStatus.SUCCESS) else chip }
+            .toMutableList()
 
         val knownNames = updated.map { it.name }.toSet()
         succeededNames.forEach { name ->
@@ -1780,8 +1799,8 @@ class StreamScreenViewModel @Inject constructor(
         updateUiStateIfChanged { state ->
             val groups = if (state.addonStreams === shown) prepared else arranged(state.addonStreams)
             if (groups == state.addonStreams) return@updateUiStateIfChanged state
-            val allStreams = groups.flatMap { it.streams }
-            val fullFiltered = state.selectedAddonFilter?.let { filter -> allStreams.filter { it.addonName == filter } } ?: allStreams
+            val allStreams = groups.flattenInSearchOrder()
+            val fullFiltered = state.selectedAddonFilter?.let { filter -> allStreams.filter { it.addonGroupName == filter } } ?: allStreams
             streamFilterFullList = fullFiltered
             val pageEnd = state.filteredStreams.size.coerceAtLeast(STREAM_FILTER_PAGE_SIZE.coerceAtMost(fullFiltered.size))
                 .coerceAtMost(fullFiltered.size)
@@ -1815,9 +1834,10 @@ class StreamScreenViewModel @Inject constructor(
      * for every link; links that arrived after it go last until the ranking, done off the main thread, catches up.
      */
     private fun viewOf(all: List<Stream>, addonName: String?): List<Stream> {
-        val chosen = if (addonName == null) all else all.filter { it.addonName == addonName }
-        if (!listSortBestFirst || all.isEmpty()) return groupStreamsByProvider(chosen)
-        val order = listOrder
+        val chosen = if (addonName == null) all else all.filter { it.addonGroupName == addonName }
+        if (listSort == StreamListSort.SOURCE_ORDER || all.isEmpty()) return groupStreamsByProvider(chosen)
+        val order = currentListOrder()
+
         if (order == null || !order.covers(all)) scheduleListOrder(all)
         return order?.apply(chosen) ?: chosen
     }
@@ -1825,14 +1845,16 @@ class StreamScreenViewModel @Inject constructor(
     private fun scheduleListOrder(all: List<Stream>) {
         synchronized(listOrderLock) {
             listOrderJob?.cancel()
+            val sort = listSort
             listOrderJob = viewModelScope.launch(Dispatchers.Default) {
-                val order = StreamListOrder.of(all, latestDebridStreamPreferences) { it.badgeMergeKey() }
+                val order = StreamListOrder.of(all, latestDebridStreamPreferences, sort) { it.badgeMergeKey() }
                 ensureActive()
+                if (sort != listSort) return@launch
                 listOrder = order
                 updateUiStateIfChanged { state ->
-                    if (!order.covers(state.allStreams)) return@updateUiStateIfChanged state
+                    if (sort != listSort || !order.covers(state.allStreams)) return@updateUiStateIfChanged state
                     val fullFiltered = order.apply(
-                        state.selectedAddonFilter?.let { name -> state.allStreams.filter { it.addonName == name } }
+                        state.selectedAddonFilter?.let { name -> state.allStreams.filter { it.addonGroupName == name } }
                             ?: state.allStreams
                     )
                     streamFilterFullList = fullFiltered
@@ -2450,7 +2472,7 @@ class StreamScreenViewModel @Inject constructor(
     /** Only built-in releases: their providers are rebuilt from today's settings when reused. */
     private fun saveUsenetLastLink(stream: Stream) {
         val nzbUrl = stream.nzbUrl ?: return
-        if (stream.addonName != com.nuvio.tv.core.usenet.BuiltInUsenetService.GROUP_NAME) return
+        if (stream.builtInUsenetRank == null) return
         pendingCacheSaveJob = viewModelScope.launch {
             // The link cache is not encrypted: the link is kept without its indexer's API key.
             // Without the sources to find the key in it, the link is not kept at all.
@@ -2957,7 +2979,10 @@ class StreamScreenViewModel @Inject constructor(
                     )
                 }
                 // Download subtitle files to local cache and convert to content:// URIs
-                subtitleFileCache.cacheSubtitles(inputs)
+                subtitleFileCache.cacheSubtitles(
+                    inputs,
+                    episode?.let { com.nuvio.tv.core.player.SubtitleEpisode(season = season, episode = it) },
+                )
             }
         } catch (cancellation: CancellationException) {
             throw cancellation

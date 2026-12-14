@@ -154,6 +154,7 @@ internal fun ModernHomeRowsList(
     continueWatchingCardWidth: Dp,
     continueWatchingCardHeight: Dp,
     blurUnwatchedEpisodes: Boolean,
+    blurComingUpEpisodes: Boolean = false,
     useEpisodeThumbnails: Boolean,
     continueWatchingCardStyle: ContinueWatchingCardStyle,
     continueWatchingCornerRadius: Dp,
@@ -501,6 +502,8 @@ internal fun ModernHomeRowsList(
         null
     }
 
+    val rowListKeys = remember(carouselRows) { HomeLazyKeys.unique("rows", carouselRows.list.map { it.key }) }
+
     CompositionLocalProvider(
         LocalBringIntoViewSpec provides verticalRowBringIntoViewSpec,
         LocalFastScrollActive provides isFastScrolling,
@@ -669,7 +672,7 @@ internal fun ModernHomeRowsList(
         ) {
             itemsIndexed(
                 items = carouselRows.list,
-                key = { _, row -> row.key },
+                key = { index, row -> rowListKeys.getOrNull(index) ?: row.key },
                 contentType = { _, row -> row.apiType ?: "modern_home_row" }
             ) { rowIndex, row ->
                 // Live TV fork: the Live TV row sits with Continue watching (above or below it),
@@ -795,6 +798,7 @@ internal fun ModernHomeRowsList(
                     continueWatchingCardWidth = continueWatchingCardWidth,
                     continueWatchingCardHeight = continueWatchingCardHeight,
                     blurUnwatchedEpisodes = blurUnwatchedEpisodes,
+                    blurComingUpEpisodes = blurComingUpEpisodes,
                     useEpisodeThumbnails = useEpisodeThumbnails,
                     continueWatchingCardStyle = continueWatchingCardStyle,
                     continueWatchingCornerRadius = continueWatchingCornerRadius,

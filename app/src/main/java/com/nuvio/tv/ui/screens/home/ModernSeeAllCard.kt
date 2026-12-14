@@ -36,6 +36,8 @@ import com.nuvio.tv.ui.components.nuvioCardDepth
 import com.nuvio.tv.ui.components.LocalCardDepthStyle
 import com.nuvio.tv.ui.v2.appearance.LocalV2Appearance
 import com.nuvio.tv.ui.theme.NuvioTheme
+import com.nuvio.tv.ui.v2.components.arcSurfaceColor
+import com.nuvio.tv.ui.v2.components.arcTileEdge
 
 /** Last card of a Home row cut short at its title limit: opens the whole catalog. */
 @Composable
@@ -51,18 +53,21 @@ internal fun ModernSeeAllCard(
     val isV2 = LocalV2Appearance.current != null
     val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
     val ring = NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs)
-    val focusedBorder = if (isV2) Border.None else remember(shape, ring) { Border(border = ring, shape = shape) }
+    val cutRing = !isV2 && com.nuvio.tv.ui.v2.components.ObsidianGlass.originalCutRing()
+    val focusedBorder = if (isV2 || cutRing) Border.None else remember(shape, ring) { Border(border = ring, shape = shape) }
     var focused by remember { mutableStateOf(false) }
     NuvioCard(
         onClick = onClick,
         shape = shape,
         light = isV2,
-        containerColor = NuvioTheme.colors.BackgroundCard,
+        containerColor = arcSurfaceColor(NuvioTheme.colors.BackgroundCard),
         focusedBorder = focusedBorder,
         modifier = Modifier
             .zIndex(if (focused) 1f else 0f)
+            .then(if (cutRing) with(com.nuvio.tv.ui.v2.components.ObsidianGlass) { Modifier.originalCutRing(shape, { focused }, true) } else Modifier)
             .width(width)
             .height(height)
+            .arcTileEdge(shape, on = !focused)
             .rowFocusRing(focused, shape)
             .focusRequester(focusRequester)
             .onFocusChanged {

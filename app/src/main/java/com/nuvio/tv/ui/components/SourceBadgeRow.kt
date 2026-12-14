@@ -1,5 +1,6 @@
 package com.nuvio.tv.ui.components
 
+import com.nuvio.tv.ui.v2.components.arcInset
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -90,7 +91,7 @@ fun SourceBadgeRow(
                         )
                     }
                 }
-                SourceBadges(signal.facts, signal.badges, badgeHeight, signal.fileSizeBytes)
+                SourceBadges(signal.facts, signal.badges, badgeHeight, signal.fileSizeBytes, signal.decimalFileSize)
             }
         }
     }
@@ -101,7 +102,8 @@ private fun SourceBadges(
     facts: DirectDebridStreamFilter.StreamFacts?,
     fusionBadges: List<com.nuvio.tv.domain.model.StreamBadge>,
     badgeHeight: androidx.compose.ui.unit.Dp,
-    fileSizeBytes: Long?
+    fileSizeBytes: Long?,
+    decimalFileSize: Boolean
 ) {
     val useFusion = fusionBadges.isNotEmpty()
     val resources = if (useFusion) emptyList() else facts?.let(::sourceBadgeResources).orEmpty()
@@ -128,7 +130,7 @@ private fun SourceBadges(
             if (hasChip) {
                 SourceMetadataChip(group)
             }
-            size?.let { StreamFileSizeBadge(it, sourceLine = true) }
+            size?.let { StreamFileSizeBadge(it, sourceLine = true, decimal = decimalFileSize) }
         }
     ) { measurables, constraints ->
         // Greedy channels-first tail-drop (signed row rule): the spinner/tick and the
@@ -170,7 +172,7 @@ private fun SourceBadges(
 @Composable
 internal fun SourceMetadataChip(label: String) {
     Text(label, fontSize = 12.sp, color = Color.White.copy(alpha = .9f),
-        modifier = Modifier.background(Color.White.copy(alpha = .08f), RoundedCornerShape(999.dp))
+        modifier = Modifier.arcInset(RoundedCornerShape(999.dp), Color.White.copy(alpha = .08f))
             .padding(horizontal = 10.dp, vertical = 2.dp))
 }
 

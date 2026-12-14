@@ -3,6 +3,8 @@ package com.nuvio.tv.ui.screens.player.autosync
 import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.C
+import com.nuvio.tv.core.player.SubtitleEpisode
+import com.nuvio.tv.ui.screens.player.SubtitleSdh
 import com.nuvio.tv.ui.screens.player.BdavAutoSyncSources
 import com.nuvio.tv.ui.screens.player.PlayerRuntimeController
 import com.nuvio.tv.ui.screens.player.SubtitleSyncCue
@@ -279,6 +281,8 @@ internal object AutomaticSubtitleSync {
         sourceHeaders: Map<String, String> = emptyMap(),
         /** False when the player does not feed [EmbeddedSubtitleCueStore] (mpv): indexed references only. */
         allowLiveReference: Boolean = true,
+        /** Picks the playing episode's subtitle from a season pack. */
+        episode: SubtitleEpisode? = null,
     ): AutoSyncResolvedTimeline? {
         if (alternativeSubtitles.isEmpty() && alternativeSubtitlesProvider == null) {
             synchronized(resolvedCacheLock) { resolvedCache[sourceKey to selectedSubtitleUrl] }
@@ -310,6 +314,7 @@ internal object AutomaticSubtitleSync {
                 if (selectedSubtitleBodyDeferred != null) {
                     sharedBody?.let { body ->
                         loadSelectedSubtitle(
+                            episode = episode,
                             url = selectedSubtitleUrl,
                             headers = selectedSubtitleHeaders,
                             rawBodyOverride = body,
@@ -317,6 +322,7 @@ internal object AutomaticSubtitleSync {
                     }
                 } else {
                     loadSelectedSubtitle(
+                        episode = episode,
                         url = selectedSubtitleUrl,
                         headers = selectedSubtitleHeaders,
                         languageHint = preferredLanguage,
@@ -373,6 +379,7 @@ internal object AutomaticSubtitleSync {
 
                     prefetchedAlternativeLoads[candidate.url] = async {
                         loadSelectedSubtitle(
+                            episode = episode,
                             url = candidate.url,
                             headers = emptyMap(),
                             languageHint = candidate.language,
@@ -533,6 +540,7 @@ internal object AutomaticSubtitleSync {
                     if (candidate != null) {
                         val job = async {
                             loadSelectedSubtitle(
+                                episode = episode,
                                 url = candidate.url,
                                 headers = emptyMap(),
                                 languageHint = candidate.language,
@@ -724,6 +732,7 @@ internal object AutomaticSubtitleSync {
                             selected ?: selectedSubtitleDeferred.await()
                         } else {
                             loadSelectedSubtitle(
+                                episode = episode,
                                 url = candidate.url,
                                 headers = emptyMap(),
                                 languageHint = candidate.language,
@@ -1612,8 +1621,10 @@ internal object AutomaticSubtitleSync {
         languageHint: String? = null,
         downloadSemaphore: Semaphore? = null,
         parseSemaphore: Semaphore? = null,
+        episode: SubtitleEpisode? = null,
     ): LoadedSubtitle? {
-        val cacheKey = ParsedSubtitleCacheKey(url, stableHeaderIdentity(headers))
+        // A season pack can sit behind the same URL for every episode, so the episode is part of the key.
+        val cacheKey = ParsedSubtitleCacheKey(url, stableHeaderIdentity(headers), episode)
         if (rawBodyOverride == null) {
             synchronized(parsedSubtitleCacheLock) {
                 parsedSubtitleCache[cacheKey]
@@ -1631,10 +1642,10 @@ internal object AutomaticSubtitleSync {
             try {
                 if (downloadSemaphore != null) {
                     downloadSemaphore.withPermit {
-                        downloadSubtitleTextWithSingle429Retry(url, headers, languageHint)
+                        downloadSubtitleTextWithSingle429Retry(url, headers, languageHint, episode)
                     }
                 } else {
-                    downloadSubtitleTextWithSingle429Retry(url, headers, languageHint)
+                    downloadSubtitleTextWithSingle429Retry(url, headers, languageHint, episode)
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -1694,22 +1705,25 @@ internal object AutomaticSubtitleSync {
         url: String,
         headers: Map<String, String>,
         languageHint: String? = null,
+        episode: SubtitleEpisode? = null,
     ): String =
         downloadSubtitleTextWithSingle429Retry(
             url = url,
             headers = headers,
             languageHint = languageHint,
+            episode = episode,
         )
 
     private suspend fun downloadSubtitleTextWithSingle429Retry(
         url: String,
         headers: Map<String, String>,
         languageHint: String?,
+        episode: SubtitleEpisode?,
     ): String {
-        val first = requestSubtitle(url, headers, languageHint)
+        val first = requestSubtitle(url, headers, languageHint, episode)
         if (first.status == 429) {
             delay(HTTP_429_RETRY_DELAY_MS)
-            return validatedSubtitleBody(requestSubtitle(url, headers, languageHint))
+            return validatedSubtitleBody(requestSubtitle(url, headers, languageHint, episode))
         }
         return validatedSubtitleBody(first)
     }
@@ -1718,6 +1732,7 @@ internal object AutomaticSubtitleSync {
         url: String,
         headers: Map<String, String>,
         languageHint: String?,
+        episode: SubtitleEpisode?,
     ): AutoSyncRawHttpResponse =
         withTimeoutOrNull(SUBTITLE_DOWNLOAD_TIMEOUT_MS) {
             AutoSyncSubtitleHttp.get(
@@ -1725,6 +1740,7 @@ internal object AutomaticSubtitleSync {
                 headers = mapOf("Accept" to "*/*") + headers,
                 maxResponseBodyBytes = MAX_SUBTITLE_RESPONSE_BYTES,
                 languageHint = languageHint,
+                episode = episode,
             )
         } ?: error("subtitle request timed out after ${SUBTITLE_DOWNLOAD_TIMEOUT_MS}ms")
 
@@ -1732,9 +1748,6 @@ internal object AutomaticSubtitleSync {
         response: AutoSyncRawHttpResponse,
     ): String {
         if (response.status !in 200..299) error("subtitle HTTP ${response.status}")
-        if (response.body.endsWith("\n...[truncated]")) {
-            error("subtitle response exceeded $MAX_SUBTITLE_RESPONSE_BYTES bytes")
-        }
         if (response.body.isBlank()) error("empty subtitle response")
         return response.body
     }
@@ -1997,14 +2010,7 @@ internal object AutomaticSubtitleSync {
     }
 
     internal fun isSdhReferenceTrack(track: ReferenceTrack): Boolean {
-        if ((track.roleFlags and C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND) != 0) return true
-        val label = track.label.orEmpty().lowercase()
-        return label.contains("sdh") ||
-            label.contains("shd") ||
-            label.contains("hoh") ||
-            label.contains("hearing impaired") ||
-            label.contains("hearing-impaired") ||
-            label.contains("closed caption")
+        return SubtitleSdh.isBuiltIn(track.roleFlags, track.label)
     }
 
     private fun isDialogueLikeReferenceCue(cue: SubtitleSyncCue): Boolean {
@@ -2171,6 +2177,7 @@ internal object AutomaticSubtitleSync {
     private data class ParsedSubtitleCacheKey(
         val url: String,
         val headers: List<Pair<String, String>>,
+        val episode: SubtitleEpisode?,
     )
     private data class LoadedSubtitle(
         val cues: List<SubtitleSyncCue>,

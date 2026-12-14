@@ -33,7 +33,16 @@ class ArcIgnitionView(
     /** Starts from the start window's mark: the logo is already there and the frame fades in over the window. */
     private val handoff: Boolean = false,
     /** Asked on the intro's own thread before the first frame; while false the entrance waits, prepared. */
-    private val mayStart: () -> Boolean = { true }
+    private val mayStart: () -> Boolean = { true },
+    /** Asked once on the intro's own thread, on the first frame: the profile's Less flashing. */
+    private val lessFlashing: () -> Boolean = { false },
+    /** The Obsidian style's black stone mark, whatever the accent. */
+    val stone: Boolean = palette == ArcPalette.Obsidian,
+    /**
+     * Asked on the intro's own thread every frame with the frame time: how far the sound has played, in seconds.
+     * Null for an entrance without sound, NaN while it is not heard yet. See [IntroPace].
+     */
+    private val heard: (Long) -> Float? = { null }
 ) : SurfaceView(context), SurfaceHolder.Callback {
 
     private val main = Handler(Looper.getMainLooper())
@@ -45,6 +54,9 @@ class ArcIgnitionView(
     private val tier = ArcIntroTier.forDevice(context)
     private val reducedSurface = tier.reducedBuffer
     @Volatile var stage = ArcIntroStage.Waiting
+        private set
+    /** How far the picture is behind the time since its first frame, from waiting for its sound. */
+    @Volatile var behindMs = 0L
         private set
 
     init {
@@ -108,6 +120,7 @@ class ArcIgnitionView(
         @Volatile private var surfaceWidth = 0
         @Volatile private var surfaceHeight = 0
         private var startNanos = 0L
+        private val pace = IntroPace()
         private var lastNanos = 0L
         private var exitStartNanos = 0L
         private var exitDurationNanos = 0L
@@ -133,20 +146,24 @@ class ArcIgnitionView(
                 stage = ArcIntroStage.Preparing
                 StartupLatencyTrace.cold("intro_prepare_start", palette.key)
                 val prepareStart = System.nanoTime()
-                val ahead = ArcIntroPrep.take(palette, pixelScale)
+                fun preparingMs() = (System.nanoTime() - prepareStart) / 1_000_000
+                fun inTime() = ArcIntroPlan.preparedInTime(preparingMs())
+                val ahead = ArcIntroPrep.take(palette, pixelScale, ArcIntroPlan.PrepareLimitMs, stone)
                 scene = (ahead as? AheadOfTime.Take.Hit)?.value
-                    ?: runCatching { ArcIgnitionScene.prepare(context.resources, palette, pixelScale, tier.reducedBuffer) }
-                        .onFailure { Log.w(Tag, "prepare failed", it) }
-                        .getOrNull()
+                    ?: if (ahead == AheadOfTime.Take.Late) null else runCatching {
+                        ArcIgnitionScene.prepare(context.resources, palette, pixelScale, tier.reducedBuffer, keepGoing = { !quitting && inTime() },
+                            stone = stone, markCache = ArcIntroPrep.markFolder(context))
+                    }.onFailure { if (!quitting && inTime()) Log.w(Tag, "prepare failed", it) }.getOrNull()
                 val aheadName = when (ahead) {
                     is AheadOfTime.Take.Hit -> "hit"
                     AheadOfTime.Take.Failed -> "failed"
                     AheadOfTime.Take.Miss -> "miss"
+                    AheadOfTime.Take.Late -> "late"
                 }
-                val prepareMs = (System.nanoTime() - prepareStart) / 1_000_000
+                val prepareMs = preparingMs()
                 StartupLatencyTrace.cold("intro_prepare_end", "${palette.key} $prepareMs ms ahead=$aheadName ok=${scene != null}")
                 if (quitting) return@post
-                if (scene == null) { fail("prepare failed"); return@post }
+                if (scene == null) { fail(if (inTime()) "prepare failed" else ArcIntroPlan.PrepareSlow); return@post }
                 scene?.detail = tier.detail
                 val skip = skipMask()
                 scene?.skip = skip
@@ -193,13 +210,16 @@ class ArcIgnitionView(
             if (startNanos == 0L && !mayStart()) { choreographer.postFrameCallback(this); return }
             if (startNanos == 0L) {
                 startNanos = frameTimeNanos
+                s.calm = runCatching(lessFlashing).getOrDefault(false)
             } else {
                 track((frameTimeNanos - lastNanos) / 1_000_000f, frameTimeNanos, s)
             }
             lastNanos = frameTimeNanos
             if (exitDone != null && exitStartNanos == 0L) exitStartNanos = frameTimeNanos
 
-            val elapsed = (frameTimeNanos - startNanos) / 1_000_000_000f
+            val own = (frameTimeNanos - startNanos) / 1_000_000_000f
+            val elapsed = pace.clock(own, runCatching { heard(frameTimeNanos) }.getOrNull())
+            behindMs = ((own - elapsed) * 1000f).toLong()
             val clock = if (reducedMotion) ReducedMotionClock else elapsed
             var alpha = ArcStartHandoff.frameAlpha(elapsed, handoff, reducedMotion)
             var content = 1f
@@ -287,7 +307,7 @@ class ArcIgnitionView(
         private fun logSummary(reason: String) {
             if (frames == 0) return
             Log.i(Tag, "$reason: frames=$frames late=$drops worst=${worstMs.roundToInt()} ms drawAvg=${quality.drawAverageMs.roundToInt()} ms " +
-                "draw=${drawNanos / max(1, frames) / 1000} us/frame detail=${scene?.detail} buffer=${surfaceWidth}x$surfaceHeight")
+                "draw=${drawNanos / max(1, frames) / 1000} us/frame detail=${scene?.detail} calm=${scene?.calm} buffer=${surfaceWidth}x$surfaceHeight")
             frames = 0
         }
     }

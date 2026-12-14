@@ -1,7 +1,12 @@
 package com.nuvio.tv.ui.screens.player
 
 import com.nuvio.tv.core.build.IssueReports
+import com.nuvio.tv.data.local.InternalPlayerEngine
 import com.nuvio.tv.data.local.PlayerControlAction
+
+/** One rule for the player and the controls editor: the Report button needs reports in the build and the switch on. */
+internal fun reportButtonSwitchedOn(switchOn: Boolean, reportsAvailable: Boolean = IssueReports.available): Boolean =
+    reportsAvailable && switchOn
 
 /** Runtime support is separate from saved visibility; shared by rendering and focus recovery. */
 internal fun playerControlAvailability(
@@ -24,6 +29,21 @@ internal fun playerControlAvailability(
     } != false) add(PlayerControlAction.NEXT_EPISODE)
     if (state.audioTracks.isNotEmpty()) add(PlayerControlAction.AUDIO)
     if (state.subtitleTracks.isNotEmpty() || state.addonSubtitles.isNotEmpty()) add(PlayerControlAction.SUBTITLES)
-    if (!state.tunnelingEnabled && !appliedTunneling) add(PlayerControlAction.ASPECT)
-    if (reportsAvailable && state.playbackIssueReportsEnabled && !state.playbackIssueReportStatus.isReportBusyOrDone) add(PlayerControlAction.REPORT)
+    // While ExoPlayer tunnels, the aspect button switches the video window between Fit and Fill.
+    val exoTunnelFitFill = state.tunnelingEnabled && state.internalPlayerEngine != InternalPlayerEngine.MVP_PLAYER
+    if ((!state.tunnelingEnabled && !appliedTunneling) || exoTunnelFitFill) add(PlayerControlAction.ASPECT)
+    if (reportButtonSwitchedOn(state.playbackIssueReportsEnabled, reportsAvailable) &&
+        !state.playbackIssueReportStatus.isReportBusyOrDone) add(PlayerControlAction.REPORT)
+}
+
+/** What the controls editor previews as live; offered buttons outside it are drawn faded. */
+internal fun playerControlPreviewAvailable(
+    previewEpisode: Boolean,
+    reportSwitchOn: Boolean,
+    offered: Set<PlayerControlAction> = PlayerControlAction.offered()
+): Set<PlayerControlAction> {
+    var available = offered
+    if (!previewEpisode) available = available - setOf(PlayerControlAction.EPISODES, PlayerControlAction.NEXT_EPISODE)
+    if (!reportSwitchOn) available = available - PlayerControlAction.REPORT
+    return available
 }

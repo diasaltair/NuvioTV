@@ -40,10 +40,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.nuvio.tv.R
 import com.nuvio.tv.core.util.StartupLatencyTrace
 import com.nuvio.tv.ui.brand.ArcIgnitionView
+import com.nuvio.tv.ui.brand.ArcIntroPlan
 import com.nuvio.tv.ui.brand.ArcIntroSound
 import com.nuvio.tv.ui.brand.ArcIntroStage
 import com.nuvio.tv.ui.brand.ArcPalette
 import com.nuvio.tv.ui.brand.ArcStartHandoff
+import com.nuvio.tv.ui.brand.IntroPace
 import com.nuvio.tv.ui.components.BrandWordmark
 import com.nuvio.tv.ui.theme.NuvioTheme
 import kotlinx.coroutines.awaitCancellation
@@ -59,6 +61,16 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 object EntryIdentPolicy {
+    /** debug.arc.introgate=1: Home is not drawn behind the intro until it reports ready, for measuring on a box. */
+    private val gateHome: Boolean by lazy {
+        runCatching {
+            Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, "debug.arc.introgate") as? String
+        }.getOrNull() == "1"
+    }
+
+    fun holdsHomeDrawing(pending: Boolean, homeReady: Boolean, revealing: Boolean, gate: Boolean = gateHome): Boolean =
+        gate && pending && !homeReady && !revealing
+
     /** The spark has reached the bottom of the cut by now, so the exit can begin. */
     const val MinimumCycleMs = 4_600L
     const val RecoveryTimeoutMs = 10_000L
@@ -87,6 +99,10 @@ object EntryIdentPolicy {
     /** How long the ident holds once it shows something, counted from then; [begunAtMs] is from the ident appearing. */
     fun holdMs(begunAtMs: Long, fallback: Boolean): Long =
         if (fallback) max(FallbackHoldMs, MinimumCycleMs - begunAtMs) else MinimumCycleMs
+
+    /** How much longer to hold for a picture [behindMs] behind because it waited for its sound; never past that wait. */
+    fun soundWaitMs(behindMs: Long): Long = behindMs.coerceIn(0L, SoundWaitCapMs)
+    private val SoundWaitCapMs = (IntroPace.WaitLimitSeconds * 1000).toLong()
 
     fun exitOpacity(elapsedMs: Long, durationMs: Long = ExitMs): Float =
         if (elapsedMs >= durationMs) 0f else 1f - FastOutSlowInEasing.transform(elapsedMs.coerceAtLeast(0L).toFloat() / durationMs)
@@ -118,13 +134,24 @@ object EntryIdentPolicy {
  */
 class EntryStartGate {
     private val sound = AtomicReference<(() -> Unit)?>(null)
+    private val clock = AtomicReference<((Long) -> Float?)?>(null)
     @Volatile var isOpen = false
         private set
 
     /** [play] starts the sound, or is null for a silent entrance. */
-    fun open(play: (() -> Unit)?) { sound.set(play); isOpen = true }
+    fun open(play: (() -> Unit)?) = open(play, null)
+
+    /** As [open], and [heard] tells how far the sound has played. */
+    fun open(play: (() -> Unit)?, heard: ((Long) -> Float?)?) {
+        clock.set(heard)
+        sound.set(play)
+        isOpen = true
+    }
     fun firstFrame() { sound.get()?.invoke() }
+    /** Stops the sound from starting; one already playing keeps its clock, so the picture does not jump as it fades. */
     fun silence() { sound.set(null) }
+    /** Null without a sound or when it failed, NaN until it is heard, else seconds played at [nowNanos]. */
+    fun heard(nowNanos: Long): Float? = clock.get()?.invoke(nowNanos)
 }
 
 /**
@@ -215,9 +242,12 @@ fun ProfileEntryIdent(
     /** False while the picked profile's own settings are still on their way; [themedSound] is read once true. */
     openingSettled: Boolean = true,
     themedSound: suspend () -> android.net.Uri? = { null },
+    /** The picked profile's Less flashing, read when the entrance starts. */
+    lessFlashing: Boolean = false,
     onReturnToProfiles: () -> Unit
 ) {
     val context = LocalContext.current
+    val smallDevice = remember { ArcIntroPlan.stillOnDevice(context) }
     val handoff = remember { startPicture?.showing == true }
     var opacity by remember { mutableFloatStateOf(1f) }
     var sound by remember { mutableStateOf<ArcIntroSound?>(null) }
@@ -226,6 +256,7 @@ fun ProfileEntryIdent(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val settledNow by rememberUpdatedState(openingSettled)
     val themedNow by rememberUpdatedState(themedSound)
+    val calmNow by rememberUpdatedState(lessFlashing)
     var surface by remember { mutableStateOf<ArcIgnitionView?>(null) }
     var started by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
@@ -234,11 +265,11 @@ fun ProfileEntryIdent(
         val stillIntro = runCatching {
             Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
         }.getOrDefault(false)
-        if (!soundEnabled || stillIntro) { startGate.open(null); return@LaunchedEffect }
+        if (!soundEnabled || stillIntro || smallDevice) { startGate.open(null); return@LaunchedEffect }
         // Owned by this coroutine, so leaving at any moment, even the frame it is made in, always lets it go.
         val created = ArcIntroSound(context, lifecycle, opening)
         sound = created
-        startGate.open(created::play)
+        startGate.open(created::play, created::heardSeconds)
         try {
             awaitCancellation()
         } finally {
@@ -250,7 +281,9 @@ fun ProfileEntryIdent(
     fun sinceShown() = SystemClock.uptimeMillis() - shownAt
     var minimumComplete by remember { mutableStateOf(false) }
     var startedAt by remember { mutableStateOf(0L) }
-    var failed by remember { mutableStateOf(false) }
+    var failed by remember {
+        mutableStateOf(smallDevice.also { if (it) StartupLatencyTrace.cold("intro_fallback", "${ArcIntroPlan.SmallDevice} ident=+0 ms") })
+    }
     var backdrop by remember { mutableStateOf(true) }
     // The theme can still settle (for example membership themes) before the first frame; never after, also while the
     // first frame's message is still on its way to the main thread.
@@ -277,6 +310,8 @@ fun ProfileEntryIdent(
         startPicture?.end()
         state.markShown()
         delay(EntryIdentPolicy.holdMs(sinceShown(), fallback = failed))
+        // A picture that waited for its sound is that much behind the clock here; the exit waits for it too.
+        if (!failed) surface?.let { delay(EntryIdentPolicy.soundWaitMs(it.behindMs)) }
         minimumComplete = true
     }
     LaunchedEffect(minimumComplete, state.homeReady, state.revealRequested) {
@@ -338,7 +373,9 @@ fun ProfileEntryIdent(
         if (failed) {
             BrandWordmark(Modifier.height(72.dp), contentDescription = description)
         } else {
-            key(palette) {
+            val stone = com.nuvio.tv.ui.brand.ObsidianMark.stoneFor(
+                com.nuvio.tv.ui.v2.appearance.LocalV2Appearance.current?.visualStyle, palette)
+            key(palette, stone) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { context ->
@@ -351,7 +388,10 @@ fun ProfileEntryIdent(
                             onFailed = { reason -> if (surface === view) fallBack(reason) },
                             onFirstFrame = { if (surface === view) startGate.firstFrame() },
                             handoff = handoff,
-                            mayStart = { startGate.isOpen }
+                            mayStart = { startGate.isOpen },
+                            lessFlashing = { calmNow },
+                            stone = stone,
+                            heard = startGate::heard
                         )
                         view.also { it.contentDescription = description; surface = it }
                     },

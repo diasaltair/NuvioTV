@@ -23,7 +23,7 @@ data class ThemeColorPalette(
     val field: Color = NuvioPrimitives.neutral850,
     val menu: Color = NuvioPrimitives.neutral875,
     val modal: Color = NuvioPrimitives.neutral900,
-    val playerOverlay: Color = Color(0xCC000000)
+    val playerOverlay: Color = Color(0xCC000000),
 )
 
 object ThemeColors {
@@ -102,10 +102,18 @@ object ThemeColors {
         backgroundCard = NuvioPrimitives.neutral850
     )
 
-    val Glass = White.copy(
-        secondary = Color(0xFFD5DDE3), secondaryVariant = Color(0xFFB6C0C8),
-        focusRing = Color(0xFFF3F6F8), focusBackground = Color(0x183B4248),
-        background = Color(0xFF080A0C), surface = Color(0xFF14181C)
+    /** Smoked silver, a plain colour for any look. */
+    val Silver = ThemeColorPalette(
+        secondary = Color(0xFFC9CDD3),
+        secondaryVariant = Color(0xFF8C929B),
+        onSecondary = NuvioPrimitives.neutral925,
+        onSecondaryVariant = NuvioPrimitives.neutral925,
+        focusRing = Color(0xFFEEF0F4),
+        focusBackground = Color(0x20EEF0F4),
+        background = Color(0xFF050506),
+        backgroundElevated = Color(0xFF0F1012),
+        backgroundCard = Color(0xFF17181B),
+        surface = Color(0xFF111214)
     )
 
     fun getColorPalette(
@@ -127,7 +135,7 @@ object ThemeColors {
             AppTheme.COPPER -> Copper
             AppTheme.ROSE -> Rose
             AppTheme.WHITE -> White
-            AppTheme.GLASS -> Glass
+            AppTheme.SILVER -> Silver
         }
     }
 }

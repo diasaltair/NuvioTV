@@ -110,6 +110,13 @@ internal object MemoryGovernor {
      */
     private const val STRONG_MIN_AVAIL_MB = 600L
     private const val STRONG_MIN_SWAP_FREE_MB = 2 * SWAP_FLOOR_MB
+    /**
+     * A box with less swap than this in total (a 32-bit Sony TV has 99 MB, always full) is judged by MemAvailable
+     * alone: its swap floors would refuse every decode while 460 MB is still available.
+     */
+    internal const val TINY_SWAP_TOTAL_MB = 128L
+    /** MemAvailable left after the decode on such a box: about 335 MB before a 4K decode, 285 MB before an HD one. */
+    internal const val TINY_SWAP_ROOM_AFTER_MB = 250L
 
     @Volatile private var lowRam = true
     @Volatile private var is64Bit = false
@@ -156,7 +163,7 @@ internal object MemoryGovernor {
         is64Bit = Process.is64Bit()
         totalMemBytes = info.totalMem
         activityManager = am
-        strongHardware = strongHardware(is64Bit, totalMemBytes, Runtime.getRuntime().maxMemory())
+        strongHardware = strongHardware(fullLimits(), totalMemBytes, Runtime.getRuntime().maxMemory())
         strongBox = decideStrongBox(info).allowed
         MemoryPressure.register(app)
         // RUNNING_LOW and above while visible, or anything once in the background.
@@ -186,7 +193,7 @@ internal object MemoryGovernor {
         val rt = Runtime.getRuntime()
         return verdictAfterCollect({ rt.totalMemory() - rt.freeMemory() }, collect) { used ->
             strongBoxVerdict(
-                is64Bit = is64Bit,
+                is64Bit = fullLimits(),
                 totalMemBytes = totalMemBytes,
                 heapMaxBytes = rt.maxMemory(),
                 heapUsedBytes = used,
@@ -212,6 +219,8 @@ internal object MemoryGovernor {
         return if (again.allowed) again.copy(reason = again.reason + " (after GC)") else again
     }
 
+    private fun fullLimits(): Boolean = is64Bit && com.nuvio.tv.core.util.ProcessLimits.fullLimits
+
     internal fun strongHardware(is64Bit: Boolean, totalMemBytes: Long, heapMaxBytes: Long): Boolean =
         is64Bit && totalMemBytes >= STRONG_BOX_TOTAL_BYTES && heapMaxBytes >= STRONG_MIN_HEAP_BYTES
 
@@ -220,7 +229,7 @@ internal object MemoryGovernor {
         is64Bit: Boolean, totalMemBytes: Long, heapMaxBytes: Long, heapUsedBytes: Long, lowMemory: Boolean,
         availMb: Long, swapTotalMb: Long, swapFreeMb: Long,
     ): GovernorVerdict = when {
-        !is64Bit -> GovernorVerdict(false, "32-bit process")
+        !is64Bit -> GovernorVerdict(false, "32-bit process or 3 GB box moved from 32-bit")
         totalMemBytes < STRONG_BOX_TOTAL_BYTES -> GovernorVerdict(false, "RAM ${totalMemBytes / MB} MB")
         heapMaxBytes < STRONG_MIN_HEAP_BYTES ->
             GovernorVerdict(false, "Java heap limit ${heapMaxBytes / MB} MB < ${STRONG_MIN_HEAP_BYTES / MB}")
@@ -253,10 +262,13 @@ internal object MemoryGovernor {
         when {
             lowMemory -> "system low on memory"
             availMb in 0 until floorMb -> "MemAvailable $availMb MB < $floorMb"
-            swapTotalMb > 0 && swapFreeMb < SWAP_FLOOR_MB && !roomBesideSwap(availMb, floorMb, strongHardware, swapFreeMb) ->
+            swapTotalMb > 0 && swapFreeMb < SWAP_FLOOR_MB && !tinySwap(swapTotalMb) &&
+                !roomBesideSwap(availMb, floorMb, strongHardware, swapFreeMb) ->
                 "SwapFree $swapFreeMb MB < $SWAP_FLOOR_MB"
             else -> null
         }
+
+    internal fun tinySwap(swapTotalMb: Long): Boolean = swapTotalMb in 1 until TINY_SWAP_TOTAL_MB
 
     /** A box with MemAvailable well above [floorMb] (after the decode's charge) is not held back by swap. */
     internal fun roomBesideSwap(availAfterMb: Long, floorMb: Long, strongHardware: Boolean, swapFreeMb: Long = Long.MAX_VALUE): Boolean =
@@ -291,6 +303,14 @@ internal object MemoryGovernor {
         return ((maxOf(own, server) + MB - 1) / MB).toInt()
     }
 
+    /** The RUNNING_LOW trim, for a box short of memory on Android 14 and later, which send it to no app in front. */
+    fun trimForBoxPressure(): Boolean {
+        if (trimListeners.isEmpty()) return false
+        Log.i(TAG, "box short of memory: trimming thumbnail memory")
+        trimListeners.forEach { runCatching { it(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) } }
+        return true
+    }
+
     fun addTrimListener(l: (Int) -> Unit) = trimListeners.add(l)
     fun removeTrimListener(l: (Int) -> Unit) = trimListeners.remove(l)
 
@@ -300,16 +320,20 @@ internal object MemoryGovernor {
     /**
      * [decoderWarm]: the working set is already inside MemAvailable, so only a cold decoder is charged the tier's RSS.
      * [funded]: playback's read-ahead is held back for this decode, so the lower funded floors apply. [addressSpace]: a
-     * second decoder next to the session's also checks the 32-bit address space.
+     * second decoder next to the session's also checks the 32-bit address space. [loadingHeld]: playback is paused and
+     * its loading stopped, so the buffer cannot grow into the room between its ceiling and the hard limit.
      */
     fun allow(
         tier: DecodeTier, decoderWarm: Boolean = false, funded: Boolean = false,
         addressSpace: Boolean = tier != DecodeTier.SW_UP_TO_1080P && tier != DecodeTier.HW,
+        loadingHeld: Boolean = false,
     ): GovernorVerdict {
         // When 4K may decode is the scheduler's rule, this only checks that it is affordable.
         if (addressSpace && !is64Bit && !decoderWarm) {
             val vm = readVmSizeMb()
-            val ceiling = com.nuvio.tv.core.player.BufferSizing.addressSpaceCeiling32BitMb
+            val ceiling = addressSpaceCeilingFor(loadingHeld,
+                com.nuvio.tv.core.player.BufferSizing.addressSpaceCeiling32BitMb,
+                com.nuvio.tv.core.player.BufferSizing.addressSpaceLimit32BitMb)
             if (vm != null && vm + tier.addressSpaceMb > ceiling) {
                 return GovernorVerdict(false, "32-bit address space ${vm} MB + ${tier.addressSpaceMb} > $ceiling")
             }
@@ -317,6 +341,22 @@ internal object MemoryGovernor {
         val mem = readMeminfo() ?: return GovernorVerdict(true, "meminfo unavailable")
         return decodeVerdict(mem, if (decoderWarm) 0L else tier.rssMb.toLong(), funded, lowRam, strongHardware)
     }
+
+    /**
+     * The buffer stops growing at [softCeilingMb], so a decode next to a playing film has to fit under it. With loading
+     * held the decode may use the room above it, short of the spare the buffer keeper defends at the [limitMb].
+     */
+    internal fun addressSpaceCeilingFor(loadingHeld: Boolean, softCeilingMb: Long, limitMb: Long): Long =
+        if (loadingHeld) maxOf(softCeilingMb, limitMb - com.nuvio.tv.core.player.BufferMemoryKeeper.ADDRESS_SPACE_HARD_SPARE_MB)
+        else softCeilingMb
+
+    /**
+     * A paused film whose loading the pause cap holds funds a decode even with a full read-ahead: nothing it buffers
+     * can grow under the decode. Not on low-RAM boxes, where the full buffer leaves too little beside the funded floor.
+     */
+    fun pausedHoldFunds(): Boolean = pausedHoldFunds(lowRam, is64Bit)
+
+    internal fun pausedHoldFunds(lowRam: Boolean, is64Bit: Boolean): Boolean = !lowRam && !is64Bit
 
     /**
      * Whether a decode counts as funded: only the first lane, and only while playback's read-ahead is held back for it
@@ -366,6 +406,7 @@ internal object MemoryGovernor {
     ): GovernorVerdict? {
         val swapFloor = if (funded) FUNDED_SWAP_FLOOR_MB else SWAP_FLOOR_MB
         if (mem.swapTotalMb > 0 && mem.swapFreeMb < swapFloor &&
+            !(tinySwap(mem.swapTotalMb) && mem.availableMb - chargeMb >= TINY_SWAP_ROOM_AFTER_MB) &&
             !roomBesideSwap(mem.availableMb - chargeMb, decodeFloorMb(funded, lowRam), strongHardware, mem.swapFreeMb)
         ) {
             return GovernorVerdict(false, "SwapFree ${mem.swapFreeMb} MB < $swapFloor", mem.swapFreeMb)
@@ -424,7 +465,8 @@ internal object MemoryGovernor {
         val floor = if (lowRam) FLOOR_LOW_RAM_MB else FLOOR_DEFAULT_MB
         val funded = if (lowRam) FUNDED_FLOOR_LOW_RAM_MB else FUNDED_FLOOR_DEFAULT_MB
         return "MemAvailable ${if (availMb >= 0) "$availMb MB" else "unknown"} (floor $floor, funded $funded), " +
-            "SwapFree ${if (swapTotalMb > 0) "$swapFreeMb MB" else "no swap"}${if (lowRam) ", low-RAM box" else ""}"
+            "SwapFree ${if (swapTotalMb > 0) "$swapFreeMb MB" else "no swap"}${if (lowRam) ", low-RAM box" else ""}" +
+            if (tinySwap(swapTotalMb)) ", swap $swapTotalMb MB in total: not counted, decodes need $TINY_SWAP_ROOM_AFTER_MB MB left" else ""
     }
 
     /** MB of MemAvailable a [tier] decode lacks to clear the floor plus [marginMb], or null without /proc/meminfo. */

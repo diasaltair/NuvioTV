@@ -1,6 +1,7 @@
 package com.nuvio.tv.ui.screens.settings
 
 import com.nuvio.tv.domain.model.SubtitleFont
+import com.nuvio.tv.data.local.StatsPanelCorner
 import com.nuvio.tv.data.local.SubtitleOutlineSize
 import androidx.lifecycle.ViewModel
 import androidx.media3.common.util.UnstableApi
@@ -55,6 +56,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.onStart
 import javax.inject.Inject
 
 @HiltViewModel
@@ -93,7 +95,14 @@ class PlaybackSettingsViewModel @Inject constructor(
     suspend fun clearTorrentCache(): TorrentCacheClearResult = torrentService.clearCache()
 
     val lastPlaybackDiagnostics: Flow<LastPlaybackDiagnostics> = playerSettingsDataStore.lastPlaybackDiagnostics
-    val installedAddonNames: Flow<List<String>> = addonRepository.getInstalledAddons().map { addons ->
+    val installedAddonNames: Flow<List<String>> = combine(
+        addonRepository.getInstalledAddons(),
+        serverRepository.uiState
+            .onStart { serverRepository.ensureLoaded() }
+            .map { state -> state.enabledConnections.map(serverRepository::sourceLabel) }
+            .distinctUntilChanged()
+            .flowOn(kotlinx.coroutines.Dispatchers.IO)
+    ) { addons, serverNames ->
         addons
             .enabledAddons()
             .filter { addon ->
@@ -102,9 +111,10 @@ class PlaybackSettingsViewModel @Inject constructor(
                 }
             }
             .map { it.displayName }
-            // Auto-play counts built-in Usenet among the addons, so it can be allowed like one.
+            // Auto-play counts built-in Usenet and media servers among the addons, so they can be allowed like one.
             .plus(listOfNotNull(com.nuvio.tv.core.usenet.BuiltInUsenetService.GROUP_NAME
                 .takeIf { com.nuvio.tv.core.usenet.BuiltInUsenet.available && runCatching { usenetSourceSettings.read().enabled }.getOrDefault(false) }))
+            .plus(serverNames)
             .distinct()
             .sorted()
     }
@@ -185,8 +195,9 @@ class PlaybackSettingsViewModel @Inject constructor(
         playerSettingsDataStore.setDtsHdTvPassthrough(enabled)
     }
 
-    fun resetIecPassthroughProbe() {
+    suspend fun resetIecPassthroughProbe() {
         _iecProbeFeedback.tryEmit(IecProbeFeedback.STARTED)
+        playerSettingsDataStore.clearIecPlainWriterRoutes()
         PlatformIecAudioTrackFactory.resetIec61937Probe { usable ->
             _iecProbeFeedback.tryEmit(
                 if (usable) IecProbeFeedback.AVAILABLE else IecProbeFeedback.UNAVAILABLE
@@ -227,6 +238,7 @@ class PlaybackSettingsViewModel @Inject constructor(
     suspend fun forgetLearnedAudioRejections() {
         playerSettingsDataStore.clearLearnedAudioRejections()
         AudioRejectionReverifier.ledger.invalidate()
+        PlatformIecAudioTrackFactory.forgetIecPlainWriter()
     }
 
     suspend fun forgetTunnelStalls() {
@@ -248,6 +260,22 @@ class PlaybackSettingsViewModel @Inject constructor(
 
     suspend fun setNightMode(level: com.nuvio.tv.data.local.NightModeLevel) {
         playerSettingsDataStore.setNightMode(level)
+    }
+
+    suspend fun setNightScheduleEnabled(enabled: Boolean) {
+        playerSettingsDataStore.setNightScheduleEnabled(enabled)
+    }
+
+    suspend fun setNightScheduleLevel(level: com.nuvio.tv.data.local.NightModeLevel) {
+        playerSettingsDataStore.setNightScheduleLevel(level)
+    }
+
+    suspend fun setNightScheduleFrom(minute: Int) {
+        playerSettingsDataStore.setNightScheduleFrom(minute)
+    }
+
+    suspend fun setNightScheduleUntil(minute: Int) {
+        playerSettingsDataStore.setNightScheduleUntil(minute)
     }
 
     suspend fun setRememberAudioDelayPerDevice(enabled: Boolean) {
@@ -288,6 +316,10 @@ class PlaybackSettingsViewModel @Inject constructor(
 
     suspend fun setControlsHideSeconds(seconds: Int) {
         playerSettingsDataStore.setControlsHideSeconds(seconds)
+    }
+
+    suspend fun setStatsPanelCorner(corner: StatsPanelCorner) {
+        playerSettingsDataStore.setStatsPanelCorner(corner)
     }
 
     suspend fun setSkipBarEnabled(enabled: Boolean) {
@@ -342,6 +374,10 @@ class PlaybackSettingsViewModel @Inject constructor(
 
     suspend fun setAfrAllowSeamlessSwitch(enabled: Boolean) {
         playerSettingsDataStore.setAfrAllowSeamlessSwitch(enabled)
+    }
+
+    suspend fun setAfrAllowOtherSizes(enabled: Boolean) {
+        playerSettingsDataStore.setAfrAllowOtherSizes(enabled)
     }
 
     suspend fun setAfrAllowLowRates(enabled: Boolean) {
@@ -442,6 +478,10 @@ class PlaybackSettingsViewModel @Inject constructor(
 
     suspend fun setSubtitleShowOnlyPreferredLanguages(enabled: Boolean) {
         playerSettingsDataStore.setSubtitleShowOnlyPreferredLanguages(enabled)
+    }
+
+    suspend fun setPreferSdhSubtitles(enabled: Boolean) {
+        playerSettingsDataStore.setPreferSdhSubtitles(enabled)
     }
 
     suspend fun setSubtitleStripSdh(enabled: Boolean) {

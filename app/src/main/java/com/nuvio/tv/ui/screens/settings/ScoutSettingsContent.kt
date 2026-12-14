@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.QuestionAnswer
@@ -196,6 +197,13 @@ internal fun ScoutSettingsContent(
                     checked = settings.menuVisible,
                     onToggle = { viewModel.updateSettings { it.copy(menuVisible = !it.menuVisible) } }
                 )
+                SettingsToggleRow(
+                    title = stringResource(R.string.scout_country_setting),
+                    leadingIcon = Icons.Default.Public,
+                    subtitle = stringResource(R.string.scout_country_setting_sub),
+                    checked = settings.countryShelf,
+                    onToggle = { viewModel.updateSettings { it.copy(countryShelf = !it.countryShelf) } }
+                )
             }
         }
         item(key = "home") {
@@ -272,12 +280,7 @@ internal fun ScoutSettingsContent(
                     leadingIcon = Icons.Default.QuestionAnswer,
                     subtitle = stringResource(R.string.scout_question_settings_sub),
                     value = stringResource(if (askHasKey) R.string.scout_question_settings_on else R.string.scout_question_settings_none),
-                    onClick = {
-                        context.startActivity(
-                            android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("nuvio://scout-ask"))
-                                .setPackage(context.packageName)
-                        )
-                    }
+                    onClick = { context.openInThisScreen("nuvio://scout-ask") }
                 )
             }
         }
@@ -446,3 +449,21 @@ private fun trackerName(source: String): String =
         com.nuvio.tv.core.tracking.TrackingProviderId.FLOPPY -> "Floppy"
         null -> source
     }
+
+/** Opens an app link in the main screen already showing, instead of starting another one. */
+private fun android.content.Context.openInThisScreen(link: String) {
+    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(link))
+    val screen = findMainScreen()
+    if (screen != null) {
+        intent.setClass(screen, screen.javaClass).addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    } else {
+        intent.setPackage(packageName)
+    }
+    startActivity(intent)
+}
+
+private tailrec fun android.content.Context.findMainScreen(): com.nuvio.tv.MainActivity? = when (this) {
+    is com.nuvio.tv.MainActivity -> this
+    is android.content.ContextWrapper -> baseContext.findMainScreen()
+    else -> null
+}

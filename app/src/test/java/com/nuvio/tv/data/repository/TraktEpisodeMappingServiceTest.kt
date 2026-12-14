@@ -15,6 +15,8 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -30,7 +32,29 @@ class TraktEpisodeMappingServiceTest {
         val service = service(traktApi, addonSeasons = listOf(65, 160))
 
         assertNull(service.resolveAddonEpisodeMapping("tt0115147", "series", season = 2, episode = 1))
-        coVerify(exactly = 0) { traktApi.getShowSeasons(any(), any(), any()) }
+    }
+
+    @Test
+    fun `anime split into more addon seasons maps by index in both directions`() = runTest {
+        val service = service(traktApi(traktSeasons = listOf(366, 50)), addonSeasons = listOf(20, 346, 50))
+
+        val read = service.resolveAddonEpisode("tt0434665", "series", season = 2, episode = 1)
+        assertEquals(AddonEpisodeResolution.Mapped(EpisodeMappingEntry(season = 3, episode = 1)), read)
+        val written = service.resolveEpisodeMapping("tt0434665", "series", videoId = null, season = 2, episode = 1)
+        assertEquals(1, written?.season)
+        assertEquals(21, written?.episode)
+        val early = service.resolveAddonEpisode("tt0434665", "series", season = 1, episode = 5)
+        assertEquals(AddonEpisodeResolution.Mapped(EpisodeMappingEntry(season = 1, episode = 5)), early)
+    }
+
+    @Test
+    fun `unavailable Trakt episodes are reported instead of unchanged`() = runTest {
+        val traktApi = mockk<TraktApi> {
+            coEvery { getShowSeasons(any(), any(), any()) } returns Response.error(503, "".toResponseBody())
+        }
+        val service = service(traktApi, addonSeasons = listOf(24, 24))
+
+        assertEquals(AddonEpisodeResolution.Unavailable, service.resolveAddonEpisode("tt1", "series", season = 2, episode = 1))
     }
 
     @Test
@@ -88,6 +112,54 @@ class TraktEpisodeMappingServiceTest {
     }
 
     @Test
+    fun `a cancelled request lets the next mapping for the same show retry`() = runTest {
+        val traktApi = traktApi(traktSeasons = listOf(48))
+        val availableResponse = traktApi.getShowSeasons("Bearer a", "tt1", "episodes")
+        coEvery { traktApi.getShowSeasons(any(), any(), any()) } coAnswers { awaitCancellation() }
+        val service = service(traktApi, addonSeasons = listOf(24, 24))
+
+        val first = async {
+            service.resolveEpisodeMapping("tt1", "series", videoId = null, season = 2, episode = 11)
+        }
+        runCurrent()
+        first.cancelAndJoin()
+
+        coEvery { traktApi.getShowSeasons(any(), any(), any()) } returns availableResponse
+        val mapping = withTimeout(1_000) {
+            service.resolveEpisodeMapping("tt1", "series", videoId = null, season = 2, episode = 11)
+        }
+
+        assertEquals(1, mapping?.season)
+        assertEquals(35, mapping?.episode)
+    }
+
+    @Test
+    fun `a failed request completes every caller waiting for the same show`() = runTest {
+        val finishRequest = CompletableDeferred<Unit>()
+        val traktApi = mockk<TraktApi> {
+            coEvery { getShowSeasons(any(), any(), any()) } coAnswers {
+                finishRequest.await()
+                Response.error(503, "".toResponseBody())
+            }
+        }
+        val service = service(traktApi, addonSeasons = listOf(24, 24))
+
+        val first = async {
+            service.resolveEpisodeMapping("tt1", "series", videoId = null, season = 2, episode = 11)
+        }
+        runCurrent()
+        val waiter = async {
+            service.resolveEpisodeMapping("tt1", "series", videoId = null, season = 2, episode = 12)
+        }
+        runCurrent()
+        finishRequest.complete(Unit)
+
+        assertNull(first.await())
+        assertNull(withTimeout(1_000) { waiter.await() })
+        coVerify(exactly = 1) { traktApi.getShowSeasons(any(), any(), any()) }
+    }
+
+    @Test
     fun `a cancelled episode list request does not hold up later ones`() = runTest {
         val requestStarted = CompletableDeferred<Unit>()
         val service = service(stallingOnce(requestStarted, traktSeasons = listOf(48)), addonSeasons = listOf(24, 24))
@@ -105,7 +177,7 @@ class TraktEpisodeMappingServiceTest {
     }
 
     @Test
-    fun `a caller waiting on a cancelled episode list request is released`() = runTest {
+    fun `a caller waiting on a cancelled episode list request fetches the list itself`() = runTest {
         val requestStarted = CompletableDeferred<Unit>()
         val service = service(stallingOnce(requestStarted, traktSeasons = listOf(48)), addonSeasons = listOf(24, 24))
 
@@ -119,7 +191,9 @@ class TraktEpisodeMappingServiceTest {
         runCurrent()
         cancelled.cancelAndJoin()
 
-        assertNull(waiting.await())
+        val mapping = withTimeout(1_000) { waiting.await() }
+        assertEquals(1, mapping?.season)
+        assertEquals(35, mapping?.episode)
     }
 
     private fun stallingOnce(requestStarted: CompletableDeferred<Unit>, traktSeasons: List<Int>): TraktApi {

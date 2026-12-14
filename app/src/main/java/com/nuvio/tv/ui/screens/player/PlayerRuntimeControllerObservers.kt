@@ -29,6 +29,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.yield
 
+private const val SUBTITLE_HASH_WAIT_MS = 1_500L
+
 internal data class SubtitleFetchRequest(
     val type: String,
     val id: String,
@@ -69,11 +71,11 @@ internal suspend fun PlayerRuntimeController.fetchAddonSubtitlesNow(
         .orEmpty()
     _uiState.update { it.copy(installedSubtitleAddonOrder = installedAddonOrder) }
 
-    // Compute hash lazily for providers that support OpenSubtitles-style matching.
-    if (currentVideoHash == null && currentStreamUrl.isNotBlank() &&
-        !com.nuvio.tv.core.player.isStalkerPlaybackAddress(currentStreamUrl)) {
-        val result = OpenSubtitlesHasher.compute(currentStreamUrl, currentHeaders)
-        if (result != null) {
+    val hashedUrl = currentStreamUrl
+    if (currentVideoHash == null && OpenSubtitlesHasher.canHash(hashedUrl)) {
+        val result = OpenSubtitlesHasher.computeWithin(hashedUrl, currentHeaders, SUBTITLE_HASH_WAIT_MS, scope)
+        Log.d(PlayerRuntimeController.TAG, "subtitle file hash: ${if (result != null) "ready" else "none"}")
+        if (result != null && hashedUrl == currentStreamUrl) {
             currentVideoHash = result.hash
             if (currentVideoSize == null) currentVideoSize = result.fileSize
             val key = streamCacheKey
@@ -312,8 +314,9 @@ internal fun PlayerRuntimeController.withStreamSidecarSubtitles(addonSubtitles: 
 internal fun PlayerRuntimeController.filterToVisibleAddonSubtitles(
     subtitles: List<Subtitle>
 ): List<Subtitle> {
+    rememberAiEnglishSources(subtitles)
     val style = _uiState.value.subtitleStyle
-    if (!style.showOnlyPreferredLanguages) return subtitles
+    if (!style.filtersToPreferredLanguages) return subtitles
 
     val preferredTargets = when (PlayerSubtitleUtils.normalizeLanguageCode(style.preferredLanguage)) {
         "none" -> listOfNotNull(
@@ -336,22 +339,13 @@ internal fun PlayerRuntimeController.filterToVisibleAddonSubtitles(
     }.map { PlayerSubtitleUtils.normalizeLanguageCode(it) }
         .distinct()
 
-    if (preferredTargets.isEmpty()) {
-        return if (
-            style.useForcedSubtitles &&
-            PlayerSubtitleUtils.normalizeLanguageCode(style.preferredLanguage) == "none" &&
-            selectedAudioTrackForSubtitleMatching(_uiState.value) == null
-        ) {
-            subtitles
-        } else {
-            emptyList()
-        }
-    }
+    if (preferredTargets.isEmpty()) return subtitles
 
     return subtitles.filter { subtitle ->
-        preferredTargets.any { target ->
-            PlayerSubtitleUtils.matchesLanguageCode(subtitle.lang, target)
-        }
+        PlayerSubtitleUtils.isUnknownLanguage(subtitle.lang) ||
+            preferredTargets.any { target ->
+                PlayerSubtitleUtils.matchesLanguageCode(subtitle.lang, target)
+            }
     }
 }
 
@@ -397,7 +391,7 @@ internal fun PlayerRuntimeController.observeSubtitleSettings() {
             val settings = snapshot.settings
             val currentState = _uiState.value
             val showOnlyPreferredLanguagesChanged =
-                currentState.subtitleStyle.showOnlyPreferredLanguages != settings.subtitleStyle.showOnlyPreferredLanguages
+                currentState.subtitleStyle.filtersToPreferredLanguages != settings.subtitleStyle.filtersToPreferredLanguages
             val wasRememberingAudioDelayPerDevice = rememberAudioDelayPerDeviceEnabled
             rememberAudioDelayPerDeviceEnabled = settings.rememberAudioDelayPerDevice
             // A ClearKey stream keeps the engine it started on: see ClearKeyMpvPolicy.startEngine.
@@ -454,6 +448,7 @@ internal fun PlayerRuntimeController.observeSubtitleSettings() {
                     pauseOverlayEnabled = settings.pauseOverlayEnabled,
                     osdClockEnabled = settings.osdClockEnabled,
                     controlsHideMs = PlayerControlsHide.delayMs(settings.controlsHideSeconds),
+                    statsPanelCorner = settings.statsPanelCorner,
                     skipBarEnabled = settings.skipBarEnabled,
                     nightModeLastOn = settings.nightModeLastOn,
                     internalPlayerEngine = resolvedInternalPlayerEngine,
@@ -473,9 +468,7 @@ internal fun PlayerRuntimeController.observeSubtitleSettings() {
             if (settings.subtitleStyle.assSize != currentState.subtitleStyle.assSize) {
                 _exoPlayer?.getAssHandlerCompat()?.applyAssSizeCompat(settings.subtitleStyle.assSize)
             }
-            if (settings.nightMode != currentState.nightMode) {
-                applyNightMode(settings.nightMode)
-            }
+            applyResolvedNightMode(settings)
             if (resolvedCenterMixLevelDb != currentState.centerMixLevelDb) {
                 applyCenterMixLevel(resolvedCenterMixLevelDb)
             }
@@ -526,14 +519,8 @@ internal fun PlayerRuntimeController.observeSubtitleSettings() {
             stillWatchingEnabledSetting = settings.stillWatchingEnabled
             stillWatchingEpisodeThresholdSetting = settings.stillWatchingEpisodeThreshold
 
-            // VOD cache config is gated by the "Custom Playback Buffers" master.
-            // When the master is off the cache is disabled at player build time, so
-            // don't push live size updates to it here either (keeps the factory from
-            // carrying cache config the master has turned off).
-            if (settings.bufferEngineEnabled) {
-                mediaSourceFactory.vodCacheSizeMode = settings.vodCacheSizeMode
-                mediaSourceFactory.vodCacheSizeMb = settings.vodCacheSizeMb
-            }
+            mediaSourceFactory.vodCacheSizeMode = settings.vodCacheSizeMode
+            mediaSourceFactory.vodCacheSizeMb = settings.vodCacheSizeMb
 
             val previousMpvHardwareDecodeMode = mpvHardwareDecodeModeSetting
             mpvHardwareDecodeModeSetting = settings.mpvHardwareDecodeMode
@@ -579,7 +566,7 @@ internal fun PlayerRuntimeController.observeSubtitleSettings() {
             }
 
             if (showOnlyPreferredLanguagesChanged) {
-                if (settings.subtitleStyle.showOnlyPreferredLanguages) {
+                if (settings.subtitleStyle.filtersToPreferredLanguages) {
                     _uiState.update { state ->
                         val visibleSubtitles = filterToVisibleAddonSubtitles(state.addonSubtitles)
                         state.copy(
@@ -936,6 +923,8 @@ internal fun PlayerRuntimeController.tryApplyPendingResumeProgress(player: Playe
     val target = when {
         duration > 0L -> saved.resolveResumePosition(duration)
         saved.position > 0L -> saved.position
+        // The stream reports no duration, so the provider's runtime is the only estimate left.
+        saved.isPercentOnlyResume() -> saved.resolveResumePosition(saved.duration)
         else -> 0L
     }
 
@@ -949,6 +938,8 @@ internal fun PlayerRuntimeController.tryApplyPendingResumeProgress(player: Playe
 internal fun PlayerRuntimeController.resolvePendingInitialResumePosition(): Long {
     val saved = pendingResumeProgress ?: return 0L
     val target = when {
+        // Placed on the stream's own duration once the player knows it.
+        saved.isPercentOnlyResume() -> 0L
         saved.duration > 0L -> saved.resolveResumePosition(saved.duration)
         saved.position > 0L -> saved.position
         else -> 0L
@@ -1095,8 +1086,7 @@ internal fun PlayerRuntimeController.scheduleStartupWatchdog() {
             val elapsedMs = System.currentTimeMillis() - armedAtMs
             val bufferedAheadMs = livePlayer.totalBufferedDuration.coerceAtLeast(0L)
             val positionMs = livePlayer.currentPosition
-            val ceilingMs =
-                if (slowStart) SlowStartServer.STARTUP_CEILING_MS else PlayerRuntimeController.STARTUP_WATCHDOG_CEILING_MS
+            val ceilingMs = StartupWatchdogDecision.ceilingMs(slowStart, isTorrentStream)
             val hud = playbackAnalyticsDiagnostics.hudSample()
             val readBytes = hud.transferredBytesTotal
             val decoderOpened = hud.videoDecoderName != null
@@ -1112,7 +1102,7 @@ internal fun PlayerRuntimeController.scheduleStartupWatchdog() {
             lastTorrentBytes = torrentBytes
             val nothingBuffered = bufferedAheadMs == 0L && livePlayer.playbackState != Player.STATE_READY
             val playbackThreadAnswers = !nothingBuffered || playbackThreadAnswers(livePlayer.playbackLooper)
-            val step = StartupWatchdogDecision.next(
+            val decided = StartupWatchdogDecision.next(
                 elapsedMs = elapsedMs,
                 intervalMs = PlayerRuntimeController.STARTUP_WATCHDOG_TIMEOUT_MS,
                 ceilingMs = ceilingMs,
@@ -1143,8 +1133,27 @@ internal fun PlayerRuntimeController.scheduleStartupWatchdog() {
                 decoderOpenedSinceLastCheck = decoderOpenedSinceLastCheck,
                 torrentProgressRose = torrentProgressRose,
                 torrentBytesSinceLastCheck = torrentBytesSinceLastCheck,
+                torrentCutoffMs = StartupWatchdogDecision.torrentFeedCutoffMs(
+                    (_loadControl as? com.nuvio.tv.core.player.StartCushionControl)?.startCushion?.userStartMs
+                ),
+                playerLoading = livePlayer.isLoading,
             )
             lastPositionMs = positionMs
+            val silentRangeExtensions = decided == StartupWatchdogDecision.Step.Extend &&
+                UnsupportedFormatMpvFallbackPolicy.isRangeExtensionsHevc(currentVideoTrackMimeType, currentVideoTrackCodecs) &&
+                UnsupportedFormatMpvFallbackPolicy.shouldSwitchForSilentRangeExtensionsDecoder(
+                    exoPlayerActive = isExoPlayerActiveForFormatFallback,
+                    alreadySwitched = false,
+                    inBackground = isInBackground,
+                    videoMimeType = currentVideoTrackMimeType,
+                    videoCodecs = currentVideoTrackCodecs,
+                    decoderOpened = decoderOpened,
+                    ready = livePlayer.playbackState == Player.STATE_READY,
+                    bufferedAheadMs = bufferedAheadMs
+                )
+            if (silentRangeExtensions && switchToMpvForUnsupportedFormat("hevc-range-extensions-no-picture")) return@launch
+            // MPV already tried, or the box is too slow for software decoding: the box card now, not at the ceiling.
+            val step = if (silentRangeExtensions) StartupWatchdogDecision.Step.Fire("video_never_decoded") else decided
             when (step) {
                 StartupWatchdogDecision.Step.WaitForRead -> {
                     readWaitGiven = true
@@ -1192,13 +1201,21 @@ internal fun PlayerRuntimeController.scheduleStartupWatchdog() {
                 }
                 StartupWatchdogDecision.Step.RestartVideo -> {
                     videoRestarted = true
+                    val host = PictureHost.read(exoPlayerView, livePlayer)
+                    val hostLine = PictureHost.line(host, System.identityHashCode(livePlayer))
+                    val rebuildHost = !isInBackground && PictureHost.needsRebuild(host)
                     Log.w(
                         PlayerRuntimeController.TAG,
                         "STARTUP_WATCHDOG: playing without a picture ${elapsedMs}ms after starting_stream " +
-                            "(pos=$positionMs bufferedAheadMs=$bufferedAheadMs); seeking in place to restart the video"
+                            "(pos=$positionMs bufferedAheadMs=$bufferedAheadMs $hostLine); " +
+                            if (rebuildHost) "building a fresh picture view" else "seeking in place to restart the video"
+                    )
+                    com.nuvio.tv.core.report.PlaybackRecorder.event(
+                        com.nuvio.tv.core.report.RecorderEvent.STALL,
+                        "$hostLine action=${if (rebuildHost) "rebuild_view" else "seek"}"
                     )
                     com.nuvio.tv.core.util.TtffTrace.mark("startup_watchdog_video_restart")
-                    livePlayer.seekTo(positionMs)
+                    if (rebuildHost) pictureHostEpoch.value++ else livePlayer.seekTo(positionMs)
                     continue
                 }
                 is StartupWatchdogDecision.Step.Fire -> Unit
@@ -1211,6 +1228,11 @@ internal fun PlayerRuntimeController.scheduleStartupWatchdog() {
                 else -> livePlayer.playbackState.toString()
             }
             val fireReason = (step as StartupWatchdogDecision.Step.Fire).reason
+            com.nuvio.tv.core.report.PlaybackRecorder.event(
+                com.nuvio.tv.core.report.RecorderEvent.STALL,
+                PictureHost.line(PictureHost.read(exoPlayerView, livePlayer), System.identityHashCode(livePlayer)) +
+                    " action=fire"
+            )
             if (fireReason == "video_never_decoded" && isExoPlayerActiveForFormatFallback && !isInBackground) {
                 Log.w(
                     PlayerRuntimeController.TAG,
@@ -1369,9 +1391,15 @@ internal fun PlayerRuntimeController.maybeScheduleStallWatchdog() {
                         playheadMs = livePlayer.currentPosition,
                         durationMs = livePlayer.duration,
                         stalledForMs = stalledForMs,
+                        isInBackground = isInBackground,
                     )
                 )
             ) {
+                PlayerStallWatchdogPolicy.Decision.ResetTimer -> {
+                    // No self-seek while in the background: the surface may be gone. The timer restarts on return.
+                    lastBufferedPosition = bufferedNow
+                    lastAdvanceAtMs = nowMs
+                }
                 PlayerStallWatchdogPolicy.Decision.KeepWaiting -> {
                     if (!dataAheadWaitLogged &&
                         stalledForMs >= PlayerRuntimeController.STALL_WATCHDOG_THRESHOLD_MS
@@ -1673,7 +1701,12 @@ internal fun PlayerRuntimeController.handleVc1PlaybackFailure(errorMessage: Stri
     _uiState.update {
         it.copy(
             error = displayMessage,
-            showSwitchToMpvErrorAction = !clearKeysNeedExoPlayer,
+            showSwitchToMpvErrorAction = UnsupportedFormatMpvFallbackPolicy.offerMpvSwitchOnError(
+                clearKeysNeedExoPlayer = clearKeysNeedExoPlayer,
+                mpvActive = false,
+                decoderError = true,
+                softwareDecodeTried = currentStreamUrl in mpvSoftwareDecodeStreamUrls
+            ),
             isPlaying = false,
             showControls = false,
             isBuffering = false,

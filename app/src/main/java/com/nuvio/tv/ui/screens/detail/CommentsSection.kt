@@ -1,5 +1,6 @@
 package com.nuvio.tv.ui.screens.detail
 
+import com.nuvio.tv.ui.util.isRtlLayout
 import com.nuvio.tv.ui.theme.NuvioTheme
 
 import androidx.compose.animation.AnimatedContent
@@ -49,6 +50,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import com.nuvio.tv.ui.v2.appearance.LocalV2Appearance
+import com.nuvio.tv.ui.v2.components.ArcOwnButton
+import com.nuvio.tv.ui.v2.components.SurfaceKind
+import com.nuvio.tv.ui.v2.components.arcControlLine
+import com.nuvio.tv.ui.v2.components.arcSurface
+import com.nuvio.tv.ui.v2.components.arcSurfaceColor
+import com.nuvio.tv.ui.v2.components.arcTileBorder
 import com.nuvio.tv.ui.v2.components.nuvioGlass
 import com.nuvio.tv.ui.v2.components.GlassRole
 import androidx.compose.ui.focus.FocusRequester
@@ -104,6 +111,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import com.nuvio.tv.ui.screens.ambient.AmbientDialogEffect
+import com.nuvio.tv.ui.v2.components.arcPage
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalTvMaterial3Api::class)
 @Composable
@@ -135,7 +143,7 @@ fun CommentsSection(
     windowResetKey: String? = null
 ) {
     val cardShape = RoundedCornerShape(NuvioTheme.radii.xl)
-    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val isRtl = isRtlLayout()
     val firstItemFocusRequester = remember { FocusRequester() }
     val internalTitleModeFocusRequester = remember { FocusRequester() }
     val internalEpisodeModeFocusRequester = remember { FocusRequester() }
@@ -367,8 +375,10 @@ fun CommentsSection(
                         ),
                         color = NuvioTheme.colors.TextSecondary
                     )
-                    Button(
+                    ArcOwnButton(
                         onClick = onRetry,
+                        rest = NuvioTheme.colors.BackgroundCard,
+                        ink = NuvioTheme.colors.TextPrimary,
                         modifier = Modifier
                             .focusRequester(firstItemFocusRequester)
                             .then(
@@ -379,11 +389,7 @@ fun CommentsSection(
                                 } else {
                                     upFocusModifier
                                 }
-                            ),
-                        colors = ButtonDefaults.colors(
-                            containerColor = NuvioTheme.colors.BackgroundCard,
-                            contentColor = NuvioTheme.colors.TextPrimary
-                        )
+                            )
                     ) {
                         Text(stringResource(R.string.action_retry))
                     }
@@ -543,10 +549,11 @@ private fun CommentCard(
             .width(360.dp)
             .height(230.dp),
         colors = CardDefaults.colors(
-            containerColor = NuvioTheme.colors.BackgroundCard,
-            focusedContainerColor = NuvioTheme.colors.BackgroundCard
+            containerColor = arcSurfaceColor(NuvioTheme.colors.BackgroundCard),
+            focusedContainerColor = arcSurfaceColor(NuvioTheme.colors.BackgroundCard)
         ),
         border = CardDefaults.border(
+            border = arcTileBorder(shape),
             focusedBorder = Border(
                 border = NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs),
                 shape = shape
@@ -615,10 +622,7 @@ private fun CommentChip(text: String) {
     val shape = RoundedCornerShape(999.dp)
     Box(
         modifier = Modifier
-            .background(
-                color = NuvioTheme.colors.BackgroundElevated,
-                shape = shape
-            )
+            .arcSurface(SurfaceKind.PLAIN, shape, NuvioTheme.colors.BackgroundElevated)
             .padding(horizontal = NuvioTheme.spacing.sm, vertical = NuvioTheme.spacing.xs)
     ) {
         Text(
@@ -782,6 +786,12 @@ fun CommentOverlay(
 ) {
     val primaryFocusRequester = remember { FocusRequester() }
     val mainContentFocusRequester = remember { FocusRequester() }
+    // In RTL the sequence runs right-to-left like the comment row it was opened from:
+    // Left means next, Right means previous, and the slide animation follows the same side.
+    val isRtl = isRtlLayout()
+    val previousKey = if (isRtl) Key.DirectionRight else Key.DirectionLeft
+    val nextKey = if (isRtl) Key.DirectionLeft else Key.DirectionRight
+    val slideSign = if (isRtl) -1 else 1
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -794,14 +804,14 @@ fun CommentOverlay(
                 .then(if (LocalV2Appearance.current != null) {
                     Modifier.nuvioGlass(GlassRole.MODAL)
                 } else {
-                    Modifier.background(Brush.linearGradient(listOf(Color(0xFF070707), Color(0xFF101010), Color(0xFF151515))))
+                    Modifier.arcPage(Brush.linearGradient(listOf(Color(0xFF070707), Color(0xFF101010), Color(0xFF151515))))
                 })
                 .onPreviewKeyEvent { event ->
                     if (event.type != KeyEventType.KeyDown) {
                         false
                     } else {
                         when (event.key) {
-                            Key.DirectionLeft -> {
+                            previousKey -> {
                                 if (canNavigatePrevious) {
                                     onPrevious()
                                     true
@@ -809,7 +819,7 @@ fun CommentOverlay(
                                     false
                                 }
                             }
-                            Key.DirectionRight -> {
+                            nextKey -> {
                                 if (canNavigateNext) {
                                     if (!isLoadingNext) onNext()
                                     true
@@ -828,12 +838,12 @@ fun CommentOverlay(
                 transitionSpec = {
                     when {
                         transitionDirection > 0 -> {
-                            slideInHorizontally(initialOffsetX = { it / 5 }) + fadeIn() togetherWith
-                                slideOutHorizontally(targetOffsetX = { -it / 5 }) + fadeOut()
+                            slideInHorizontally(initialOffsetX = { slideSign * it / 5 }) + fadeIn() togetherWith
+                                slideOutHorizontally(targetOffsetX = { -slideSign * it / 5 }) + fadeOut()
                         }
                         transitionDirection < 0 -> {
-                            slideInHorizontally(initialOffsetX = { -it / 5 }) + fadeIn() togetherWith
-                                slideOutHorizontally(targetOffsetX = { it / 5 }) + fadeOut()
+                            slideInHorizontally(initialOffsetX = { -slideSign * it / 5 }) + fadeIn() togetherWith
+                                slideOutHorizontally(targetOffsetX = { slideSign * it / 5 }) + fadeOut()
                         }
                         else -> fadeIn() togetherWith fadeOut()
                     }
@@ -1051,7 +1061,7 @@ private fun OverlayMetaRow(labels: List<String>) {
                 Box(
                     modifier = Modifier
                         .size(NuvioTheme.spacing.xs)
-                        .background(Color.White.copy(alpha = 0.42f), CircleShape)
+                        .background(arcControlLine(Color.White.copy(alpha = 0.42f)), CircleShape)
                 )
             }
             Text(
@@ -1123,10 +1133,7 @@ private fun LoadingCommentCard(
         modifier = modifier
             .width(360.dp)
             .height(230.dp)
-            .background(
-                color = NuvioTheme.colors.BackgroundCard,
-                shape = shape
-            )
+            .arcSurface(SurfaceKind.PLAIN, shape, NuvioTheme.colors.BackgroundCard)
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -1134,7 +1141,7 @@ private fun LoadingCommentCard(
             modifier = Modifier
                 .width(160.dp)
                 .height(18.dp)
-                .background(NuvioTheme.colors.BackgroundElevated, shape = shape)
+                .arcSurface(SurfaceKind.PLAIN, shape, NuvioTheme.colors.BackgroundElevated)
         )
         Row(horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)) {
             repeat(3) {
@@ -1142,7 +1149,7 @@ private fun LoadingCommentCard(
                     modifier = Modifier
                         .width(72.dp)
                         .height(NuvioTheme.spacing.xl)
-                        .background(NuvioTheme.colors.BackgroundElevated, shape = shape)
+                        .arcSurface(SurfaceKind.PLAIN, shape, NuvioTheme.colors.BackgroundElevated)
                 )
             }
         }
@@ -1150,13 +1157,13 @@ private fun LoadingCommentCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(100.dp)
-                .background(NuvioTheme.colors.BackgroundElevated, shape = shape)
+                .arcSurface(SurfaceKind.PLAIN, shape, NuvioTheme.colors.BackgroundElevated)
         )
         Box(
             modifier = Modifier
                 .width(120.dp)
                 .height(NuvioTheme.spacing.lg)
-                .background(NuvioTheme.colors.BackgroundElevated, shape = shape)
+                .arcSurface(SurfaceKind.PLAIN, shape, NuvioTheme.colors.BackgroundElevated)
         )
     }
 }

@@ -48,7 +48,7 @@ private fun PlayerRuntimeController.showAutoSyncToast(
     duration: Int = Toast.LENGTH_SHORT,
 ) {
     autoSyncToastHandler.post {
-        Toast.makeText(context, message, duration).show()
+        com.nuvio.tv.ui.components.ArcNotice.makeText(context, message, duration).show()
     }
 }
 /**
@@ -69,7 +69,7 @@ internal fun PlayerRuntimeController.autoSyncExtractorsFactory(
         delegate
     }
     val factory = AutoSyncExtractorsFactory(delegate = audioDelegate, sourceKey = url)
-    prefetchAutoSyncIndex(url, headers)
+    prefetchAutoSyncIndex(url, headers, hasWork = true)
     return factory
 }
 
@@ -80,11 +80,19 @@ internal fun PlayerRuntimeController.autoSyncExtractorsFactory(
 internal fun PlayerRuntimeController.prefetchAutoSyncIndex(
     url: String,
     headers: Map<String, String>,
+    hasWork: Boolean = autoSyncHasWork(addonSubtitlesEnabled, streamSubtitles.isNotEmpty()),
 ) {
     AutoSyncPreferences.ensureLoaded(context)
-    if (!AutoSyncPreferences.isEnabled(context)) return
+    if (!hasWork || !AutoSyncPreferences.isEnabled(context)) return
     EmbeddedSubtitleTimelineLoader.prefetch(scope, url, headers)
 }
+
+/**
+ * AutoSync only times subtitles from add-ons or from the stream itself. Without either it would read the subtitle
+ * index, decode embedded subtitles twice and hold them in memory for nothing.
+ */
+internal fun autoSyncHasWork(addonSubtitlesOn: Boolean, streamBroughtSubtitles: Boolean): Boolean =
+    addonSubtitlesOn || streamBroughtSubtitles
 
 /** The user picked [subtitle]: check only that subtitle, never swap in another one. */
 internal fun PlayerRuntimeController.runSelectedAutomaticSubtitleSync(subtitle: Subtitle) =
@@ -172,6 +180,7 @@ internal fun PlayerRuntimeController.maybeRunAutomaticSubtitleSync(
                     url = selectedUrl,
                     headers = selectedSubtitle.headers.orEmpty(),
                     languageHint = selectedSubtitle.lang,
+                    episode = playingSubtitleEpisode(),
                 )
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -196,6 +205,7 @@ internal fun PlayerRuntimeController.maybeRunAutomaticSubtitleSync(
             var analysisOutcome: AutoSyncAnalysisOutcome? = null
             suspend fun search(withAlternatives: Boolean) = ReportBusy.during(ReportBusy.SUBTITLE_SYNC) { AutomaticSubtitleSync.findTimelineRetime(
                 sourceKey = sourceUrlAtStart,
+                episode = playingSubtitleEpisode(),
                 sourceHeaders = sourceHeadersAtStart,
                 selectedSubtitleUrl = selectedUrl,
                 selectedSubtitleHeaders = selectedSubtitle.headers.orEmpty(),
@@ -380,6 +390,7 @@ private fun PlayerRuntimeController.runMpvAutomaticSubtitleSync(
             var analysisOutcome: AutoSyncAnalysisOutcome? = null
             suspend fun search(withAlternatives: Boolean) = ReportBusy.during(ReportBusy.SUBTITLE_SYNC) { AutomaticSubtitleSync.findTimelineRetime(
                 sourceKey = sourceUrlAtStart,
+                episode = playingSubtitleEpisode(),
                 sourceHeaders = sourceHeadersAtStart,
                 selectedSubtitleUrl = selectedUrl,
                 selectedSubtitleHeaders = selectedSubtitle.headers.orEmpty(),
@@ -548,6 +559,7 @@ private fun PlayerRuntimeController.runLibassAutomaticSubtitleSync(
             var startupSearch = candidateScope == AutoSyncCandidateScope.STARTUP_SEARCH
             suspend fun search(ass: Boolean) = ReportBusy.during(ReportBusy.SUBTITLE_SYNC) { AutomaticSubtitleSync.findTimelineRetime(
                 sourceKey = sourceUrlAtStart,
+                episode = playingSubtitleEpisode(),
                 sourceHeaders = sourceHeadersAtStart,
                 selectedSubtitleUrl = selectedUrl,
                 selectedSubtitleHeaders = selectedSubtitle.headers.orEmpty(),
@@ -737,6 +749,7 @@ private suspend fun PlayerRuntimeController.writeMpvAutoSyncedSubtitle(
     } ?: return null
     return withContext(Dispatchers.IO) {
         val cacheDir = File(context.cacheDir, "subtitles").also { it.mkdirs() }
+        com.nuvio.tv.core.player.sweepOldMpvSubtitleFilesOnce(cacheDir)
         val prefix = "mpv_autosync_${Integer.toHexString(subtitle.id.hashCode())}_"
         val extension = when {
             retimed.trimStart().startsWith("WEBVTT") -> "vtt"

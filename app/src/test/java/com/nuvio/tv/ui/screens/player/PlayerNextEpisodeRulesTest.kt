@@ -1,6 +1,7 @@
 package com.nuvio.tv.ui.screens.player
 
 import com.nuvio.tv.data.local.NextEpisodeThresholdMode
+import com.nuvio.tv.data.mediaserver.ServerItemRef
 import com.nuvio.tv.data.repository.SkipInterval
 import com.nuvio.tv.domain.model.Video
 import java.time.Clock
@@ -58,6 +59,22 @@ class PlayerNextEpisodeRulesTest {
         val videos = listOf(ep(1, 1), ep(1, 2), ep(2, 1))
         val next = PlayerNextEpisodeRules.resolveNextEpisode(videos, currentSeason = 1, currentEpisode = 2)
         assertEquals("s2e1", next?.id)
+    }
+
+    @Test
+    fun `skips an episode the media server has no file for`() {
+        val missing = ep(1, 2, ServerItemRef("jf1", "e2").encode()).copy(available = false)
+        val videos = listOf(ep(1, 1, ServerItemRef("jf1", "e1").encode()), missing, ep(1, 3, ServerItemRef("jf1", "e3").encode()))
+        val next = PlayerNextEpisodeRules.resolveNextEpisode(videos, currentSeason = 1, currentEpisode = 1)
+        assertEquals(ServerItemRef("jf1", "e3").encode(), next?.id)
+        assertNull(PlayerNextEpisodeRules.resolveNextEpisode(videos.take(2), currentSeason = 1, currentEpisode = 1))
+    }
+
+    @Test
+    fun `keeps an addon episode flagged unavailable as the next episode`() {
+        val videos = listOf(ep(1, 1), ep(1, 2).copy(available = false), ep(1, 3))
+        val next = PlayerNextEpisodeRules.resolveNextEpisode(videos, currentSeason = 1, currentEpisode = 1)
+        assertEquals("s1e2", next?.id)
     }
 
     @Test
@@ -222,6 +239,51 @@ class PlayerNextEpisodeRulesTest {
         assertFalse(shouldShow(positionMs = 25 * 60_000L, durationMs = 0L))
     }
 
+    // IntroDB timestamps from a longer release can start after a shorter file ends
+    // (25 fps cut, 4% shorter): outro at 2506-2531 s, file of 2428 s.
+    private val outroAfterFileEnd = listOf(outro(startSec = 2_506.0, endSec = 2_531.0))
+
+    private fun shouldShowWithOutro(
+        positionMs: Long,
+        durationMs: Long,
+        mode: NextEpisodeThresholdMode = NextEpisodeThresholdMode.MINUTES_BEFORE_END,
+        percent: Float = 99f
+    ) = shouldShow(
+        positionMs = positionMs,
+        durationMs = durationMs,
+        skipIntervals = outroAfterFileEnd,
+        mode = mode,
+        percent = percent,
+        minutesBeforeEnd = 1f
+    )
+
+    @Test
+    fun `an outro starting after the end of the file falls back to the percentage threshold`() {
+        val mode = NextEpisodeThresholdMode.PERCENTAGE
+        // 99% of 2428 s is 2403.72 s.
+        assertFalse(shouldShowWithOutro(positionMs = 2_403_000L, durationMs = 2_428_000L, mode = mode))
+        assertTrue(shouldShowWithOutro(positionMs = 2_404_000L, durationMs = 2_428_000L, mode = mode))
+    }
+
+    @Test
+    fun `an outro starting after the end of the file falls back to the minutes threshold`() {
+        assertFalse(shouldShowWithOutro(positionMs = 2_367_000L, durationMs = 2_428_000L))
+        assertTrue(shouldShowWithOutro(positionMs = 2_368_000L, durationMs = 2_428_000L))
+    }
+
+    @Test
+    fun `an outro ending near the file end still fires at the outro start`() {
+        assertFalse(shouldShowWithOutro(positionMs = 2_505_000L, durationMs = 2_533_000L))
+        assertTrue(shouldShowWithOutro(positionMs = 2_506_000L, durationMs = 2_533_000L))
+    }
+
+    @Test
+    fun `a short heuristic tail after an outro shows the card at the user's threshold`() {
+        // One minute before the end of a 2550 s file is 2490 s.
+        assertFalse(shouldShowWithOutro(positionMs = 2_489_000L, durationMs = 2_550_000L))
+        assertTrue(shouldShowWithOutro(positionMs = 2_540_000L, durationMs = 2_550_000L))
+    }
+
     private fun awayFromEnd(positionMs: Long, durationMs: Long) =
         PlayerNextEpisodeRules.isAwayFromEnd(
             positionMs = positionMs,
@@ -321,5 +383,34 @@ class PlayerNextEpisodeRulesTest {
         playing = true
         advanceTimeBy(1_100L)
         assertFalse(job.isActive)
+    }
+
+    @Test
+    fun `post-credits skip starts at the outro followed by an explicit scene`() {
+        val intervals = listOf(
+            outro(startSec = 2_400.0, endSec = 2_520.0),
+            SkipInterval(startTime = 2_525.0, endTime = 2_580.0, type = "post-credits", provider = "introdb")
+        )
+        assertEquals(2_400_000L, PlayerNextEpisodeRules.postCreditsSkipStartMs(intervals, 2_600_000L))
+    }
+
+    @Test
+    fun `post-credits skip starts at the outro followed by a long tail`() {
+        val intervals = listOf(outro(startSec = 2_400.0, endSec = 2_520.0))
+        assertEquals(2_400_000L, PlayerNextEpisodeRules.postCreditsSkipStartMs(intervals, 2_600_000L))
+    }
+
+    @Test
+    fun `no post-credits skip when the outro ends at the file end`() {
+        val intervals = listOf(outro(startSec = 2_400.0, endSec = 2_598.0))
+        assertNull(PlayerNextEpisodeRules.postCreditsSkipStartMs(intervals, 2_600_000L))
+    }
+
+    @Test
+    fun `no post-credits skip without credits intervals`() {
+        val intervals = listOf(
+            SkipInterval(startTime = 60.0, endTime = 150.0, type = "intro", provider = "introdb")
+        )
+        assertNull(PlayerNextEpisodeRules.postCreditsSkipStartMs(intervals, 2_600_000L))
     }
 }

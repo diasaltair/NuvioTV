@@ -5,7 +5,11 @@ import com.nuvio.tv.core.atmosphere.AtmosphereClock
 import com.nuvio.tv.core.atmosphere.motion.AtmosMotions
 import com.nuvio.tv.domain.model.AtmosphereTheme
 import com.nuvio.tv.ui.v2.atmosphere.AvatarDecorations
+import com.nuvio.tv.ui.v2.components.ArcOwnButton
+import com.nuvio.tv.ui.v2.components.arcDrawsControl
 import com.nuvio.tv.ui.v2.components.v2GlassSource
+import com.nuvio.tv.ui.util.towardEnd
+import com.nuvio.tv.ui.util.isRtlLayout
 import androidx.tv.material3.MaterialTheme
 import com.nuvio.tv.ui.theme.NuvioPrimitives
 import com.nuvio.tv.ui.util.contentTextDirection
@@ -100,6 +104,20 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import com.nuvio.tv.ui.v2.appearance.PureBlackLook
+import com.nuvio.tv.ui.v2.appearance.pureBlackPill
+import com.nuvio.tv.ui.v2.components.ArcLook
+import com.nuvio.tv.ui.v2.components.SurfaceKind
+import com.nuvio.tv.ui.v2.components.arcInset
+import com.nuvio.tv.ui.v2.components.arcControlSurface
+import com.nuvio.tv.ui.v2.components.arcLook
+import com.nuvio.tv.ui.v2.components.arcPageColor
+import com.nuvio.tv.ui.v2.components.arcSurface
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -119,11 +137,10 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.tv.material3.Button
-import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.Text
 import androidx.compose.ui.res.stringResource
 import com.nuvio.tv.R
+import com.nuvio.tv.core.sync.ProfileServersCopyException
 import com.nuvio.tv.core.sync.SetProfilePinResult
 import com.nuvio.tv.data.remote.supabase.AvatarCatalogItem
 import com.nuvio.tv.data.remote.supabase.ProfileBackgroundCatalogItem
@@ -221,6 +238,7 @@ fun ProfileSelectionScreen(
     onProfileSelected: () -> Unit,
     screenMode: ProfileSelectionMode = ProfileSelectionMode.Selection,
     onBackPress: (() -> Unit)? = null,
+    onProfileFocusSettled: (Int?) -> Unit = {},
     viewModel: ProfileSelectionViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
@@ -276,6 +294,10 @@ fun ProfileSelectionScreen(
         }
     }
     val focusedProfile = profiles.firstOrNull { it.id == focusedProfileId }
+    LaunchedEffect(focusedProfileId) {
+        delay(PROFILE_FOCUS_SETTLE_MS)
+        onProfileFocusSettled(focusedProfileId)
+    }
     val isManagementMode = screenMode == ProfileSelectionMode.Management || v2Management
     val screenTitle = if (isManagementMode) {
         stringResource(R.string.profile_manage_title)
@@ -323,7 +345,15 @@ fun ProfileSelectionScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         val overlayProfileColor = pinOverlayState?.profile?.avatarColorHex?.let(::parseProfileColor)
-        val backgroundProfile = pinOverlayState?.profile ?: focusedProfile
+        // The full-screen backdrop follows the focus once it rests, so moving across several profiles costs one change.
+        var backdropProfileId by remember { mutableStateOf<Int?>(null) }
+        LaunchedEffect(focusedProfileId) {
+            if (backdropProfileId != null) delay(PICKER_BACKDROP_SETTLE_MS)
+            backdropProfileId = focusedProfileId
+        }
+        val backdropProfile = profiles.firstOrNull { it.id == backdropProfileId }
+        val backdropColor = backdropProfile?.avatarColorHex?.let(::parseProfileColor) ?: focusedAvatarColor
+        val backgroundProfile = pinOverlayState?.profile ?: backdropProfile
         val backgroundSelection = resolveProfileBackgroundSelection(
             profile = backgroundProfile,
             entitlements = memberAccess.entitlements
@@ -351,10 +381,11 @@ fun ProfileSelectionScreen(
             }.value
         } else emptyMap()
         ProfileSelectionBackground(
-            focusedAvatarColor = overlayProfileColor ?: focusedAvatarColor,
+            focusedAvatarColor = overlayProfileColor ?: backdropColor,
             profileBackground = profileBackground,
             posterProfileId = backgroundProfile?.id,
             posterSnapshotVersion = profiles.hashCode(),
+            warmProfileIds = remember(profiles) { profiles.map { it.id } },
             atmosphereStopped = {
                 pinOverlayState != null || pinAskFor != null || showCreateProfile || profileToEdit != null ||
                     longPressedProfile != null || profileToDelete != null || settingsCopyTarget != null
@@ -364,19 +395,20 @@ fun ProfileSelectionScreen(
 
         val mainContentInteractive = !showCreateProfile && profileToEdit == null && longPressedProfile == null &&
             profileToDelete == null && settingsCopyTarget == null
+        val slideRtl = isRtlLayout()
         AnimatedContent(
             targetState = pinOverlayState,
             transitionSpec = {
                 val entering = fadeIn(tween(240)) + slideInHorizontally(
                     animationSpec = tween(320, easing = ProfileCardFocusEasing),
                     initialOffsetX = { fullWidth ->
-                        if (targetState == null) -fullWidth / 10 else fullWidth / 12
+                        (if (targetState == null) -fullWidth / 10 else fullWidth / 12).towardEnd(slideRtl)
                     }
                 )
                 val exiting = fadeOut(tween(NuvioMotion.tokens.durations.fast)) + slideOutHorizontally(
                     animationSpec = tween(240),
                     targetOffsetX = { fullWidth ->
-                        if (targetState == null) fullWidth / 12 else -fullWidth / 12
+                        (if (targetState == null) fullWidth / 12 else -fullWidth / 12).towardEnd(slideRtl)
                     }
                 )
                 entering togetherWith exiting
@@ -642,7 +674,11 @@ fun ProfileSelectionScreen(
                                     )
                                 } else if (result.settingsCopyResult?.isFailure == true) {
                                     profileActionMessage = context.getString(
-                                        R.string.profile_copy_settings_created_error
+                                        if (result.settingsCopyResult?.exceptionOrNull() is ProfileServersCopyException) {
+                                            R.string.profile_copy_servers_error
+                                        } else {
+                                            R.string.profile_copy_settings_created_error
+                                        }
                                     )
                                 }
                             }
@@ -719,25 +755,11 @@ fun ProfileSelectionScreen(
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             profileActionMessage?.let { message ->
-                Box(
-                    modifier = Modifier
-                        .padding(bottom = 34.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color.Black.copy(alpha = 0.78f))
-                        .border(
-                            width = NuvioTheme.spacing.hairline,
-                            color = Color.White.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(999.dp)
-                        )
-                        .padding(horizontal = NuvioTheme.spacing.xl, vertical = 14.dp)
-                ) {
-                    Text(
-                        text = message,
-                        color = NuvioTheme.colors.TextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
+                com.nuvio.tv.ui.components.NuvioNoticePill(
+                    text = message,
+                    maxLines = 2,
+                    modifier = Modifier.padding(bottom = 34.dp)
+                )
             }
         }
 
@@ -763,11 +785,7 @@ fun ProfileSelectionScreen(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .focusRequester(primaryDialogFocusRequester),
-                    colors = ButtonDefaults.colors(
-                        containerColor = NuvioTheme.colors.BackgroundCard,
-                        contentColor = NuvioTheme.colors.TextPrimary
-                    )
+                        .focusRequester(primaryDialogFocusRequester)
                 )
 
                 if (profiles.size > 1) {
@@ -778,11 +796,7 @@ fun ProfileSelectionScreen(
                             settingsCopyError = null
                             settingsCopyTarget = profile
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.colors(
-                            containerColor = NuvioTheme.colors.BackgroundCard,
-                            contentColor = NuvioTheme.colors.TextPrimary
-                        )
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
 
@@ -829,11 +843,7 @@ fun ProfileSelectionScreen(
                             ProfilePinOverlayState.Set(profile)
                         }
                     },
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.colors(
-                        containerColor = NuvioTheme.colors.BackgroundCard,
-                        contentColor = NuvioTheme.colors.TextPrimary
-                    )
+                    modifier = Modifier.fillMaxWidth()
                 )
 
                 if (profilePinEnabled[profile.id] == true) {
@@ -844,11 +854,7 @@ fun ProfileSelectionScreen(
                             pinOverlayError = null
                             pinOverlayState = ProfilePinOverlayState.VerifyCurrentForRemove(profile)
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.colors(
-                            containerColor = NuvioTheme.colors.BackgroundCard,
-                            contentColor = NuvioTheme.colors.TextPrimary
-                        )
+                        modifier = Modifier.fillMaxWidth()
                     )
                     ProfileDialogButton(
                         label = stringResource(
@@ -865,11 +871,7 @@ fun ProfileSelectionScreen(
                                 support = context.getString(R.string.profile_pin_overlay_unlock_support)
                             )
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.colors(
-                            containerColor = NuvioTheme.colors.BackgroundCard,
-                            contentColor = NuvioTheme.colors.TextPrimary
-                        )
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
 
@@ -886,10 +888,8 @@ fun ProfileSelectionScreen(
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.colors(
-                            containerColor = Color(0xFF4A2323),
-                            contentColor = NuvioTheme.colors.TextPrimary
-                        )
+                        rest = lerp(NuvioTheme.colors.BackgroundCard, NuvioTheme.colors.Error, DeleteTint),
+                        danger = true
                     )
                 }
             }
@@ -936,7 +936,13 @@ fun ProfileSelectionScreen(
                                 targetProfile.name
                             )
                         } else {
-                            settingsCopyError = context.getString(R.string.profile_copy_settings_error)
+                            settingsCopyError = context.getString(
+                                if (result.exceptionOrNull() is ProfileServersCopyException) {
+                                    R.string.profile_copy_servers_error
+                                } else {
+                                    R.string.profile_copy_settings_error
+                                }
+                            )
                         }
                     }
                 }
@@ -967,15 +973,15 @@ fun ProfileSelectionScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .focusRequester(primaryDialogFocusRequester),
-                    colors = ButtonDefaults.colors(
-                        containerColor = Color(0xFF4A2323),
-                        contentColor = NuvioTheme.colors.TextPrimary
-                    )
+                    rest = lerp(NuvioTheme.colors.BackgroundCard, NuvioTheme.colors.Error, DeleteTint),
+                    danger = true
                 )
             }
         }
     }
 }
+
+private const val DeleteTint = .28f
 
 private fun pinAskNameRes(ask: com.nuvio.tv.core.profile.PinAsk): Int = when (ask) {
     com.nuvio.tv.core.profile.PinAsk.EVERY_TIME -> R.string.profile_pin_ask_every
@@ -1026,13 +1032,20 @@ private fun ProfileDialogButton(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    colors: androidx.tv.material3.ButtonColors
+    rest: Color = NuvioTheme.colors.BackgroundCard,
+    danger: Boolean = false
 ) {
     if (LocalV2Appearance.current != null) {
         PanelActionRow(label = label, onClick = onClick, modifier = modifier)
-    } else {
-        Button(onClick = onClick, modifier = modifier, colors = colors) { Text(label) }
+        return
     }
+    val drawn = arcDrawsControl()
+    ArcOwnButton(
+        onClick = onClick,
+        rest = if (drawn) NuvioTheme.colors.BackgroundCard else rest,
+        ink = if (drawn && danger) NuvioTheme.colors.Error else NuvioTheme.colors.TextPrimary,
+        modifier = modifier
+    ) { Text(label) }
 }
 
 @Composable
@@ -1041,6 +1054,7 @@ private fun ProfileSelectionBackground(
     profileBackground: ProfileBackgroundArtwork?,
     posterProfileId: Int?,
     posterSnapshotVersion: Int,
+    warmProfileIds: List<Int>,
     atmosphereStopped: () -> Boolean,
     rowScrolling: () -> Boolean
 ) {
@@ -1050,7 +1064,8 @@ private fun ProfileSelectionBackground(
     } else null
     val memberBackground by rememberUpdatedState(profileBackground != null)
     if (v2 && profileBackground == null) {
-        com.nuvio.tv.ui.v2.profile.V2ProfileBackdrop(focusedAvatarColor, posterProfileId, posterSnapshotVersion, wallSwapping)
+        com.nuvio.tv.ui.v2.profile.V2ProfileBackdrop(focusedAvatarColor, posterProfileId, posterSnapshotVersion, wallSwapping,
+            warmProfileIds)
     } else {
         ProfileSelectionArtworkBackground(focusedAvatarColor, profileBackground)
     }
@@ -1366,6 +1381,7 @@ private fun ProfileCard(
         focusProgress
     )
     val ringWidth = androidx.compose.ui.unit.lerp(NuvioTheme.spacing.hairline, 3.dp, focusProgress)
+    val cutRing = com.nuvio.tv.ui.v2.components.ObsidianGlass.originalCutRing()
     val nameColor = lerp(
         NuvioTheme.colors.TextSecondary,
         NuvioTheme.colors.TextPrimary,
@@ -1446,10 +1462,13 @@ private fun ProfileCard(
                         color = NuvioTheme.colors.Border.copy(alpha = 0.75f),
                         shape = CircleShape
                     )
-                    .border(
+                    .then(if (cutRing) Modifier else Modifier.border(
                         border = NuvioTheme.focusRing.border(ringWidth, focusProgress),
                         shape = CircleShape
-                    ),
+                    ))
+                    .then(with(com.nuvio.tv.ui.v2.components.ObsidianGlass) {
+                        Modifier.originalCutRing(CircleShape, { isFocused }, cutRing)
+                    }),
                 contentAlignment = Alignment.Center
             ) {
                 ProfileAvatarCircle(
@@ -1467,7 +1486,7 @@ private fun ProfileCard(
                         .offset(x = NuvioTheme.spacing.xxs, y = NuvioTheme.spacing.hairline)
                         .size(if (compact) 22.dp else 26.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFFFB300), CircleShape)
+                        .background(NuvioTheme.colors.Warning, CircleShape)
                         .border(
                             width = NuvioTheme.spacing.xxs,
                             color = NuvioTheme.colors.Background,
@@ -1515,7 +1534,7 @@ private fun ProfileCard(
             if (profile.isPrimary) {
                 Text(
                     text = stringResource(R.string.profile_selection_primary_badge),
-                    color = Color(0xFFFFB300),
+                    color = NuvioTheme.colors.Warning,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = 0.8.sp
@@ -1705,7 +1724,7 @@ internal fun CreateProfileOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.85f))
+            .background(com.nuvio.tv.ui.v2.components.arcScrim(0.85f))
             .onPreviewKeyEvent { event ->
                 val native = event.nativeKeyEvent
                 if (native.action == AndroidKeyEvent.ACTION_UP &&
@@ -1727,8 +1746,7 @@ internal fun CreateProfileOverlay(
                 .fillMaxWidth(0.92f)
                 .widthIn(max = ProfileSelectionSpacing.EditorPanelMaxWidth)
                 .clip(RoundedCornerShape(20.dp))
-                .then(if (LocalV2Appearance.current != null) Modifier.nuvioGlass(GlassRole.MODAL) else Modifier.background(NuvioTheme.colors.BackgroundElevated))
-                .border(NuvioTheme.spacing.hairline, NuvioTheme.colors.Border, RoundedCornerShape(20.dp))
+                .editorPanel()
                 .pointerInput(Unit) { detectTapGestures { } }
                 .padding(NuvioTheme.spacing.xxl),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -1743,7 +1761,7 @@ internal fun CreateProfileOverlay(
             ) {
                 Text(
                     text = stringResource(R.string.profile_create_title),
-                    color = Color.White,
+                    color = NuvioTheme.colors.TextPrimary,
                     fontSize = 26.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -1908,7 +1926,7 @@ internal fun CreateProfileOverlay(
                                 .fillMaxWidth()
                                 .height(160.dp)
                                 .clip(RoundedCornerShape(18.dp))
-                                .background(NuvioTheme.colors.BackgroundCard)
+                                .arcInset(RoundedCornerShape(18.dp), NuvioTheme.colors.BackgroundCard)
                                 .border(NuvioTheme.spacing.hairline, NuvioTheme.colors.Border, RoundedCornerShape(18.dp)),
                             contentAlignment = Alignment.Center
                         ) {
@@ -2070,7 +2088,7 @@ internal fun EditProfileOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.85f))
+            .background(com.nuvio.tv.ui.v2.components.arcScrim(0.85f))
             .onPreviewKeyEvent { event ->
                 val native = event.nativeKeyEvent
                 if (native.action == AndroidKeyEvent.ACTION_UP &&
@@ -2092,8 +2110,7 @@ internal fun EditProfileOverlay(
                 .fillMaxWidth(0.92f)
                 .widthIn(max = ProfileSelectionSpacing.EditorPanelMaxWidth)
                 .clip(RoundedCornerShape(20.dp))
-                .then(if (LocalV2Appearance.current != null) Modifier.nuvioGlass(GlassRole.MODAL) else Modifier.background(NuvioTheme.colors.BackgroundElevated))
-                .border(NuvioTheme.spacing.hairline, NuvioTheme.colors.Border, RoundedCornerShape(20.dp))
+                .editorPanel()
                 .pointerInput(Unit) { detectTapGestures { } }
                 .padding(NuvioTheme.spacing.xxl),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -2118,7 +2135,7 @@ internal fun EditProfileOverlay(
                         style = MaterialTheme.typography.labelLarge.copy(
                             textDirection = profile.name.contentTextDirection()
                         ),
-                        color = Color.White,
+                        color = NuvioTheme.colors.TextPrimary,
                         fontSize = 30.sp,
                         fontWeight = FontWeight.Black
                     )
@@ -2287,7 +2304,7 @@ internal fun EditProfileOverlay(
                                         .fillMaxWidth()
                                         .height(160.dp)
                                         .clip(RoundedCornerShape(18.dp))
-                                        .background(NuvioTheme.colors.BackgroundCard)
+                                        .arcInset(RoundedCornerShape(18.dp), NuvioTheme.colors.BackgroundCard)
                                         .border(
                                             NuvioTheme.spacing.hairline,
                                             NuvioTheme.colors.Border,
@@ -2585,7 +2602,7 @@ internal fun ProfilePinOverlay(
             else -> stringResource(R.string.profile_pin_overlay_set_support)
         }
         val supportTextColor = if (isErrorState) {
-            Color(0xFFFF8E8E)
+            NuvioTheme.colors.Error
         } else {
             NuvioTheme.colors.TextSecondary
         }
@@ -2717,6 +2734,12 @@ internal fun ProfilePinBoxes(
         label = "pinDotSize"
     )
 
+    val look = arcLook()
+    val body = arcPageColor(Color.Transparent)
+    val error = NuvioTheme.colors.Error
+    val ring = NuvioTheme.focusRing.brush()
+    val pale = if (look == ArcLook.PURE_BLACK) pureBlackPill() else null
+    val radius = NuvioTheme.radii.xxs
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
     Row(
         modifier = modifier,
@@ -2729,9 +2752,11 @@ internal fun ProfilePinBoxes(
                 value.length < length &&
                 isInputFocused &&
                 !isWorking
-            val borderColor by animateColorAsState(
+            val onPale = pale != null && isActive && !isErrorState
+            val borderColor = animateColorAsState(
                 targetValue = when {
-                    isErrorState -> Color(0xFFE35D5D)
+                    isErrorState -> error
+                    look == ArcLook.PURE_BLACK && !isActive -> PureBlackLook.Line
                     isFilled -> Color.White.copy(alpha = 0.92f)
                     isActive -> Color.White
                     else -> Color.White.copy(alpha = 0.72f)
@@ -2739,9 +2764,11 @@ internal fun ProfilePinBoxes(
                 animationSpec = tween(140),
                 label = "pinBoxBorder"
             )
-            val backgroundColor by animateColorAsState(
+            val backgroundColor = animateColorAsState(
                 targetValue = when {
-                    isErrorState -> Color(0xFF311818).copy(alpha = 0.76f)
+                    isErrorState -> error.copy(alpha = 0.18f)
+                    onPale -> pale!!
+                    body.alpha > 0f -> body
                     isFilled -> Color.White.copy(alpha = 0.07f)
                     isActive -> Color.White.copy(alpha = 0.04f)
                     else -> Color.Transparent
@@ -2749,25 +2776,29 @@ internal fun ProfilePinBoxes(
                 animationSpec = tween(140),
                 label = "pinBoxBackground"
             )
-            val borderWidth by animateDpAsState(
+            val borderWidth = animateDpAsState(
                 targetValue = if (isActive || isErrorState) NuvioTheme.spacing.xxs else NuvioTheme.spacing.hairline,
                 animationSpec = tween(140),
                 label = "pinBoxBorderWidth"
             )
+            val ringed = isActive && !isErrorState && !onPale
 
             Box(
                 modifier = Modifier
                     .size(boxSize)
-                    .clip(RoundedCornerShape(NuvioTheme.radii.xxs))
-                    .background(backgroundColor)
-                    .border(
-                        border = if (isActive && !isErrorState) {
-                            NuvioTheme.focusRing.border(borderWidth)
-                        } else {
-                            BorderStroke(borderWidth, borderColor)
-                        },
-                        shape = RoundedCornerShape(NuvioTheme.radii.xxs)
-                    ),
+                    .clip(RoundedCornerShape(radius))
+                    .drawBehind {
+                        val corner = CornerRadius(radius.toPx())
+                        drawRoundRect(backgroundColor.value, cornerRadius = corner)
+                        val width = borderWidth.value.toPx()
+                        if (width > 0f && !onPale) {
+                            val inset = width / 2f
+                            val box = Size(size.width - width, size.height - width)
+                            val edge = CornerRadius((radius.toPx() - inset).coerceAtLeast(0f))
+                            if (ringed) drawRoundRect(ring, Offset(inset, inset), box, edge, style = Stroke(width))
+                            else drawRoundRect(borderColor.value, Offset(inset, inset), box, edge, style = Stroke(width))
+                        }
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 when {
@@ -2776,7 +2807,7 @@ internal fun ProfilePinBoxes(
                             modifier = Modifier
                                 .size(dotSize)
                                 .clip(CircleShape)
-                                .background(Color.White)
+                                .background(if (onPale) PureBlackLook.PillText else Color.White)
                         )
                     }
 
@@ -2785,7 +2816,7 @@ internal fun ProfilePinBoxes(
                             modifier = Modifier
                                 .width(NuvioTheme.spacing.xxs)
                                 .height(activeCursorHeight)
-                                .background(Color.White.copy(alpha = cursorAlpha))
+                                .drawBehind { drawRect((if (onPale) PureBlackLook.PillText else Color.White).copy(alpha = cursorAlpha)) }
                         )
                     }
                 }
@@ -2793,6 +2824,14 @@ internal fun ProfilePinBoxes(
         }
     }
     }
+}
+
+/** The editor's panel in the look; Nuvio Original's Standard Look keeps its hairline. */
+@Composable
+private fun Modifier.editorPanel(): Modifier {
+    val shape = RoundedCornerShape(20.dp)
+    val panel = arcSurface(SurfaceKind.POPUP, shape, NuvioTheme.colors.BackgroundElevated)
+    return if (arcLook() == ArcLook.STANDARD) panel.border(NuvioTheme.spacing.hairline, NuvioTheme.colors.Border, shape) else panel
 }
 
 @Composable
@@ -2818,38 +2857,29 @@ private fun ProfileNameField(
     val isV2 = LocalV2Appearance.current != null
     var isFocused by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
-    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val isRtl = isRtlLayout()
     val moveToAvatarsKey = if (isRtl) AndroidKeyEvent.KEYCODE_DPAD_LEFT else AndroidKeyEvent.KEYCODE_DPAD_RIGHT
-    val backgroundColor by animateColorAsState(
-        targetValue = if (isFocused) NuvioTheme.colors.FocusBackground else Color.White.copy(alpha = 0.05f),
-        animationSpec = tween(120),
-        label = "profileNameBackground"
-    )
-    val borderWidth by animateDpAsState(
-        targetValue = if (isFocused) NuvioTheme.spacing.xxs else NuvioTheme.spacing.hairline,
-        animationSpec = tween(120),
-        label = "profileNameBorderWidth"
-    )
+    val shape = RoundedCornerShape(ProfileSelectionSpacing.EditorFieldRadius)
+    val textColor = if (isFocused) com.nuvio.tv.ui.v2.components.arcControlFocusContent(Color.White) else Color.White
+    val hintColor = if (isFocused) com.nuvio.tv.ui.v2.components.arcControlFocusContent(NuvioTheme.colors.TextTertiary)
+        else NuvioTheme.colors.TextTertiary
+    val paleCursor = isFocused && arcLook() == ArcLook.PURE_BLACK
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(ProfileSelectionSpacing.EditorFieldRadius))
-            .background(backgroundColor)
-            .border(
-                border = if (isFocused) {
-                    NuvioTheme.focusRing.border(borderWidth)
-                } else {
-                    BorderStroke(borderWidth, NuvioTheme.colors.Border)
-                },
-                shape = RoundedCornerShape(ProfileSelectionSpacing.EditorFieldRadius)
+            .arcControlSurface(
+                focused = isFocused,
+                shape = shape,
+                fallback = if (isFocused) NuvioTheme.colors.FocusBackground else Color.White.copy(alpha = 0.05f),
+                restBorder = BorderStroke(NuvioTheme.spacing.hairline, NuvioTheme.colors.Border)
             )
             .padding(horizontal = NuvioTheme.spacing.lg, vertical = 14.dp)
     ) {
         if (value.isEmpty()) {
             Text(
                 text = stringResource(R.string.profile_name_placeholder),
-                color = NuvioTheme.colors.TextTertiary,
+                color = hintColor,
                 fontSize = 16.sp
             )
         }
@@ -2886,7 +2916,7 @@ private fun ProfileNameField(
                     if (it.isFocused) onFocused()
                 },
             textStyle = MaterialTheme.typography.bodyLarge.copy(
-                color = Color.White,
+                color = textColor,
                 textDirection = TextDirection.Content
             ),
             singleLine = true,
@@ -2896,7 +2926,7 @@ private fun ProfileNameField(
                     focusManager.moveFocus(FocusDirection.Down)
                 }
             ),
-            cursorBrush = NuvioTheme.focusRing.brush()
+            cursorBrush = if (paleCursor) SolidColor(PureBlackLook.PillText) else NuvioTheme.focusRing.brush()
         )
     }
 }
@@ -2911,53 +2941,39 @@ private fun OverlayButton(
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
-
-    val bgColor by animateColorAsState(
-        targetValue = when {
-            !enabled -> Color.White.copy(alpha = 0.04f)
-            isPrimary && isFocused -> NuvioTheme.colors.SecondaryVariant
-            isPrimary -> NuvioTheme.colors.Secondary
-            isFocused -> NuvioTheme.colors.FocusBackground
-            else -> Color.White.copy(alpha = 0.06f)
-        },
-        animationSpec = tween(120),
-        label = "btnBg"
-    )
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            !enabled -> NuvioTheme.colors.Border
-            isFocused -> NuvioTheme.colors.FocusRing
-            isPrimary -> NuvioTheme.colors.Secondary
-            else -> NuvioTheme.colors.Border
-        },
-        animationSpec = tween(120),
-        label = "btnBorder"
-    )
-    val borderWidth by animateDpAsState(
-        targetValue = if (isFocused) NuvioTheme.spacing.xxs else NuvioTheme.spacing.hairline,
-        animationSpec = tween(120),
-        label = "btnBorderWidth"
-    )
+    val shape = RoundedCornerShape(NuvioTheme.radii.md)
+    val focused = isFocused && enabled
+    val look = arcLook()
+    // Looks that draw their own body show the primary action in the accent's text colour instead of an accent fill.
+    val accentText = isPrimary && look != ArcLook.STANDARD
+    val fill = when {
+        !enabled -> Color.White.copy(alpha = 0.04f)
+        isPrimary && focused -> NuvioTheme.colors.SecondaryVariant
+        isPrimary -> NuvioTheme.colors.Secondary
+        focused -> NuvioTheme.colors.FocusBackground
+        else -> Color.White.copy(alpha = 0.06f)
+    }
     val textColor = when {
         !enabled -> NuvioTheme.colors.TextSecondary
-        isPrimary && isFocused -> NuvioTheme.colors.OnSecondaryVariant
-        isFocused -> NuvioTheme.colors.FocusContent
+        accentText && focused -> com.nuvio.tv.ui.v2.components.arcControlFocusContent(NuvioTheme.colors.Secondary)
+        accentText -> NuvioTheme.colors.Secondary
+        isPrimary && focused -> NuvioTheme.colors.OnSecondaryVariant
         isPrimary -> NuvioTheme.colors.OnSecondary
+        focused -> com.nuvio.tv.ui.v2.components.arcControlFocusContent(NuvioTheme.colors.FocusContent)
         else -> NuvioTheme.colors.TextPrimary
     }
 
     Box(
         modifier = modifier
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(NuvioTheme.radii.md))
-            .background(bgColor)
-            .border(
-                border = if (isFocused && enabled) {
-                    NuvioTheme.focusRing.border(borderWidth)
-                } else {
-                    BorderStroke(borderWidth, borderColor)
-                },
-                shape = RoundedCornerShape(NuvioTheme.radii.md)
+            .arcControlSurface(
+                focused = focused,
+                shape = shape,
+                fallback = fill,
+                restBorder = BorderStroke(
+                    NuvioTheme.spacing.hairline,
+                    if (isPrimary && enabled) NuvioTheme.colors.Secondary else NuvioTheme.colors.Border
+                )
             )
             .onFocusChanged { isFocused = it.isFocused }
             .focusable(enabled = enabled, interactionSource = interactionSource)
@@ -2991,3 +3007,6 @@ private fun OverlayButton(
         )
     }
 }
+
+private const val PROFILE_FOCUS_SETTLE_MS = 350L
+private const val PICKER_BACKDROP_SETTLE_MS = 250L

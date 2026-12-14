@@ -30,10 +30,10 @@ class AtmosphereResolverTest {
         AtmosphereResolver.resolve(settings, now, surroundings)
 
     @Test
-    fun `a new profile has no atmosphere`() {
-        assertEquals(AtmosphereMode.OFF, AtmosphereSettings().mode)
-        assertNull(resolve(AtmosphereSettings()))
-        assertNull(resolve(AtmosphereSettings(alwaysTheme = AtmosphereTheme.NEON)))
+    fun `a new profile follows the special days, and off shows nothing`() {
+        assertEquals(AtmosphereMode.SPECIAL_DAYS, AtmosphereSettings().mode)
+        assertNull(resolve(AtmosphereSettings(mode = AtmosphereMode.OFF)))
+        assertNull(resolve(AtmosphereSettings(mode = AtmosphereMode.OFF, alwaysTheme = AtmosphereTheme.NEON)))
     }
 
     @Test
@@ -116,6 +116,17 @@ class AtmosphereResolverTest {
         assertEquals(1f, AtmosphereResolver.room(AtmosphereBudget.ENHANCED), 0f)
         assertEquals(1f, AtmosphereResolver.room(AtmosphereBudget.MAXIMUM), 0f)
         assertEquals(AtmosphereBudget.PERFORMANCE, resolve(special.copy(amount = AtmosphereAmount.MORE))!!.budget)
+    }
+
+    @Test
+    fun `the pace of rare moments follows the amount alone, not the box`() {
+        val less = resolve(special.copy(amount = AtmosphereAmount.LESS))!!.pace
+        val normal = resolve(special)!!.pace
+        val more = resolve(special.copy(amount = AtmosphereAmount.MORE))!!.pace
+        assertEquals(1f, normal, 0f)
+        assertTrue(less < normal && normal < more)
+        val big = resolve(special.copy(amount = AtmosphereAmount.MORE), surroundings = around.copy(budget = AtmosphereBudget.MAXIMUM))!!
+        assertEquals(more, big.pace, 0f)
     }
 
     @Test

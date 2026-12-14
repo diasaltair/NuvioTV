@@ -150,11 +150,12 @@ internal fun PlayerCustomControls(
     onSkipAnchorChanged: (Dp) -> Unit,
     actions: V2PlayerActions,
     reportCodeVisible: Boolean,
-    warming: Boolean = false
+    warming: Boolean = false,
+    onTitleBlockChanged: (ControlsTitleBlock?) -> Unit = {}
 ) {
     val v2 = LocalV2Appearance.current != null
     val appearance = LocalV2Appearance.current
-    val chromePolicy = playerControlChromePolicy(v2, appearance?.playerChromeStyle == PlayerChromeStyle.CONTROL_DECK, appearance?.visualStyle == VisualStyle.CINEMATIC_GLASS)
+    val chromePolicy = playerControlChromePolicy(v2, appearance?.playerChromeStyle == PlayerChromeStyle.CONTROL_DECK, appearance?.visualStyle?.blursPage == true)
     val density = LocalDensity.current
     val root = LocalView.current
     val deckAvailable = playerControlDeckAvailable(layout, available, state.showMoreDialog)
@@ -170,7 +171,8 @@ internal fun PlayerCustomControls(
         with(density) { ((1f - it) * root.height).toDp() }
     }
     val gap = if (band != null && band >= 64.dp && rowHeight > 0 &&
-        state.resizeMode == androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT) {
+        state.resizeMode == androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT &&
+        letterboxBandVisible(state.tunnelingEnabled, state.tunneledSurfaceFill, state.aspectMode)) {
         (band - with(density) { rowHeight.toDp() } - bottomPadding).coerceAtLeast(8.dp)
     } else 8.dp
     val panelVisible = state.showStreamInfoOverlay || state.showEpisodesPanel || state.showChaptersPanel ||
@@ -204,18 +206,20 @@ internal fun PlayerCustomControls(
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(260.dp)
-            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = chromePolicy.backgroundAlpha)))))
+            .background(Brush.verticalGradient(listOf(Color.Transparent,
+                com.nuvio.tv.ui.v2.components.arcPageColor(Color.Black).copy(alpha = chromePolicy.backgroundAlpha)))))
         PlayerControlChrome(v2, Modifier.align(Alignment.BottomCenter).verticalScroll(rememberScrollState()),
             gap = gap,
             title = {
-            if (state.activeSkipInterval == null) Column(Modifier.hideUnderSeekThumbnails(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (state.activeSkipInterval == null) Column(Modifier.hideUnderSeekThumbnails().reportControlsTitleBlock(onTitleBlockChanged),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val title = state.contentName ?: state.title
                 var failed by remember(state.logo) { mutableStateOf(false) }
-                if (!state.logo.isNullOrBlank() && !failed) AsyncImage(state.logo, title,
+                if (!state.logo.isNullOrBlank() && !failed && !com.nuvio.tv.ui.components.titlesAsText()) AsyncImage(state.logo, title,
                     Modifier.sizeIn(maxWidth = 300.dp, maxHeight = 64.dp), contentScale = ContentScale.Fit,
                     alignment = Alignment.CenterStart, onError = { failed = true })
                 else Text(title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleLarge)
+                    style = com.nuvio.tv.ui.components.titleStyle(MaterialTheme.typography.titleLarge))
                 PlayerSecondaryMetadata(state, chapter = rememberCurrentChapter(viewModel, state.chapters))
                 if (playerBadges.isNotEmpty()) PlayerBadges(playerBadges)
             }
@@ -242,7 +246,7 @@ internal fun PlayerCustomControls(
                 }
                 .onFocusChanged { focus.buttonFocused = it.hasFocus }.focusGroup(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                PlayerControlDeck(layout, available, focus::target, state.isPlaying, enabled = !warming,
+                PlayerControlDeck(layout, available, focus::target, state.isPlaying || state.isExoBufferingWithPlayIntent, enabled = !warming,
                     moreExpanded = state.showMoreDialog,
                     popupSelected = focus.requested ?: focus.pendingReturn,
                     onMoreDismiss = {

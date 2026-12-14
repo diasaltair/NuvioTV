@@ -3,6 +3,7 @@ package com.nuvio.tv.ui.screens.player
 import android.content.Context
 import android.util.Log
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 import com.nuvio.tv.core.player.DeniedTranscodePlanner
 import com.nuvio.tv.core.player.SurroundFormatResolver
 import com.nuvio.tv.data.local.AudioOutputChannels
@@ -10,7 +11,10 @@ import com.nuvio.tv.data.local.DeniedCodecHandling
 import com.nuvio.tv.data.local.PlayerSettings
 import com.nuvio.tv.data.local.SurroundChannelTarget
 import com.nuvio.tv.data.local.SurroundFormatMode
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 internal data class SurroundResolveInputs(
     val routeKey: String?,
@@ -30,6 +34,11 @@ internal data class SurroundResolveResult(
     val deniedTranscodeMimes: Set<String>,
     val forceAc3: Boolean = false
 )
+
+internal fun downmixStopsAutoTranscode(
+    downmixEnabled: Boolean,
+    outputChannels: AudioOutputChannels
+): Boolean = downmixEnabled && outputChannels.channelCount <= 2
 
 internal fun resolveSurroundForRoute(
     context: Context,
@@ -67,7 +76,11 @@ internal fun resolveSurroundForRoute(
             softwareDecodersAvailable = inputs.softwareDecodersAvailable,
             forceOpticalActive = inputs.forceOpticalActive,
             learnedDeniedGroups = learnedDeniedGroups,
-            tvArcSoundbar = playerSettings.surroundTvArcSoundbar
+            tvArcSoundbar = playerSettings.surroundTvArcSoundbar,
+            downmixChosen = downmixStopsAutoTranscode(
+                inputs.effectiveDownmixEnabled,
+                inputs.effectiveAudioOutputChannels
+            )
         )
     }
     val surroundTargetChannels = surroundResolution.inferredChannelTarget
@@ -102,13 +115,16 @@ internal suspend fun PlayerRuntimeController.applySurroundResolutionInPlace(reas
     val settings = currentPlayerSettingsForReport
     val player = _exoPlayer
     var surround = readSurroundInPlace(inputs, settings)
+    if (isReleasingPlayer || _exoPlayer !== player) return
     if (settings.surroundFormatMode != SurroundFormatMode.MANUAL &&
         surroundResolveNeedsReselect(lastAppliedSurroundResolve, surround)
     ) {
         val applied = lastAppliedSurroundResolve
+        val pluggedNow = applied != null && !audioServiceRead { AudioChainProbe.hdmiPlugSnapshot(context) }.unplugged
+        if (isReleasingPlayer || _exoPlayer !== player) return
         var delayMs = SurroundRecheckGuard.firstConfirmDelayMs(
             appliedWhileUnplugged = lastAppliedSurroundHdmi?.unplugged == true,
-            pluggedNow = applied != null && !AudioChainProbe.hdmiPlugSnapshot(context).unplugged,
+            pluggedNow = pluggedNow,
             onlyAddsFormats = applied != null && SurroundRecheckGuard.onlyAddsFormats(applied, surround)
         )
         Log.d(
@@ -121,7 +137,7 @@ internal suspend fun PlayerRuntimeController.applySurroundResolutionInPlace(reas
             read = {
                 readings++
                 AudioChainProbe.invalidate()
-                AudioOutputRouteDetector.detect(context)?.let { currentAudioOutputRoute = it }
+                audioServiceRead { AudioOutputRouteDetector.detect(context) }?.let { currentAudioOutputRoute = it }
                 readSurroundInPlace(inputs, settings)
             },
             wait = {
@@ -150,18 +166,19 @@ internal suspend fun PlayerRuntimeController.applySurroundResolutionInPlace(reas
             AudioChainProbe.invalidate()
             return
         }
+        if (isReleasingPlayer || _exoPlayer !== player) return
     }
     commitSurroundResolution(reason, surround, inputs, settings)
 }
 
-private fun PlayerRuntimeController.keepFormatsForPlayingBitstream(
+private suspend fun PlayerRuntimeController.keepFormatsForPlayingBitstream(
     reason: String,
     next: SurroundResolveResult
 ): Boolean {
     val sink = playbackSpeedAwareAudioSink ?: return false
     val bitstreamPlaying = sink.isIecHbrActive() || sink.isDirectPlaybackActive()
     if (!bitstreamPlaying) return false
-    val hdmi = AudioChainProbe.hdmiPlugSnapshot(context)
+    val hdmi = audioServiceRead { AudioChainProbe.hdmiPlugSnapshot(context) }
     val plugListLost = SurroundRecheckGuard.plugListLostFormats(
         atApply = lastAppliedSurroundHdmi?.encodings,
         now = hdmi.encodings
@@ -196,16 +213,21 @@ private fun PlayerRuntimeController.keepFormatsForPlayingBitstream(
     return true
 }
 
-private fun PlayerRuntimeController.readSurroundInPlace(
+private suspend fun PlayerRuntimeController.readSurroundInPlace(
     inputs: SurroundResolveInputs,
     settings: PlayerSettings
-): SurroundResolveResult = resolveSurroundForRoute(
-    context,
-    settings,
-    inputs.copy(routeKey = currentAudioOutputRoute?.key ?: inputs.routeKey)
-)
+): SurroundResolveResult {
+    val routed = inputs.copy(routeKey = currentAudioOutputRoute?.key ?: inputs.routeKey)
+    return audioServiceRead { resolveSurroundForRoute(context, settings, routed) }
+}
 
-private fun PlayerRuntimeController.commitSurroundResolution(
+/** The audio service can take seconds to answer while the box switches its HDMI output. */
+internal suspend fun <T> audioServiceRead(
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    read: () -> T
+): T = withContext(dispatcher) { read() }
+
+private suspend fun PlayerRuntimeController.commitSurroundResolution(
     reason: String,
     surround: SurroundResolveResult,
     inputs: SurroundResolveInputs,
@@ -225,7 +247,7 @@ private fun PlayerRuntimeController.commitSurroundResolution(
     )
     val changed = surroundResolveNeedsReselect(lastAppliedSurroundResolve, surround) || policyChanged
     lastAppliedSurroundResolve = surround
-    if (changed) lastAppliedSurroundHdmi = AudioChainProbe.hdmiPlugSnapshot(context)
+    if (changed) lastAppliedSurroundHdmi = audioServiceRead { AudioChainProbe.hdmiPlugSnapshot(context) }
     Log.i(
         PlayerRuntimeController.TAG,
         "SURROUND_RESOLVE_INPLACE: reason=$reason changed=$changed route=$routeKey " +
@@ -252,18 +274,47 @@ private fun PlayerRuntimeController.commitSurroundResolution(
     }
     if (!changed) return
     val wasPlaying = hasActivePlayIntent() && !userPausedManually
-    playbackSpeedAwareAudioSink?.notifyAudioProcessingRequirementChanged()
-    _exoPlayer?.let { player ->
-        // Before the first tracks, or while the film is stopped for the thumbnails screen, the new policy simply
-        // applies to the next selection; a reselect then has no playing period and fails inside the player.
-        if (player.currentTracks.isEmpty || player.playbackState == Player.STATE_IDLE) return
-        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().build()
-        if (!wasPlaying || userPausedManually) {
-            player.playWhenReady = false
-            player.pause()
-        }
+    val player = _exoPlayer ?: return
+    if (!reselectForAudioChange(player)) return
+    if (!wasPlaying || userPausedManually) {
+        player.playWhenReady = false
+        player.pause()
     }
 }
+
+/**
+ * Sends the sink's capabilities signal and reselects. A player that is stopped or has no tracks yet gets it once its
+ * tracks are in ([resendPendingAudioReselect]): a selection made just before the change must not keep the old formats.
+ */
+internal fun PlayerRuntimeController.reselectForAudioChange(player: ExoPlayer): Boolean {
+    if (!audioReselectHasPlayingPeriod(player.playbackState, player.currentTracks.isEmpty)) {
+        audioReselectPendingFor = player
+        return false
+    }
+    audioReselectPendingFor = null
+    playbackSpeedAwareAudioSink?.notifyAudioProcessingRequirementChanged()
+    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().build()
+    return true
+}
+
+internal fun PlayerRuntimeController.resendPendingAudioReselect(player: ExoPlayer) {
+    if (isReleasingPlayer) return
+    if (!audioReselectResendDue(audioReselectPendingFor, player, player.playbackState, player.currentTracks.isEmpty)) {
+        return
+    }
+    reselectForAudioChange(player)
+}
+
+/**
+ * A reselect has no playing period on a stopped player or before the first tracks and fails inside the player. The
+ * sink's capabilities signal reselects too, so it waits for the same moment.
+ */
+internal fun audioReselectHasPlayingPeriod(playbackState: Int, tracksEmpty: Boolean): Boolean =
+    playbackState != Player.STATE_IDLE && !tracksEmpty
+
+/** Only for the player the signal was held back from; a player built since reads the formats fresh. */
+internal fun audioReselectResendDue(pendingFor: Any?, player: Any, playbackState: Int, tracksEmpty: Boolean): Boolean =
+    pendingFor != null && pendingFor === player && audioReselectHasPlayingPeriod(playbackState, tracksEmpty)
 
 internal fun surroundResolveNeedsReselect(
     previous: SurroundResolveResult?,

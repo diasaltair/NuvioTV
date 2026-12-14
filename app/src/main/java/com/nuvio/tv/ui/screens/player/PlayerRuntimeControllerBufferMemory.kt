@@ -23,6 +23,7 @@ internal fun PlayerRuntimeController.attachBufferMemoryKeeper(
     warningsOnly: Boolean = false,
 ) {
     val appContext = context.applicationContext
+    pausedMemoryPlan.reset()
     val ramBytes = NuvioExoPlayerPerformanceHelper.getDevicePhysicalRamBytes(appContext)
     val capsPieces = BufferSizing.capsSpeedupPieces(ramBytes)
     ParallelRangeDataSource.pieceCapBytes = control?.takeIf { capsPieces }?.let { c -> { pieceCapBufferBytes(c, stock = warningsOnly) } }
@@ -68,6 +69,9 @@ internal fun PlayerRuntimeController.attachBufferMemoryKeeper(
             pausedCutNeedsProof = ramBytes >= BufferSizing.PAUSED_CUT_PROOF_FROM_BYTES,
             onLastWarningPieces = { ParallelRangeDataSource.freePiecesPastNext() },
             onPausedPieces = { ParallelRangeDataSource.freePausedPieces() },
+            // A paused film learns of the pressure from the keeper's boxShort on the next progress tick.
+            onBoxPressure = { _ -> com.nuvio.tv.core.player.thumbnail.MemoryGovernor.trimForBoxPressure() },
+            noForegroundWarnings = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
         ).also { it.attach() }
     }
     PlaybackMemoryFacts.onKeeper(bufferMemoryKeeper)

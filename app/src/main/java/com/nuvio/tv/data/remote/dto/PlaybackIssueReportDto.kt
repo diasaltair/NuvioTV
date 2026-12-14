@@ -33,13 +33,19 @@ data class PlaybackIssueDisplayDto(
     @Json(name = "width") val width: Int?,
     @Json(name = "height") val height: Int?,
     @Json(name = "refreshRatesAtThisSize") val refreshRatesAtThisSize: List<Float> = emptyList(),
+    /** Every mode the box offers, "WxH 23.976Hz", the active one ending in "*"; at most 40. */
+    @Json(name = "allModes") val allModes: List<String> = emptyList(),
+    /** How many modes Android listed, not capped. */
+    @Json(name = "modeCount") val modeCount: Int? = null,
     @Json(name = "hdrTypes") val hdrTypes: List<String> = emptyList(),
     @Json(name = "systemMatchFrameRate") val systemMatchFrameRate: String = "unknown",
     @Json(name = "arcFrameRateMatching") val arcFrameRateMatching: String? = null,
     @Json(name = "filmFps") val filmFps: Float? = null,
     @Json(name = "measuredHz") val measuredHz: Float? = null,
     @Json(name = "cadence") val cadence: String = "unknown",
-    @Json(name = "arcTarget") val arcTarget: PlaybackIssueAfrTargetDto? = null
+    @Json(name = "arcTarget") val arcTarget: PlaybackIssueAfrTargetDto? = null,
+    /** Rates the screen reaches from this mode without a mode change (a QMS or seamless switch). */
+    @Json(name = "seamlessRates") val seamlessRates: List<Float> = emptyList()
 )
 
 /** The mode Arc's frame rate matching asked for, and whether the screen reports that mode now. */
@@ -131,7 +137,14 @@ data class PlaybackIssueRecorderSamplesDto(
     @Json(name = "pictureOffsetMs") val pictureOffsetMs: List<Int?> = emptyList(),
     /** One row per sample; an empty row is a sample whose frame times could not be measured. */
     @Json(name = "frameBuckets") val frameBuckets: List<List<Int>> = emptyList(),
-    @Json(name = "frameBucketEdgesMs") val frameBucketEdgesMs: List<Int> = emptyList()
+    @Json(name = "frameBucketEdgesMs") val frameBucketEdgesMs: List<Int> = emptyList(),
+    /** Gaps between the times frames were due on screen, in film frame periods; one row per sample, empty when not timed. */
+    @Json(name = "releaseGapBuckets") val releaseGapBuckets: List<List<Int>> = emptyList(),
+    @Json(name = "releaseGapEdgesFramePeriods") val releaseGapEdgesFramePeriods: List<Float> = emptyList(),
+    /** Frames handed over less than 12 ms before they were due, or late. */
+    @Json(name = "tightFrames") val tightFrames: List<Int?> = emptyList(),
+    /** 1 within five seconds of a start, seek, resume or track change. */
+    @Json(name = "settling") val settling: List<Int?> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)
@@ -169,7 +182,8 @@ data class PlaybackIssueAppDto(
     @Json(name = "applicationId") val applicationId: String,
     @Json(name = "versionName") val versionName: String,
     @Json(name = "versionCode") val versionCode: Long,
-    @Json(name = "debugBuild") val debugBuild: Boolean
+    @Json(name = "debugBuild") val debugBuild: Boolean,
+    @Json(name = "commit") val commit: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -180,7 +194,12 @@ data class PlaybackIssueDeviceDto(
     @Json(name = "product") val product: String,
     @Json(name = "androidRelease") val androidRelease: String,
     @Json(name = "sdkInt") val sdkInt: Int,
-    @Json(name = "supportedAbis") val supportedAbis: List<String>
+    @Json(name = "supportedAbis") val supportedAbis: List<String>,
+    @Json(name = "fingerprint") val fingerprint: String? = null,
+    @Json(name = "incremental") val incremental: String? = null,
+    @Json(name = "securityPatch") val securityPatch: String? = null,
+    @Json(name = "kernelRelease") val kernelRelease: String? = null,
+    @Json(name = "kernelBuild") val kernelBuild: List<String>? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -337,6 +356,8 @@ data class PlaybackIssuePlaybackSettingsDto(
     @Json(name = "secondaryPreferredSubtitleLanguage") val secondaryPreferredSubtitleLanguage: String?,
     @Json(name = "tertiaryPreferredSubtitleLanguage") val tertiaryPreferredSubtitleLanguage: String? = null,
     @Json(name = "useForcedSubtitles") val useForcedSubtitles: Boolean,
+    @Json(name = "preferSdhSubtitles") val preferSdhSubtitles: Boolean = false,
+    @Json(name = "stripSdhEffective") val stripSdhEffective: Boolean = false,
     @Json(name = "showOnlyPreferredSubtitleLanguages") val showOnlyPreferredSubtitleLanguages: Boolean,
     @Json(name = "useLibass") val useLibass: Boolean,
     @Json(name = "activePlayerUsesLibass") val activePlayerUsesLibass: Boolean,

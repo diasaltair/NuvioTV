@@ -58,10 +58,11 @@ fun SourceStatusFilterChip(
                 if (it.isFocused && !isSelected && isSelectable) onFocusSelect?.invoke()
             }
         ) {
+            val onPill = com.nuvio.tv.ui.v2.components.LocalFilterPillOnPill.current
             if (status == SourceChipStatus.LOADING) LoadingIndicator(
-                Modifier.size(SourceChipLoadingIndicatorSize), color = NuvioTheme.colors.TextSecondary)
+                Modifier.size(SourceChipLoadingIndicatorSize), color = if (onPill) com.nuvio.tv.ui.v2.appearance.PureBlackLook.PillText else NuvioTheme.colors.TextSecondary)
             Text(name, style = MaterialTheme.typography.labelLarge,
-                color = if (status == SourceChipStatus.ERROR) NuvioTheme.colors.Error else NuvioTheme.colors.TextPrimary)
+                color = if (onPill) com.nuvio.tv.ui.v2.appearance.PureBlackLook.PillText else if (status == SourceChipStatus.ERROR) NuvioTheme.colors.Error else NuvioTheme.colors.TextPrimary)
         }
         return
     }
@@ -99,6 +100,7 @@ fun SourceStatusFilterChip(
         else -> NuvioTheme.colors.TextSecondary
     }
 
+    val cutRing = com.nuvio.tv.ui.v2.components.ObsidianGlass.originalCutRing()
     FilterChip(
         selected = isSelected,
         onClick = { if (isSelectable) onClick() },
@@ -113,7 +115,8 @@ fun SourceStatusFilterChip(
                 if (nowFocused && !isSelected && isSelectable) {
                     onFocusSelect?.invoke()
                 }
-            },
+            }
+            .then(if (cutRing && !isError) with(com.nuvio.tv.ui.v2.components.ObsidianGlass) { Modifier.originalButtonRing(RoundedCornerShape(20.dp)) } else Modifier),
         colors = FilterChipDefaults.colors(
             containerColor = if (shouldUseNormalColors) NuvioTheme.colors.BackgroundCard else NuvioTheme.colors.Error.copy(alpha = 0.05f),
             focusedContainerColor = if (shouldUseNormalColors) NuvioTheme.colors.Secondary else NuvioTheme.colors.Error.copy(alpha = 0.08f),
@@ -129,7 +132,7 @@ fun SourceStatusFilterChip(
                 border = BorderStroke(NuvioTheme.spacing.hairline, if (isError) NuvioTheme.colors.Error.copy(alpha = 0.7f) else NuvioTheme.colors.Border),
                 shape = RoundedCornerShape(20.dp)
             ),
-            focusedBorder = Border(
+            focusedBorder = if (cutRing && !isError) Border.None else Border(
                 border = if (isError) {
                     BorderStroke(NuvioTheme.spacing.xxs, NuvioTheme.colors.Error.copy(alpha = 0.8f))
                 } else {
@@ -141,7 +144,7 @@ fun SourceStatusFilterChip(
                 border = BorderStroke(NuvioTheme.spacing.hairline, if (isError) NuvioTheme.colors.Error.copy(alpha = 0.75f) else NuvioTheme.colors.Primary),
                 shape = RoundedCornerShape(20.dp)
             ),
-            focusedSelectedBorder = Border(
+            focusedSelectedBorder = if (cutRing && !isError) Border.None else Border(
                 border = if (isError) {
                     BorderStroke(NuvioTheme.spacing.xxs, NuvioTheme.colors.Error.copy(alpha = 0.8f))
                 } else {

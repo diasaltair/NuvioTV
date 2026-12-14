@@ -22,12 +22,14 @@ internal class TrueHdMatPacker {
     private var bufferCount = 0
     private val state = MatState()
 
-    fun reset() {
+    fun reset(leadingPaddingBytes: Int = 0) {
         while (outputQueue.isNotEmpty()) recycleFrame(outputQueue.poll())
         recycleFrame(buffer)
         buffer = EMPTY_FRAME
         bufferCount = 0
         state.reset()
+        state.padding = leadingPaddingBytes.coerceAtLeast(0)
+        majorSyncs = 0
     }
 
     fun packAccessUnit(data: ByteArray): Boolean = packAccessUnit(data, 0, data.size)
@@ -38,8 +40,13 @@ internal class TrueHdMatPacker {
         val isMajorSync = isMajorSync(data, offset)
         var info: MajorSyncInfo? = null
         if (isMajorSync) {
+            majorSyncs++
             info = parseMajorSync(data, offset, length)
             state.ratebits = info?.ratebits ?: ((data[offset + 8].toInt() and 0xFF) shr 4)
+            if (info != null) {
+                state.numSubstreams = info.numSubstreams
+                state.isAtmos = info.isAtmos
+            }
         } else if (!state.prevFrametimeValid) {
             return false
         }
@@ -121,6 +128,18 @@ internal class TrueHdMatPacker {
         get() = state.prevFrametimeValid
 
     fun baseSampleRate(): Int = if ((state.ratebits and 8) != 0) 44_100 else 48_000
+
+    fun ratebits(): Int = state.ratebits
+
+    /** Counts the major syncs packed since the last reset, so a caller can tell one arrived. */
+    var majorSyncs: Int = 0
+        private set
+
+    /** Substreams in the last major sync, 0 before the first one. */
+    fun numSubstreams(): Int = state.numSubstreams
+
+    /** The last major sync carried an Atmos substream. */
+    fun isAtmos(): Boolean = state.isAtmos
 
     fun pollFrame(): ByteArray? = outputQueue.poll()
 
@@ -212,6 +231,8 @@ internal class TrueHdMatPacker {
     private class MatState {
         var init: Boolean = false
         var ratebits: Int = 0
+        var numSubstreams: Int = 0
+        var isAtmos: Boolean = false
         var outputTiming: Int = 0
         var outputTimingValid: Boolean = false
         var prevFrametime: Int = 0
@@ -224,6 +245,8 @@ internal class TrueHdMatPacker {
         fun reset() {
             init = false
             ratebits = 0
+            numSubstreams = 0
+            isAtmos = false
             outputTiming = 0
             outputTimingValid = false
             prevFrametime = 0
@@ -237,6 +260,8 @@ internal class TrueHdMatPacker {
 
     private class MajorSyncInfo(
         val ratebits: Int,
+        val numSubstreams: Int,
+        val isAtmos: Boolean,
         val outputTiming: Int,
         val outputTimingPresent: Boolean
     )
@@ -278,6 +303,43 @@ internal class TrueHdMatPacker {
             return frame
         }
 
+        /**
+         * Copies [src] into [dst] with every payload byte ahead of the first major sync access unit zeroed, so a
+         * receiver resuming mid-stream never decodes a split access unit tail or minor units without their state.
+         * The burst header and the MAT codes are kept. False when no major sync was found and all of it was zeroed.
+         */
+        fun blankUntilMajorSync(src: ByteArray, dst: ByteArray, iecSwapped: Boolean): Boolean {
+            require(src.size == MAT_BUFFER_SIZE && dst.size == MAT_BUFFER_SIZE)
+            System.arraycopy(src, 0, dst, 0, MAT_BUFFER_SIZE)
+            val firstStart = BURST_HEADER_SIZE + MAT_START_CODE.size
+            val firstLength = MAT_POS_MIDDLE - firstStart
+            val secondStart = MAT_POS_MIDDLE + MAT_MIDDLE_CODE.size
+            val payloadLength = firstLength + (MAT_BUFFER_LIMIT - secondStart)
+
+            fun physical(logical: Int): Int {
+                val base = if (logical < firstLength) firstStart + logical else secondStart + (logical - firstLength)
+                return if (iecSwapped) base xor 1 else base
+            }
+
+            fun u8(logical: Int): Int = src[physical(logical)].toInt() and 0xFF
+
+            var majorAt = -1
+            var pos = 0
+            while (pos <= payloadLength - 8) {
+                if (u8(pos + 4) == 0xF8 && u8(pos + 5) == 0x72 && u8(pos + 6) == 0x6F &&
+                    (u8(pos + 7) and 0xFE) == 0xBA &&
+                    ((((u8(pos) shl 8) or u8(pos + 1)) and 0x0FFF) * 2) >= 10
+                ) {
+                    majorAt = pos
+                    break
+                }
+                pos += 2
+            }
+            val zeroEnd = if (majorAt >= 0) majorAt else payloadLength
+            for (i in 0 until zeroEnd) dst[physical(i)] = 0
+            return majorAt >= 0
+        }
+
         fun trueHdAccessUnitSize(data: ByteArray, offset: Int): Int {
             if (offset + 2 > data.size) return 0
             val word = ((data[offset].toInt() and 0xFF) shl 8) or (data[offset + 1].toInt() and 0xFF)
@@ -303,7 +365,9 @@ internal class TrueHdMatPacker {
             val ratebits = bits.read(4)
             bits.skip(1 + 1 + 2 + 2 + 2 + 5 + 2 + 13 + 16 + 16 + 16 + 1 + 15)
             val numSubstreams = bits.read(4)
-            bits.skip(4 + (majorSyncSize - 17) * 8)
+            bits.skip(4)
+            val substreamInfo = bits.read(8)
+            bits.skip((majorSyncSize - 18) * 8)
             for (i in 0 until numSubstreams) {
                 val extra = bits.read(1)
                 bits.skip(15)
@@ -321,7 +385,9 @@ internal class TrueHdMatPacker {
                 }
                 break
             }
-            return MajorSyncInfo(ratebits, outputTiming, present)
+            // Wider than FFmpeg's check on purpose: either sign keeps the filler away from 7.1 silence.
+            val isAtmos = numSubstreams >= 4 || (substreamInfo and 0x80) != 0
+            return MajorSyncInfo(ratebits, numSubstreams, isAtmos, outputTiming, present)
         }
 
         private fun readU16Be(data: ByteArray, offset: Int): Int {

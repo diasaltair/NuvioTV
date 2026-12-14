@@ -669,8 +669,11 @@ internal class PlayerMediaSourceFactory(
         }
         // Media-only listeners belong to this source. Adaptive instrumentation remains unavailable;
         // chunk prestart/retained-session coverage is explicitly partial until reconciled.
+        val indexJumpSourceFactory = IndexJumpDeadlineDataSource.deadlineMsFor(url)
+            ?.let { IndexJumpDeadlineDataSource.Factory(defaultSourceFactory, it) }
+            ?: defaultSourceFactory
         val defaultFactory = DefaultMediaSourceFactory(
-            LoggingDataSourceFactory(defaultSourceFactory, "PMSF"),
+            LoggingDataSourceFactory(indexJumpSourceFactory, "PMSF"),
             extractorsFactory
         ).apply {
             setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
@@ -741,10 +744,10 @@ internal class PlayerMediaSourceFactory(
 
     private fun createBdavTsExtractor(streamUrl: String): Extractor {
         // Blu-ray carries DTS and TrueHD on HDMV stream types; splice info sections crash SpliceInfoDecoder.
-        val payloadReaders = BdavTsPayloadReaderFactory.withDefaults(
-            DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS or
-                DefaultTsPayloadReaderFactory.FLAG_IGNORE_SPLICE_INFO_STREAM
-        )
+        // Blu-ray H.264 clips also commonly use Open-GOP non-IDR I-slices (with recovery_point SEI)
+        // after frame 0; without FLAG_ALLOW_NON_IDR_KEYFRAMES, H264Reader emits no keyframes after t=0,
+        // breaking in-buffer seeks, audio track switches, and post-seek video recovery.
+        val payloadReaders = BdavTsPayloadReaderFactory.withDefaults(BDAV_TS_PAYLOAD_READER_FLAGS)
         // Subtitle samples, the disc's PGS among them, are parsed into cues here, as the text renderer expects.
         val extractor = TsExtractor(
             TsExtractor.MODE_SINGLE_PMT,
@@ -983,9 +986,14 @@ internal class PlayerMediaSourceFactory(
         private const val VOD_CACHE_RETAIN_BEHIND_BYTES = 1024L * 1024L * 1024L
         private const val VOD_CACHE_TRIM_STEP_BYTES = 64L * 1024L * 1024L
         private const val LOG_TAG = "PlayerMediaSource"
+        private const val HEX_DIGITS = "0123456789ABCDEF"
         // Blu-ray sends a PCR up to every 100 ms, on its own PID: over 1 MB apart at UHD rates.
         // A seek probe that sees none gives up and reads on from 5% before the target.
         private const val BDAV_TIMESTAMP_SEARCH_BYTES = 10_000 * TsExtractor.TS_PACKET_SIZE
+        internal const val BDAV_TS_PAYLOAD_READER_FLAGS =
+            DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS or
+                DefaultTsPayloadReaderFactory.FLAG_IGNORE_SPLICE_INFO_STREAM or
+                DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
         private const val PLAYLIST_CLIP_PLACEHOLDER_MS = 60_000L
         internal const val DEFAULT_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
@@ -1110,9 +1118,32 @@ internal class PlayerMediaSourceFactory(
                 val value = (rawValue as? String)?.trim().orEmpty()
                 if (key.isEmpty() || value.isEmpty()) return@forEach
                 if (key.equals("Range", ignoreCase = true)) return@forEach
-                sanitized[key] = value
+                if (key.any { it !in '!'..'~' }) return@forEach
+                sanitized[key] = encodeHeaderValue(value)
             }
             return sanitized
+        }
+
+        /** OkHttp refuses header values outside printable ASCII; such bytes are sent percent-encoded instead. */
+        internal fun encodeHeaderValue(value: String): String {
+            if (value.all { it == '\t' || it in ' '..'~' }) return value
+            val out = StringBuilder(value.length + 16)
+            var i = 0
+            while (i < value.length) {
+                val c = value[i]
+                if (c == '\t' || c in ' '..'~') {
+                    out.append(c)
+                    i++
+                    continue
+                }
+                val end = if (Character.isHighSurrogate(c) && i + 1 < value.length) i + 2 else i + 1
+                for (b in value.substring(i, end).toByteArray(Charsets.UTF_8)) {
+                    val v = b.toInt() and 0xFF
+                    out.append('%').append(HEX_DIGITS[v shr 4]).append(HEX_DIGITS[v and 0x0F])
+                }
+                i = end
+            }
+            return out.toString()
         }
 
         fun normalizePlaybackRequest(
@@ -1971,10 +2002,17 @@ private class PlayerLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy(6) 
     }
 
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        IndexJumpDeadlineDataSource.retryDelayMsAfterGiveUp(loadErrorInfo.exception, loadErrorInfo.errorCount)
+            ?.let { return it }
         val httpException = loadErrorInfo.exception.findCause<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
         if (httpException != null) {
             val code = httpException.responseCode
-            if (isPermanentHttpStatus(code)) {
+            if (isPermanentHttpStatus(code) || RefusalWatch.loaderStopsOn416(
+                    code,
+                    loadErrorInfo.loadEventInfo.uri.toString(),
+                    PlaybackConnectionEvents.refusals.evidence(android.os.SystemClock.elapsedRealtime())
+                )
+            ) {
                 return androidx.media3.common.C.TIME_UNSET
             }
         }

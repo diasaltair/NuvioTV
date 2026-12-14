@@ -11,4 +11,6 @@ sealed interface AppDeepLink {
     ) : AppDeepLink
 
     data object ScoutAsk : AppDeepLink
+    data object AiKeys : AppDeepLink
+    data class Search(val query: String?) : AppDeepLink
 }

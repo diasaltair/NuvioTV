@@ -123,6 +123,10 @@ class PlayerViewModel @Inject constructor(
 ) : ViewModel() {
     val scoutContentId: String? get() = controller.contentId
 
+    init {
+        // A player left with Back may still be holding its release: the decoder and the sink go back first.
+        com.nuvio.tv.core.player.PlayerExitSlot.shared.runNow(com.nuvio.tv.core.player.PlayerExitSlot.BY_NEXT_PLAYER)
+    }
 
     private val diagnosticPlaybackLease = com.nuvio.tv.core.network.DiagnosticPlaybackGuard.shared.enterPlayback()
 
@@ -310,6 +314,7 @@ class PlayerViewModel @Inject constructor(
     // Recency state for the Rebuffers row (real STATE_BUFFERING count from the
     // controller), mirroring the dropped/underrun/stall recency fields above.
     private var statsPrevRebuffers: Int = -1
+    private val statsFrameLead = FrameLeadWindow()
     private var statsRebuffersIncreasedAtMs: Long = 0L
 
     /** Fresh TCP diagnostic with a bounded caller wait and one owned resolver worker. */
@@ -347,14 +352,31 @@ class PlayerViewModel @Inject constructor(
         return usenetStatsRows(rows, statsUsenetReading?.takeIf { it.url == url }, waiting)
     }
 
+    private fun readSystemStats(): SystemStatsReading {
+        val cpuPercent = playbackStatsCpuSampler.samplePercent()
+        val runtime = Runtime.getRuntime()
+        val heapUsed = runtime.totalMemory() - runtime.freeMemory()
+        val heapMax = runtime.maxMemory()
+        val nativeMb = android.os.Debug.getNativeHeapAllocatedSize() / (1024L * 1024L)
+        return SystemStatsReading(
+            cpuPercent = cpuPercent,
+            heapUsedMb = heapUsed / (1024L * 1024L),
+            heapMaxMb = heapMax / (1024L * 1024L),
+            nativeMb = nativeMb,
+            thermal = playbackStatsThermalSampler.sample(),
+            clock = playbackStatsCpuClockSampler.sample()
+        )
+    }
+
     /**
      * One ~1 Hz sample for the live playback stats overlay.
      * Called from a main-thread LaunchedEffect in PlayerScreen while the overlay
-     * is visible; player state must be read on the application thread.
+     * is visible; player state must be read on the application thread, so only
+     * the System section's file and allocator reads hop to IO.
      * displayRefreshRateHz comes from the hosting view's display; lastPingMs is
      * the most recent samplePing() result.
      */
-    internal fun samplePlaybackStats(
+    internal suspend fun samplePlaybackStats(
         displayRefreshRateHz: Float?,
         displayRateOptions: Int?,
         displayModeWidth: Int?,
@@ -396,6 +418,7 @@ class PlayerViewModel @Inject constructor(
             statsMuxWindowMediaMs.clear()
             statsPrevRebuffers = -1
             statsRebuffersIncreasedAtMs = 0L
+            statsFrameLead.reset()
         }
         if (statsPrevUnderruns in 0 until hud.audioUnderrunCount) statsUnderrunsIncreasedAtMs = nowMs
         if (statsPrevStalls in 0 until hud.positionStallCount) statsStallsIncreasedAtMs = nowMs
@@ -488,7 +511,7 @@ class PlayerViewModel @Inject constructor(
         player?.videoFormat?.let { format ->
             val size = if (format.width > 0 && format.height > 0) "${format.width}×${format.height}" else null
             val fps = format.frameRate.takeIf { it > 0f }
-                ?.let { String.format("%.3f", it).trimEnd('0').trimEnd('.') + " fps" }
+                ?.let { String.format(java.util.Locale.ROOT, "%.3f", it).trimEnd('0').trimEnd('.') + " fps" }
             val codec = format.sampleMimeType?.substringAfter('/')
             listOfNotNull(size, fps, codec).joinToString(" · ")
                 .takeIf { it.isNotBlank() }?.let { rows += StatsRow("Video", it) }
@@ -533,13 +556,13 @@ class PlayerViewModel @Inject constructor(
             }
             when {
                 declared != null ->
-                    rows += StatsRow("V bitrate", String.format("%.1f Mbit/s", declared / 1_000_000.0))
+                    rows += StatsRow("V bitrate", String.format(java.util.Locale.ROOT, "%.1f Mbit/s", declared / 1_000_000.0))
 
                 exactMuxBps != null -> {
                     effectiveMuxBps = exactMuxBps
                     rows += StatsRow(
                         "Mux bitrate",
-                        String.format("%.1f Mbit/s average", exactMuxBps / 1_000_000.0)
+                        String.format(java.util.Locale.ROOT, "%.1f Mbit/s average", exactMuxBps / 1_000_000.0)
                     )
                 }
 
@@ -549,8 +572,8 @@ class PlayerViewModel @Inject constructor(
                     effectiveMuxBps = measuredMuxBps
                     rows += StatsRow(
                         "Mux estimate",
-                        String.format("about %.1f Mbit/s, measured", measuredMuxBps / 1_000_000.0) +
-                            (windowMuxBps?.let { String.format(" · now %.1f", it / 1_000_000.0) } ?: "")
+                        String.format(java.util.Locale.ROOT, "about %.1f Mbit/s, measured", measuredMuxBps / 1_000_000.0) +
+                            (windowMuxBps?.let { String.format(java.util.Locale.ROOT, " · now %.1f", it / 1_000_000.0) } ?: "")
                     )
                 }
 
@@ -637,9 +660,15 @@ class PlayerViewModel @Inject constructor(
             player?.videoDecoderCounters?.let { counters ->
                 counters.ensureUpdated()
                 if (counters.videoFrameProcessingOffsetCount > 0) {
-                    val avgUs = counters.totalVideoFrameProcessingOffsetUs / counters.videoFrameProcessingOffsetCount
-                    rows += StatsRow("Frame lead", String.format("%+.1f ms", avgUs / 1_000.0),
-                        if (avgUs >= 0L) StatsDot.GOOD else StatsDot.BAD)
+                    statsFrameLead.update(
+                        counters.totalVideoFrameProcessingOffsetUs,
+                        counters.videoFrameProcessingOffsetCount,
+                        nowMs,
+                        controller.lastSeekWallMs
+                    )?.let { avgUs ->
+                        rows += StatsRow("Frame lead", String.format(java.util.Locale.ROOT, "%+.1f ms", avgUs / 1_000.0),
+                            if (avgUs >= 0L) StatsDot.GOOD else StatsDot.BAD)
+                    }
                 }
             }
         }
@@ -717,7 +746,7 @@ class PlayerViewModel @Inject constructor(
                 aheadS >= t.BUFFER_WARN_SECONDS -> StatsDot.WARN
                 else -> StatsDot.BAD
             }
-            rows += StatsRow("Buffer", String.format("%.1f s ahead", aheadS), dot)
+            rows += StatsRow("Buffer", String.format(java.util.Locale.ROOT, "%.1f s ahead", aheadS), dot)
             rows += StatsRow("Back buffer", backBufferKeptText(controller.effectiveBackBufferDurationMs), StatsDot.NONE)
         }
 
@@ -727,13 +756,13 @@ class PlayerViewModel @Inject constructor(
             !coverage.available -> "Unavailable · route not instrumented"
             transferRate.currentBps == null -> "Measuring"
             transferRate.currentBps < 1_000.0 -> "Idle"
-            else -> String.format("%.1f Mbit/s", transferRate.currentBps / 1_000_000.0)
+            else -> String.format(java.util.Locale.ROOT, "%.1f Mbit/s", transferRate.currentBps / 1_000_000.0)
         }
         // A zero is an idle counted interval, not proof of starvation or a full buffer.
         rows += StatsRow("Speed", speedText, StatsDot.NONE)
         rows += StatsRow("Connections", PlaybackLanes.connectionsText(hud.lanes), StatsDot.NONE)
         PlaybackLanes.requestsText(hud.lanes?.takeIf { it.auto }?.let { AutoSpeedup.hud() })?.let {
-            rows += StatsRow("Requests", it, StatsDot.NONE, marquee = true)
+            rows += StatsRow("Requests", it, StatsDot.NONE)
         }
         lastPingMs?.takeIf { it.matches(hud.transfer) }?.let { ping ->
             rows += StatsRow("Server latency", "${ping.elapsedMs} ms", StatsDot.NONE)
@@ -768,6 +797,7 @@ class PlayerViewModel @Inject constructor(
                     if (measured != null && needed != null && needed > 0L &&
                         measured.toDouble() / needed < t.SPEED_RATIO_WARN) {
                         String.format(
+                            java.util.Locale.ROOT,
                             " \u00b7 serving %.1f/%.1f Mbit/s",
                             measured / 1_000_000.0, needed / 1_000_000.0
                         )
@@ -814,7 +844,7 @@ class PlayerViewModel @Inject constructor(
         if (rebuffers > 0) {
             rows += StatsRow(
                 "Rebuffers",
-                String.format("%d (%.1f s total)", rebuffers, controller.rebufferTotalMs / 1000.0),
+                String.format(java.util.Locale.ROOT, "%d (%.1f s total)", rebuffers, controller.rebufferTotalMs / 1000.0),
                 recencyDot(rebuffers, statsRebuffersIncreasedAtMs)
             )
         }
@@ -823,7 +853,7 @@ class PlayerViewModel @Inject constructor(
         if (hud.positionStallCount > 0) run {
             val longest = hud.longestPositionStallMs
             val value = if (hud.positionStallCount > 0 && longest > 0L) {
-                String.format("%d (longest %.1f s)", hud.positionStallCount, longest / 1000.0)
+                String.format(java.util.Locale.ROOT, "%d (longest %.1f s)", hud.positionStallCount, longest / 1000.0)
             } else {
                 hud.positionStallCount.toString()
             }
@@ -837,20 +867,20 @@ class PlayerViewModel @Inject constructor(
             // Output channel count: for a PCM decode (incl. FFmpeg downmix) the sink's
             // configured input IS the decoder's PCM output, so its channelCount is the
             // real post-downmix count. Passthrough leaves this null - no arrow shown.
-            val outChannels = controller.playbackSpeedAwareAudioSink?.activeInputFormat
+            val pcmOut = controller.playbackSpeedAwareAudioSink?.activeInputFormat
                 ?.takeIf { it.sampleMimeType == MimeTypes.AUDIO_RAW }
-                ?.channelCount?.takeIf { it > 0 }
+            val outChannels = pcmOut?.channelCount?.takeIf { it > 0 }
             val channels = srcChannels?.let { s ->
                 if (outChannels != null && outChannels != s) "${s}ch→${outChannels}ch" else "${s}ch"
             }
-            val rate = format.sampleRate.takeIf { it > 0 }?.let { "${it / 1000} kHz" }
+            val rate = audioRateLabel(format.sampleRate, pcmOut?.sampleRate)
             val routing = controller.getAudioRoutingSnapshot(isTunnelled = sampleVideoPresentation().isTunnelled)
             val mode = routing?.outputFormat
             val losslessMime = format.sampleMimeType?.let {
                 it.contains("true-hd") || it.contains("truehd") || it.contains("dts")
             } == true
             val dot = when (routing?.mode) {
-                AudioRoutingMode.PASSTHROUGH_IEC,
+                AudioRoutingMode.PASSTHROUGH_IEC -> if (routing?.isFallback == true) StatsDot.WARN else StatsDot.GOOD
                 AudioRoutingMode.PASSTHROUGH_DIRECT,
                 AudioRoutingMode.TRANSCODE_AC3 -> StatsDot.GOOD
                 AudioRoutingMode.PCM -> if (losslessMime) StatsDot.WARN else StatsDot.NONE
@@ -937,51 +967,15 @@ class PlayerViewModel @Inject constructor(
             rows += StatsRow("A filler", "while playing $filler", StatsDot.WARN)
         }
 
-        // The audio clock proved too jumpy on this box, so the picture follows the averaged head position.
-        if (controller.playbackSpeedAwareAudioSink?.iecClockSteadied() == true) {
+        // The picture follows the averaged head position: by choice for lossless sound, or because this box's clock jumps.
+        val audioSink = controller.playbackSpeedAwareAudioSink
+        if (audioSink?.iecClockSteadiedForJumps() == true) {
             rows += StatsRow("A clock", "steadied", StatsDot.WARN)
+        } else if (audioSink?.iecClockSteadied() == true) {
+            rows += StatsRow("A clock", "steady", StatsDot.GOOD)
         }
 
-        // App CPU and memory.
-        playbackStatsCpuSampler.samplePercent()?.let { pct ->
-            val dot = when {
-                pct < t.CPU_GOOD_PERCENT -> StatsDot.GOOD
-                pct <= t.CPU_BAD_PERCENT -> StatsDot.WARN
-                else -> StatsDot.BAD
-            }
-            rows += StatsRow("App CPU", "$pct %", dot)
-        }
-        val runtime = Runtime.getRuntime()
-        val heapUsed = runtime.totalMemory() - runtime.freeMemory()
-        val heapMax = runtime.maxMemory()
-        val nativeMb = android.os.Debug.getNativeHeapAllocatedSize() / (1024L * 1024L)
-        rows += StatsRow(
-            "Memory",
-            memoryRowText(heapUsed / (1024L * 1024L), heapMax / (1024L * 1024L), nativeMb),
-            StatsDot.NONE
-        )
-
-        // Temperature: the chip's own reading when sysfs is app-readable, otherwise derived from the
-        // framework's headroom (see PlaybackThermalSampler). Hidden when neither source answers.
-        playbackStatsThermalSampler.sample()?.let(::thermalStatsRow)?.let { rows += it }
-
-        // CPU clock / throttle. No app-visible SoC temperature exists on some boxes (only a
-        // TYPE_CPU sensor, which getThermalHeadroom ignores; sysfs thermal is SELinux-blocked),
-        // so this reads cpufreq instead: the SoC throttles by capping clock frequency, and the
-        // cap (scaling_max_freq) dropping below the hardware max is the throttle signal. Red
-        // when capped. Hidden when cpufreq is unreadable.
-        playbackStatsCpuClockSampler.sample()?.let { clock ->
-            val dot = if (clock.isThrottled) StatsDot.BAD else StatsDot.GOOD
-            rows += StatsRow(
-                "CPU clock",
-                String.format(
-                    "%.2f GHz · cap %.2f GHz",
-                    clock.currentKHz / 1_000_000f,
-                    clock.capKHz / 1_000_000f
-                ),
-                dot
-            )
-        }
+        rows += withContext(Dispatchers.IO) { systemStatsRows(readSystemStats()) }
         val waiting = player?.let { it.playWhenReady && it.playbackState == Player.STATE_BUFFERING } == true
         return PlaybackStatsSample(
             isExoPlayer = true,
@@ -1018,14 +1012,14 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun formatPlaybackStatsBitrate(bps: Long): String = if (bps >= 1_000_000L) {
-        String.format("%.2f Mbit/s", bps / 1_000_000.0)
+        String.format(java.util.Locale.ROOT, "%.2f Mbit/s", bps / 1_000_000.0)
     } else {
-        String.format("%.0f kbit/s", bps / 1_000.0)
+        String.format(java.util.Locale.ROOT, "%.0f kbit/s", bps / 1_000.0)
     }
 
     private fun formatPlaybackStatsBytes(bytes: Long): String = when {
-        bytes >= 1_073_741_824L -> String.format("%.2f GB", bytes / 1_073_741_824.0)
-        bytes >= 1_048_576L -> String.format("%.1f MB", bytes / 1_048_576.0)
+        bytes >= 1_073_741_824L -> String.format(java.util.Locale.ROOT, "%.2f GB", bytes / 1_073_741_824.0)
+        bytes >= 1_048_576L -> String.format(java.util.Locale.ROOT, "%.1f MB", bytes / 1_048_576.0)
         else -> "${bytes / 1024L} KB"
     }
 
@@ -1125,6 +1119,11 @@ class PlayerViewModel @Inject constructor(
         controller.stopAndRelease()
     }
 
+    fun stopAndReleaseAfterReturn() {
+        postPlayRecommendationController.stop()
+        controller.stopAndReleaseAfterReturn()
+    }
+
     fun playPostPlayTrailer() {
         postPlayRecommendationController.playTrailer()
     }
@@ -1167,15 +1166,23 @@ class PlayerViewModel @Inject constructor(
         controller.attachMpvView(view)
     }
 
+    // While a release is held after Back the player is already stopped and saved: the screen's own pause and
+    // resume are skipped, and leaving the app runs the release at once.
     fun pauseForLifecycle() {
+        if (controller.exitState.pending) return
         controller.pauseForLifecycle()
     }
 
     fun releaseForBackground(atPause: Boolean = false) {
+        if (controller.exitState.pending) {
+            com.nuvio.tv.core.player.PlayerExitSlot.shared.runNow(com.nuvio.tv.core.player.PlayerExitSlot.BY_BACKGROUND)
+            return
+        }
         controller.releaseForBackground(atPause)
     }
 
     fun resumeForLifecycle() {
+        if (controller.exitState.pending) return
         controller.resumeForLifecycle()
     }
 
@@ -1208,6 +1215,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        com.nuvio.tv.core.player.PlayerExitSlot.shared.runNow(com.nuvio.tv.core.player.PlayerExitSlot.BY_CLEARED)
         com.nuvio.tv.core.atmosphere.sound.AtmosSoundGate.drop(this)
         screensaverController.setPlaybackActive(false)
         postPlayRecommendationController.stop()
@@ -1299,7 +1307,7 @@ class PlayerViewModel @Inject constructor(
             val cachedSubtitles = subtitleInputs?.let { inputs ->
                 try {
                     withTimeoutOrNull(10_000L) {
-                        subtitleFileCache.cacheSubtitles(inputs)
+                        subtitleFileCache.cacheSubtitles(inputs, controller.playingSubtitleEpisode())
                     }
                 } catch (_: Exception) {
                     // Subtitle forwarding is best-effort; the external launch must still proceed.

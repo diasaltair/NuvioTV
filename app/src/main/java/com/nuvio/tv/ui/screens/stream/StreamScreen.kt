@@ -2,7 +2,14 @@
 
 package com.nuvio.tv.ui.screens.stream
 
+import com.nuvio.tv.ui.v2.components.arcControlLine
+import com.nuvio.tv.ui.v2.components.arcSurfaceColor
+import com.nuvio.tv.ui.v2.components.ArcOwnCard
+import coil3.request.transformations
+import com.nuvio.tv.ui.util.RoundedKeepSizeTransformation
 import com.nuvio.tv.core.util.TtffTrace
+import com.nuvio.tv.ui.util.towardEnd
+import com.nuvio.tv.ui.util.isRtlLayout
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -133,6 +140,10 @@ import dev.chrisbanes.haze.HazeInputScale
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
+import com.nuvio.tv.ui.v2.components.arcSurface
+import com.nuvio.tv.ui.v2.components.SurfaceKind
+import com.nuvio.tv.ui.v2.components.arcLook
+import com.nuvio.tv.ui.v2.components.ArcLook
 
 
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -353,7 +364,7 @@ fun StreamScreen(
 
     LaunchedEffect(uiState.playbackErrorMessage) {
         val message = uiState.playbackErrorMessage ?: return@LaunchedEffect
-        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        com.nuvio.tv.ui.components.ArcNotice.makeText(context, message, Toast.LENGTH_SHORT).show()
         viewModel.onPlaybackErrorShown()
     }
 
@@ -828,7 +839,7 @@ private fun LeftContentSection(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.fillMaxWidth(0.8f)
         ) {
-            if (logoModel != null && !logoLoadFailed) {
+            if (logoModel != null && !logoLoadFailed && !com.nuvio.tv.ui.components.titlesAsText()) {
                 AsyncImage(
                     model = logoModel,
                     contentDescription = title,
@@ -842,7 +853,7 @@ private fun LeftContentSection(
             } else {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.displaySmall,
+                    style = com.nuvio.tv.ui.components.titleStyle(MaterialTheme.typography.displaySmall),
                     color = NuvioTheme.colors.TextPrimary,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
@@ -936,7 +947,7 @@ private fun RightStreamSection(
     runtimeMinutes: Int? = null,
     pluginFooter: (@Composable () -> Unit)? = null
 ) {
-    val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    val isRtl = isRtlLayout()
     var enter by remember { mutableStateOf(false) }
     var firstStreamFocusRequestId by remember { mutableStateOf(0) }
     var listHasFocus by remember { mutableStateOf(false) }
@@ -1066,7 +1077,7 @@ private fun RightStreamSection(
             enter = fadeIn(animationSpec = tween(260)) +
                 slideInHorizontally(
                     animationSpec = tween(260),
-                    initialOffsetX = { fullWidth -> (fullWidth * 0.06f).toInt() }
+                    initialOffsetX = { fullWidth -> (fullWidth * 0.06f).toInt().towardEnd(isRtl) }
                 ),
             exit = fadeOut(animationSpec = tween(120))
         ) {
@@ -1075,7 +1086,9 @@ private fun RightStreamSection(
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(RoundedCornerShape(NuvioTheme.radii.xl))
-                    .then(if (LocalV2Appearance.current != null) Modifier.nuvioGlass(GlassRole.PANEL) else Modifier
+                    .then(if (LocalV2Appearance.current != null) Modifier.nuvioGlass(GlassRole.PANEL, shape = RoundedCornerShape(NuvioTheme.radii.xl), stoneCard = true)
+                    else if (arcLook() != ArcLook.STANDARD) Modifier.arcSurface(SurfaceKind.PANEL, RoundedCornerShape(NuvioTheme.radii.xl), NuvioTheme.colors.BackgroundCard)
+                    else Modifier
                     .then(
                         if (hazeState != null) {
                             Modifier.hazeEffect(state = hazeState) {
@@ -1088,11 +1101,13 @@ private fun RightStreamSection(
                         }
                     )
                     .background(
-                        if (hazeState != null) {
-                            Color(0xFF1C1C1E).copy(alpha = 0.65f)
-                        } else {
-                            NuvioTheme.colors.BackgroundCard.copy(alpha = 0.5f)
-                        }
+                        arcSurfaceColor(
+                            if (hazeState != null) {
+                                Color(0xFF1C1C1E).copy(alpha = 0.65f)
+                            } else {
+                                NuvioTheme.colors.BackgroundCard.copy(alpha = 0.5f)
+                            }
+                        )
                     )                    ),
                 contentAlignment = Alignment.Center
             ) {
@@ -1170,8 +1185,8 @@ private fun StreamResumePill(text: String, modifier: Modifier = Modifier) {
         modifier = modifier
             .height(36.dp)
             .clip(shape)
-            .background(NuvioTheme.colors.BackgroundCard)
-            .border(NuvioTheme.spacing.hairline, NuvioTheme.colors.Border, shape)
+            .arcSurface(SurfaceKind.PLAIN, shape, NuvioTheme.colors.BackgroundCard)
+            .border(NuvioTheme.spacing.hairline, arcControlLine(NuvioTheme.colors.Border), shape)
             .padding(horizontal = NuvioTheme.spacing.lg),
         contentAlignment = Alignment.Center
     ) {
@@ -1220,30 +1235,28 @@ private fun ErrorState(
 
         if (LocalV2Appearance.current != null) {
             com.nuvio.tv.ui.v2.components.NuvioFilterPill(onClick = onRetry) {
-                Text(stringResource(R.string.stream_retry), color = NuvioTheme.colors.TextPrimary)
+                Text(stringResource(R.string.stream_retry), color = if (com.nuvio.tv.ui.v2.components.LocalFilterPillOnPill.current) com.nuvio.tv.ui.v2.appearance.PureBlackLook.PillText else NuvioTheme.colors.TextPrimary)
             }
         } else {
         var isFocused by remember { mutableStateOf(false) }
-        Card(
+        ArcOwnCard(
             onClick = onRetry,
             modifier = Modifier.onFocusChanged { isFocused = it.isFocused },
-            colors = CardDefaults.colors(
-                containerColor = NuvioTheme.colors.BackgroundCard,
-                focusedContainerColor = NuvioTheme.colors.Secondary
-            ),
+            rest = NuvioTheme.colors.BackgroundCard,
+            focusedRest = NuvioTheme.colors.Secondary,
             border = CardDefaults.border(
                 focusedBorder = Border(
                     border = NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs),
                     shape = RoundedCornerShape(NuvioTheme.radii.sm)
                 )
             ),
-            shape = CardDefaults.shape(shape = RoundedCornerShape(NuvioTheme.radii.sm)),
-            scale = CardDefaults.scale(focusedScale = 1.02f)
-        ) {
+            shape = RoundedCornerShape(NuvioTheme.radii.sm),
+            scale = 1.02f
+        ) { focusedInk ->
             Text(
                 text = stringResource(R.string.stream_retry),
                 style = MaterialTheme.typography.labelLarge,
-                color = if (isFocused) NuvioTheme.colors.OnSecondary else NuvioTheme.colors.TextPrimary,
+                color = focusedInk ?: (if (isFocused) NuvioTheme.colors.OnSecondary else NuvioTheme.colors.TextPrimary),
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
             )
         }
@@ -1307,7 +1320,7 @@ private fun StreamsList(
     runtimeMinutes: Int? = null,
     footer: (@Composable () -> Unit)? = null
 ) {
-    val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    val isRtl = isRtlLayout()
     val formatRulesContext = LocalContext.current
     val formatRules by remember { com.nuvio.tv.core.formatcheck.FormatCheckStore.rules(formatRulesContext) }
         .collectAsState(initial = emptyMap())
@@ -1520,6 +1533,11 @@ private fun StreamCard(
     val unknownStreamLabel = stringResource(R.string.stream_unknown)
     val streamName = remember(stream, unknownStreamLabel) { stream.getDisplayNameOrNull() ?: unknownStreamLabel }
     val streamDescription = remember(stream) { stream.getDisplayDescription() }
+    val decimalFileSize = remember(stream, showFileSizeBadges) {
+        showFileSizeBadges && stream.behaviorHints?.videoSize?.let {
+            com.nuvio.tv.core.debrid.StreamTextSizeParser.writesDecimalSize(stream, it)
+        } == true
+    }
     val hasBadges = stream.badges.isNotEmpty() || (showFileSizeBadges && stream.behaviorHints?.videoSize != null) || reserveBadgeSpace
     val cardShape = RoundedCornerShape(NuvioTheme.radii.md)
     val hasGradientFocusRing = NuvioTheme.palette.focusRingGradient.size > 1
@@ -1553,7 +1571,8 @@ private fun StreamCard(
             ImageRequest.Builder(context)
                 .data(logo)
                 .size(width = logoDecodeSize, height = logoDecodeSize)
-                .memoryCacheKey("${logo}_${logoDecodeSize}x${logoDecodeSize}")
+                .transformations(RoundedKeepSizeTransformation(logoDecodeSize / 8f))
+                .memoryCacheKey("${logo}_${logoDecodeSize}x${logoDecodeSize}_r")
                 .crossfade(false)
                 .build()
         }
@@ -1599,6 +1618,7 @@ private fun StreamCard(
                             badges = stream.badges,
                             fileSizeBytes = stream.behaviorHints?.videoSize,
                             showFileSizeBadge = showFileSizeBadges,
+                            decimalFileSize = decimalFileSize,
                             animate = shouldAnimateBadges,
                             focused = isFocused
                         )
@@ -1662,7 +1682,7 @@ private fun StreamCard(
 
                 streamDescription?.let { description ->
                     if (description.isNotBlank() && description != streamName) {
-                        Text(
+                        com.nuvio.tv.ui.components.EmojiHeavyText(
                             text = description,
                             modifier = Modifier.align(description.contentTextDirection().toAbsoluteAlignment()),
                             style = MaterialTheme.typography.bodySmall.copy(
@@ -1679,6 +1699,7 @@ private fun StreamCard(
                             badges = stream.badges,
                             fileSizeBytes = stream.behaviorHints?.videoSize,
                             showFileSizeBadge = showFileSizeBadges,
+                            decimalFileSize = decimalFileSize,
                             animate = shouldAnimateBadges,
                             focused = isFocused,
                             modifier = Modifier.padding(top = NuvioTheme.spacing.xxs)
@@ -1699,9 +1720,7 @@ private fun StreamCard(
                             // Decorative: the addon name is announced by the sibling Text below,
                             // so naming the logo too would duplicate it in the merged card.
                             contentDescription = null,
-                            modifier = Modifier
-                                .size(NuvioTheme.spacing.xxl)
-                                .clip(RoundedCornerShape(NuvioTheme.radii.xs)),
+                            modifier = Modifier.size(NuvioTheme.spacing.xxl),
                             contentScale = ContentScale.Fit
                         )
                     }
@@ -1734,19 +1753,21 @@ internal fun StreamResultSurface(
         val shape = remember { RoundedCornerShape(18.dp) }
         Box(
             modifier.nuvioV2Focus(focused, shape, stationary = true)
-                .nuvioGlass(GlassRole.CONTROL, focused, shape)
+                // Everything in a result row sits inside its padding, so only the rim needs the outline.
+                .nuvioGlass(GlassRole.CONTROL, focused, shape, clipContent = false)
                 .nuvioRemoteClick(onClick)
                 .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onClick)
         ) { content() }
     } else {
+        val shape = RoundedCornerShape(NuvioTheme.radii.md)
+        val body = arcSurfaceColor(NuvioTheme.colors.BackgroundElevated)
+        val line = arcControlLine(Color.Transparent)
         Card(
             onClick = onClick,
             modifier = modifier,
-            colors = CardDefaults.colors(
-                containerColor = NuvioTheme.colors.BackgroundElevated,
-                focusedContainerColor = NuvioTheme.colors.BackgroundElevated
-            ),
-            shape = CardDefaults.shape(shape = RoundedCornerShape(NuvioTheme.radii.md)),
+            colors = CardDefaults.colors(containerColor = body, focusedContainerColor = body),
+            border = CardDefaults.border(border = Border(BorderStroke(NuvioTheme.spacing.hairline, line), shape = shape)),
+            shape = CardDefaults.shape(shape = shape),
             scale = CardDefaults.scale(focusedScale = 1f)
         ) { content() }
     }
@@ -1793,7 +1814,7 @@ internal fun PlayerChoiceDialog(
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(NuvioTheme.radii.xl))
-                .background(NuvioTheme.colors.BackgroundCard)
+                .then(Modifier.arcSurface(SurfaceKind.POPUP, RoundedCornerShape(NuvioTheme.radii.xl), NuvioTheme.colors.BackgroundCard))
         ) {
             Column(
                 modifier = Modifier
@@ -1815,29 +1836,27 @@ internal fun PlayerChoiceDialog(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     var internalFocused by remember { mutableStateOf(false) }
-                    Card(
+                    ArcOwnCard(
                         onClick = onInternalSelected,
                         modifier = Modifier
                             .weight(1f)
                             .focusRequester(focusRequester)
                             .onFocusChanged { internalFocused = it.isFocused },
-                        colors = CardDefaults.colors(
-                            containerColor = NuvioTheme.colors.BackgroundElevated,
-                            focusedContainerColor = NuvioTheme.colors.Secondary
-                        ),
+                        rest = NuvioTheme.colors.BackgroundElevated,
+                        focusedRest = NuvioTheme.colors.Secondary,
                         border = CardDefaults.border(
                             focusedBorder = Border(
                                 border = NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs),
                                 shape = RoundedCornerShape(NuvioTheme.radii.md)
                             )
                         ),
-                        shape = CardDefaults.shape(shape = RoundedCornerShape(NuvioTheme.radii.md)),
-                        scale = CardDefaults.scale(focusedScale = 1.05f)
-                    ) {
+                        shape = RoundedCornerShape(NuvioTheme.radii.md),
+                        scale = 1.05f
+                    ) { focusedInk ->
                         Text(
                             text = stringResource(R.string.stream_player_internal),
                             style = MaterialTheme.typography.titleMedium,
-                            color = if (internalFocused) NuvioTheme.colors.OnSecondary else NuvioTheme.colors.TextPrimary,
+                            color = focusedInk ?: (if (internalFocused) NuvioTheme.colors.OnSecondary else NuvioTheme.colors.TextPrimary),
                             modifier = Modifier
                                 .padding(horizontal = NuvioTheme.spacing.lg, vertical = 14.dp)
                                 .fillMaxWidth(),
@@ -1846,28 +1865,26 @@ internal fun PlayerChoiceDialog(
                     }
 
                     var externalFocused by remember { mutableStateOf(false) }
-                    Card(
+                    ArcOwnCard(
                         onClick = onExternalSelected,
                         modifier = Modifier
                             .weight(1f)
                             .onFocusChanged { externalFocused = it.isFocused },
-                        colors = CardDefaults.colors(
-                            containerColor = NuvioTheme.colors.BackgroundElevated,
-                            focusedContainerColor = NuvioTheme.colors.Secondary
-                        ),
+                        rest = NuvioTheme.colors.BackgroundElevated,
+                        focusedRest = NuvioTheme.colors.Secondary,
                         border = CardDefaults.border(
                             focusedBorder = Border(
                                 border = NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs),
                                 shape = RoundedCornerShape(NuvioTheme.radii.md)
                             )
                         ),
-                        shape = CardDefaults.shape(shape = RoundedCornerShape(NuvioTheme.radii.md)),
-                        scale = CardDefaults.scale(focusedScale = 1.05f)
-                    ) {
+                        shape = RoundedCornerShape(NuvioTheme.radii.md),
+                        scale = 1.05f
+                    ) { focusedInk ->
                         Text(
                             text = stringResource(R.string.stream_player_external),
                             style = MaterialTheme.typography.titleMedium,
-                            color = if (externalFocused) NuvioTheme.colors.OnSecondary else NuvioTheme.colors.TextPrimary,
+                            color = focusedInk ?: (if (externalFocused) NuvioTheme.colors.OnSecondary else NuvioTheme.colors.TextPrimary),
                             modifier = Modifier
                                 .padding(horizontal = NuvioTheme.spacing.lg, vertical = 14.dp)
                                 .fillMaxWidth(),

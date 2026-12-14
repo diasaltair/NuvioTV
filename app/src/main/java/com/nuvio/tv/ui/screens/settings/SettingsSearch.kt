@@ -19,12 +19,16 @@ internal data class SettingsSearchEntry(
     val layout: LayoutSection? = null,
     val integration: IntegrationSettingsSection? = null,
     val qualityRules: Boolean = false,
+    /** The row is on Atmosphere's own page, opened from Appearance's Atmosphere row. */
+    val atmosphere: Boolean = false,
     val modes: SettingsSearchModes = SettingsSearchModes.BOTH,
     val literalTitle: String? = null,
     val keywords: List<String> = emptyList(),
     val look: SettingsSearchLook = SettingsSearchLook.BOTH,
     /** The row only exists on a box with the memory for Atmosphere's background sound. */
-    val needsRoomForBackgroundSound: Boolean = false
+    val needsRoomForBackgroundSound: Boolean = false,
+    /** The row only exists while Simkl is connected. */
+    val needsSimkl: Boolean = false
 )
 
 internal fun SettingsSearchEntry.availableIn(isEssentialMode: Boolean): Boolean = when (modes) {
@@ -35,6 +39,8 @@ internal fun SettingsSearchEntry.availableIn(isEssentialMode: Boolean): Boolean 
 
 internal fun SettingsSearchEntry.fitsBox(roomForBackgroundSound: Boolean): Boolean =
     !needsRoomForBackgroundSound || roomForBackgroundSound
+
+internal fun SettingsSearchEntry.connectedFor(simklConnected: Boolean): Boolean = !needsSimkl || simklConnected
 
 internal fun SettingsSearchEntry.shownIn(isV2: Boolean): Boolean = when (look) {
     SettingsSearchLook.BOTH -> true

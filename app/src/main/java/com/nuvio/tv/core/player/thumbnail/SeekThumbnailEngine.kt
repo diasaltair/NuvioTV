@@ -25,6 +25,7 @@ import com.nuvio.tv.data.mediaserver.ServerThumbnailSource
 import com.nuvio.tv.ui.screens.player.ParallelRangeDataSource
 import com.nuvio.tv.ui.screens.player.SlowStartServer
 import dagger.hilt.android.EntryPointAccessors
+import com.nuvio.tv.data.repository.ArcHeartbeat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -119,7 +120,6 @@ object SeekThumbnails {
         ConnectionLedger.app.noteNothingPlays(false)
     }
 
-    val isOpenDeferred: Boolean get() = openDeferred
     private const val SPOOL_DIR = "spool"
     private const val MB = 1024L * 1024L
 
@@ -174,6 +174,17 @@ object SeekThumbnails {
             }
             field = value
         }
+
+    /** Arc itself is on screen (the activity is started); another app in front stops even the pass after the player. */
+    @Volatile var appInFront = true
+        set(value) {
+            if (field && !value) appLeftAt = SystemClock.elapsedRealtime()
+            field = value
+        }
+
+    /** When another app last came in front of Arc (elapsedRealtime), 0 = never. */
+    @Volatile var appLeftAt = 0L
+        private set
 
     /** When the player screen last went to the background (elapsedRealtime), 0 = never. */
     @Volatile var hostPausedAt = 0L
@@ -537,8 +548,6 @@ object SeekThumbnails {
         return true
     }
 
-    fun thumbFor(positionMs: Long): Bitmap? = shownFor(positionMs)?.bitmap
-
     /** MemAvailable the coverage pass needs while it is generating, else 0. Any thread. */
     fun memoryFloorBytes(): Long = session?.memoryFloorBytes() ?: 0L
 
@@ -552,6 +561,12 @@ object SeekThumbnails {
 
     /** Small boxes, 4K: coverage progress (0-99 %) for the paused hint, else null. */
     fun progressPercent(): Int? = if (server != null) null else session?.progressPercent()
+
+    /** One line for a playback report: what this title's thumbnails have done so far. Read only when a report is sent. */
+    fun stateLine(): String = when {
+        server != null -> "thumbnail_state source=media server"
+        else -> session?.stateLine() ?: "thumbnail_state session=none"
+    }
 
     /** What the player screen shows for "Generate thumbnails before play". Main-thread Compose state. */
     sealed class PrepareUi {
@@ -645,8 +660,6 @@ object SeekThumbnails {
         }
         s.startWatchingNow()
     }
-
-    fun exactThumb(positionMs: Long): Bitmap? = shownFor(positionMs)?.takeIf { it.exact }?.bitmap
 
     /**
      * A picture for the pane. [ptsMs] is its keyframe's time; [exact] is false for a nearby stand-in. [borrowed]: from
@@ -921,6 +934,8 @@ object SeekThumbnails {
         private val priorityRadius = if (fourK) 2 else 3
         /** False while 4K may not decode (playing on a small box); the pane reads it. */
         @Volatile private var decodeOpen = !fourK
+        /** Memory refusals since the last decode allowed to start. */
+        private val memoryRefusals = MemoryRefusals()
         @Volatile private var reserveHeld: PlaybackBufferReserve? = null
         private var reserveBlocked = false
         private var reserveSince = 0L
@@ -1470,13 +1485,17 @@ object SeekThumbnails {
             return lattice.isNotEmpty() && lattice.none { needs(st, it) }
         }
 
-        private fun inBackground(): Boolean = ForegroundGate.waits(hostResumed, afterPlayback)
+        private fun inBackground(): Boolean = ForegroundGate.waits(hostResumed, afterPlayback, appInFront)
 
         /** Worker only. Away from the player screen nothing is fetched or decoded, and the decoders' memory is given back. */
         private suspend fun awaitForeground() {
+            if (ForegroundGate.busy(afterPlayback, ArcHeartbeat.msSinceKey())) {
+                Log.i(TAG, "4K-C: someone is moving around Arc: thumbnails wait")
+                while (ForegroundGate.busy(afterPlayback, ArcHeartbeat.msSinceKey())) delay(500L)
+            }
             if (!inBackground()) return
             val now0 = SystemClock.elapsedRealtime()
-            val since = hostPausedAt.takeIf { it in 1..now0 } ?: now0
+            val since = (if (afterPlayback) appLeftAt else hostPausedAt).takeIf { it in 1..now0 } ?: now0
             Log.i(TAG, "app not in front: thumbnails wait")
             while (inBackground()) {
                 settleDecodes()
@@ -1703,8 +1722,13 @@ object SeekThumbnails {
 
         private fun reserveFunding(): Boolean {
             val r = reserveHeld ?: return false
+            if (pauseCapHoldsLoading() && MemoryGovernor.pausedHoldFunds()) return true
             return r.footprintBytes <= r.readAheadBudgetBytes - r.reservedBytes + 8L * MB
         }
+
+        /** Paused with the pause cap in force: playback's read-ahead cannot grow under a decode. */
+        private fun pauseCapHoldsLoading(): Boolean =
+            reserveIsPauseCap && !sampledPlaying && (reserveHeld?.reservedBytes ?: 0L) > 0L
 
         private fun naturalFundingFits(r: PlaybackBufferReserve): Boolean {
             val budget = r.readAheadBudgetBytes
@@ -1785,6 +1809,7 @@ object SeekThumbnails {
 
         fun notePriority(positionMs: Long) {
             pendingPriorityMs = positionMs
+            if (SystemClock.elapsedRealtime() - lastScrubAt > NEW_SCRUB_GAP_MS) memoryRefusals.newScrub(SystemClock.elapsedRealtime())
             lastScrubAt = SystemClock.elapsedRealtime()
             if (slotKeyframe.isEmpty()) return
             prioritySlot = slotOf(positionMs)
@@ -2167,7 +2192,8 @@ object SeekThumbnails {
             val appMem = hw && appMemory4K
             if (appMem && !lane.decoderFor(true).warm) releaseBeforeAppMemoryOpen()
             val verdict = if (appMem) appMemoryVerdict(idx.video.codec, lane.decoderFor(true).warm)
-                else afterHwClose(MemoryGovernor.allow(tier, decoderWarm = lane.decoderFor(hw).warm, funded = funded), tier)
+                else afterHwClose(MemoryGovernor.allow(tier, decoderWarm = lane.decoderFor(hw).warm, funded = funded,
+                    loadingHeld = pauseCapHoldsLoading()), tier)
             refusedForSwap = verdict.swapLow
             if (!verdict.allowed) return deferForMemory(verdict, tier, slot, priority, busy, funded, afterFetch = false)
             attempts[kf] = (attempts[kf] ?: 0) + 1
@@ -2209,7 +2235,8 @@ object SeekThumbnails {
             if (charge != tier) {
                 noteStrips(0)
                 val wholeFunded = MemoryGovernor.funded(busy, charge, reserveFunded, naturalFunded, screenHolds)
-                val whole = afterHwClose(MemoryGovernor.allow(charge, decoderWarm = lane.decoder.warm, funded = wholeFunded), charge)
+                val whole = afterHwClose(MemoryGovernor.allow(charge, decoderWarm = lane.decoder.warm, funded = wholeFunded,
+                    loadingHeld = pauseCapHoldsLoading()), charge)
                 if (!whole.allowed) {
                     keepForLater()
                     refusedForSwap = whole.swapLow
@@ -2226,6 +2253,7 @@ object SeekThumbnails {
             }
             val concurrent = decodeJobs.values.count { !it.result.isCompleted } + 1
             if (appMem) appMemoryHwUsed = true
+            memoryRefusals.reset()
             lane.acquire()
             // ATOMIC: the lane is always released, even when the session ends before the decode starts.
             val result = decodeScope.async(start = CoroutineStart.ATOMIC) {
@@ -2260,6 +2288,8 @@ object SeekThumbnails {
                 return Outcome.POSTPONED
             }
             laneChange(laneCtl.onMemoryRefused())
+            // The paused hint only reads the count on a tick, so the hold must bring one or a 0 % chip stays up.
+            if (memoryRefusals.refused(SystemClock.elapsedRealtime())) bumpTick()
             val close = MemoryGovernor.closesDecodersFor(verdict)
             if (verdict.swapLow) {
                 val paused = !sampledPlaying
@@ -3360,6 +3390,8 @@ object SeekThumbnails {
             if (ended || slotKeyframe.isEmpty()) return null
             // 4K that cannot decode right now and has nothing stored: no empty frame to fill, so no pane.
             if (!decodeOpen && store?.isEmpty() != false && borrow == null) return null
+            // Every decode refused for memory and nothing to show: an empty frame would only wait for nothing.
+            if (memoryRefusals.held(store?.isEmpty() != false && borrow == null, SystemClock.elapsedRealtime())) return null
             val v = index?.video ?: return null
             val size = ThumbGeometry.outputSize(v.width, v.height, 1, 1, v.displayAspect)
             // The crop was measured on stored pictures, whose size can differ from this estimate: apply it as fractions.
@@ -4703,12 +4735,17 @@ object SeekThumbnails {
                         nowMs = now, startedAtMs = prepareStartedAt, lastProgressAtMs = prepareLastProgressAt, leftS = left,
                         done = done, total = total, finished = coverageOver(),
                         rateLimited = sourceRateLimited || ConnectionLedger.app.budgetHolding(),
+                        lowRam = MemoryGovernor.isLowRam,
+                        memoryRefusals = giveUp.memoryRefusals,
+                        secondRefusalAtMs = giveUp.secondMemoryRefusalAtMs,
                     )
                     if (handover != null && advancePrepare(3, 5)) {
                         showPrepare(PrepareUi.Hidden)
                         withContext(Dispatchers.Main) { resumePlayerAfterPrepare() }
                         if (handover == PrepareHandover.Reason.RATE_LIMITED) {
                             Log.i(TAG, "prepare: source rate limited ($done/$total) - playing")
+                        } else if (handover == PrepareHandover.Reason.MEMORY) {
+                            Log.i(TAG, "prepare: box short of memory ($done/$total, ${giveUp.memoryRefusals} decodes refused) - playing")
                         } else {
                             Log.i(TAG, "prepare: source too slow ($done/$total, about $left s left, " +
                                 "${(now - prepareLastProgressAt) / 1000} s since the last one) - playing")
@@ -4717,6 +4754,7 @@ object SeekThumbnails {
                             PrepareHandover.Reason.RATE_LIMITED -> "rate limited"
                             PrepareHandover.Reason.STALLED -> "stalled"
                             PrepareHandover.Reason.HOPELESS -> "too slow"
+                            PrepareHandover.Reason.MEMORY -> "short of memory"
                         } + " at $done/$total")
                         return
                     }
@@ -4767,11 +4805,26 @@ object SeekThumbnails {
         fun memoryFloorBytes(): Long =
             if (ended || stoppedExternally || latticeFinished) 0L else MemoryGovernor.coverageFloorBytes(fourK)
 
+        fun stateLine(): String = buildString {
+            append("thumbnail_state made=").append(synchronized(recentMade) { madeSeq })
+            append(" stored=").append(runCatching { store?.slots()?.size }.getOrNull() ?: 0)
+            if (latticeTotal > 0) append(" coverage=").append(latticeDone).append('/').append(latticeTotal)
+            append(" fourK=").append(fourK).append(" finished=").append(latticeFinished).append(" ended=").append(ended)
+            append(" memoryRefusals=").append(giveUp.memoryRefusals)
+            giveUp.lastMemoryRefusal?.let { append(" (last: ").append(it).append(')') }
+            append(" fetchFailures=").append(giveUp.fetchFailures)
+            giveUp.lastFetchError?.let { append(" (last: ").append(it).append(')') }
+            append(" noConnection=").append(giveUp.noConnection).append(" rateLimited=").append(giveUp.rateLimits)
+            append(" decodeFailures=").append(giveUp.decodeFailures)
+            append(" decoder=").append(ThumbNative.state())
+            append(" memory=").append(runCatching { MemoryGovernor.memoryNote() }.getOrDefault("unknown"))
+        }
+
         fun progressPercent(): Int? {
             if (!fourK || MemoryGovernor.isStrongBox || ended || latticeFinished) return null
             val total = latticeTotal
             if (total <= 0) return null
-            return (latticeDone * 100 / total).coerceIn(0, 99)
+            return memoryRefusals.progress(latticeDone, total, SystemClock.elapsedRealtime())
         }
 
         private suspend fun samplePlayer(): PlayerState? = withContext(Dispatchers.Main) {
@@ -4854,4 +4907,49 @@ object SeekThumbnails {
             runCatching { spoolDir.deleteRecursively() }
         }
     }
+}
+
+/** Refusals in a row, five seconds apart, after which a pass with nothing stored reads as held, not under way. */
+internal const val MEMORY_HELD_REFUSALS = 3
+internal const val MEMORY_HELD_SPAN_MS = 10_000L
+private const val NEW_SCRUB_GAP_MS = 5_000L
+
+internal fun heldForMemory(nothingStored: Boolean, refusedRun: Int, refusingForMs: Long): Boolean =
+    nothingStored && refusedRun >= MEMORY_HELD_REFUSALS && refusingForMs >= MEMORY_HELD_SPAN_MS
+
+/** A new scrub starts the count again only when memory has not refused a decode for this long. */
+internal const val MEMORY_HELD_FORGET_MS = 60_000L
+
+internal class MemoryRefusals {
+    @Volatile private var run = 0
+    @Volatile private var firstAt = 0L
+    @Volatile private var lastAt = 0L
+
+    /** True when this refusal is the one that makes the run read as held. */
+    fun refused(nowMs: Long): Boolean {
+        val before = run >= MEMORY_HELD_REFUSALS && lastAt - firstAt >= MEMORY_HELD_SPAN_MS
+        if (run == 0) firstAt = nowMs
+        run++
+        lastAt = nowMs
+        return !before && run >= MEMORY_HELD_REFUSALS && nowMs - firstAt >= MEMORY_HELD_SPAN_MS
+    }
+
+    fun reset() {
+        run = 0
+    }
+
+    /** Memory still refusing keeps the hold, so each short seek does not bring the empty frame back. */
+    fun newScrub(nowMs: Long) {
+        if (nowMs - lastAt >= MEMORY_HELD_FORGET_MS) run = 0
+    }
+
+    fun held(nothingStored: Boolean, nowMs: Long): Boolean = heldForMemory(nothingStored, run, nowMs - firstAt)
+
+    fun progress(done: Int, total: Int, nowMs: Long): Int? = thumbProgressPercent(done, total, run, nowMs - firstAt)
+}
+
+/** Null hides the chip: a 0 % that only memory holds back would never move. */
+internal fun thumbProgressPercent(done: Int, total: Int, refusedRun: Int, refusingForMs: Long): Int? {
+    if (total <= 0 || heldForMemory(done == 0, refusedRun, refusingForMs)) return null
+    return (done * 100 / total).coerceIn(0, 99)
 }

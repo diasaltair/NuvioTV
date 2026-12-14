@@ -51,7 +51,7 @@ enum class FormatVerdict { PLAYED, PLAYED_SLOW, PLAYED_MPV, CONFIRMED, NOT_AS_EX
 
 enum class DolbyVisionRoute { NATIVE_FEL, CONVERTED, STRIPPED }
 
-enum class FormatSettingNote { TUNNELING, MAIN_PLAYER_USED, AUDIO_OFF, NO_PASSTHROUGH, FORCE_AC3, DV_MODE, DV5_CONVERT, HDR10_PLUS_STRIPPED, CLOSED_APP_LAST_RUN, DV_CLIP_NOT_JUDGED }
+enum class FormatSettingNote { TUNNELING, MAIN_PLAYER_USED, AUDIO_OFF, NO_PASSTHROUGH, FORCE_AC3, DV_MODE, DV5_CONVERT, HDR10_PLUS_STRIPPED, CLOSED_APP_LAST_RUN, DV_CLIP_NOT_JUDGED, AV1_LOW_MEMORY }
 
 data class FormatCheckSettings(
     val tunneling: Boolean = false,
@@ -64,8 +64,52 @@ data class FormatCheckSettings(
     /** Formats switched off in manual audio mode. Empty on Automatic. */
     val manualAudioOff: Set<AudioRoute> = emptySet(),
     /** What the box says it can't send on. Empty when it doesn't say. */
-    val boxDenies: Set<AudioRoute> = emptySet()
+    val boxDenies: Set<AudioRoute> = emptySet(),
+    val av1Box: Av1BoxFacts? = null
 )
+
+data class Av1BoxFacts(val totalMem: Long, val lowRamDevice: Boolean, val hardwareAv1: Boolean)
+
+/**
+ * A small box without a hardware AV1 decoder hands the AV1 that dav1d leaves out (10-bit, or above 1080p) to MPV's
+ * software decoder, which needs more memory than such a box has. Those clips are left out there.
+ */
+object FormatCheckSmallBoxAv1 {
+    val clipIds = setOf("fc05", "fc06", "fc10", "fc11", "fc25", "fc26", "fc27")
+
+    fun applies(box: Av1BoxFacts?): Boolean = box != null && !box.hardwareAv1 &&
+        (box.lowRamDevice || com.nuvio.tv.core.player.BufferSizing.isOneGbBox(box.totalMem, box.lowRamDevice))
+
+    fun skips(clip: FormatClip, settings: FormatCheckSettings): Boolean = clip.id in clipIds && applies(settings.av1Box)
+
+    fun result(clipId: String) = ClipResult(
+        clipId = clipId,
+        verdict = FormatVerdict.NOT_TESTED,
+        settingNotes = listOf(FormatSettingNote.AV1_LOW_MEMORY)
+    )
+
+    fun line(clipId: String, box: Av1BoxFacts) =
+        "fc_skipped clip=$clipId reason=av1_low_memory ramMb=${box.totalMem / (1024L * 1024L)} " +
+            "lowRam=${box.lowRamDevice} hwAv1=${box.hardwareAv1}"
+}
+
+/**
+ * A 1 GB box (or one Android marks low on memory) runs out of memory on 4K clips and on the switch to MPV that a clip
+ * the main player can't play gets: one such jump ended Arc on a 930 MB TV mid-run. There the 4K clips are left out
+ * and a clip the main player can't play is not handed to MPV; both show as skipped, not failed.
+ */
+object FormatCheckOneGbBox {
+    /** A box Android itself marks low on memory counts too, whatever its size, as for the AV1 rule above. */
+    fun applies(box: Av1BoxFacts?): Boolean = box != null &&
+        (box.lowRamDevice || com.nuvio.tv.core.player.BufferSizing.isOneGbBox(box.totalMem, box.lowRamDevice))
+
+    fun is4K(clip: FormatClip): Boolean = Regex("""\b4K|2160p""").containsMatchIn(clip.label)
+
+    fun skips(clip: FormatClip, settings: FormatCheckSettings): Boolean = is4K(clip) && applies(settings.av1Box)
+
+    fun line(clipId: String, box: Av1BoxFacts, reason: String) =
+        "fc_skipped clip=$clipId reason=$reason ramMb=${box.totalMem / (1024L * 1024L)} lowRam=${box.lowRamDevice}"
+}
 
 /** Which of the box's current settings affect a clip's result. */
 object FormatCheckSettingNotes {
@@ -95,6 +139,8 @@ data class ClipObservation(
     val decoder: String? = null,
     val droppedFrames: Int = 0,
     val movedToMpv: Boolean = false,
+    /** The main player could not play it and a 1 GB box's run does not hand it to MPV. */
+    val mpvSkippedLowMemory: Boolean = false,
     val passthrough: Boolean? = null,
     val dolbyVisionRoute: DolbyVisionRoute? = null
 )
@@ -130,7 +176,8 @@ object FormatCheckVerdicts {
 
     /** Notes that replace the verdict's own reason on the result row. */
     fun replacesReason(note: FormatSettingNote) =
-        note == FormatSettingNote.CLOSED_APP_LAST_RUN || note == FormatSettingNote.DV_CLIP_NOT_JUDGED
+        note == FormatSettingNote.CLOSED_APP_LAST_RUN || note == FormatSettingNote.DV_CLIP_NOT_JUDGED ||
+            note == FormatSettingNote.AV1_LOW_MEMORY
 
     fun of(observation: ClipObservation, audioOnly: Boolean = false, dolbyVision: Boolean = false): FormatVerdict = when {
         !observation.firstFrame -> FormatVerdict.FAILED
@@ -165,9 +212,13 @@ object FormatCheckVerdicts {
 }
 
 object FormatCheckRetest {
-    /** Clips to test again, in catalogue order. A clip that closed the app last time stays out. */
+    /** Clips to test again, in catalogue order. A clip that closed the app last time, or that this box leaves out, stays out. */
     fun clipsToRetest(results: List<ClipResult>): Set<String> = results
-        .filter { FormatCheckVerdicts.canTestAgain(it.verdict) && FormatSettingNote.CLOSED_APP_LAST_RUN !in it.settingNotes }
+        .filter {
+            FormatCheckVerdicts.canTestAgain(it.verdict) &&
+                FormatSettingNote.CLOSED_APP_LAST_RUN !in it.settingNotes &&
+                FormatSettingNote.AV1_LOW_MEMORY !in it.settingNotes
+        }
         .map { it.clipId }
         .toSet()
 

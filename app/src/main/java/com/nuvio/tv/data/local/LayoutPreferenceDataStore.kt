@@ -52,6 +52,16 @@ import kotlinx.coroutines.flow.stateIn
 import javax.inject.Inject
 import javax.inject.Singleton
 
+enum class DetailButtonLabels {
+    ALWAYS,
+    ON_FOCUS;
+
+    companion object {
+        fun from(stored: String?): DetailButtonLabels =
+            entries.firstOrNull { it.name == stored } ?: ALWAYS
+    }
+}
+
 @Singleton
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class LayoutPreferenceDataStore @Inject constructor(
@@ -106,6 +116,8 @@ class LayoutPreferenceDataStore @Inject constructor(
     private val focusedPosterBackdropTrailerEnabledKey = booleanPreferencesKey("focused_poster_backdrop_trailer_enabled")
     private val focusedPosterBackdropTrailerMutedKey = booleanPreferencesKey("focused_poster_backdrop_trailer_muted")
     private val focusedPosterBackdropTrailerLogoKey = booleanPreferencesKey("focused_poster_backdrop_trailer_logo")
+    private val titlesAsTextKey = booleanPreferencesKey("titles_as_text")
+    private val titleTextSizeKey = stringPreferencesKey("title_text_size")
     private val focusedPosterBackdropTrailerPlaybackTargetKey =
         stringPreferencesKey("focused_poster_backdrop_trailer_playback_target")
     private val posterCardWidthDpKey = intPreferencesKey("poster_card_width_dp")
@@ -129,12 +141,14 @@ class LayoutPreferenceDataStore @Inject constructor(
     private val heroDescriptionAutoScrollEnabledKey = booleanPreferencesKey("hero_description_auto_scroll_enabled")
     private val episodeOptionsOverlayStyleKey = stringPreferencesKey("episode_options_overlay_style")
     private val episodeSynopsisUnderRowKey = booleanPreferencesKey("episode_synopsis_under_row")
+    private val detailButtonLabelsKey = stringPreferencesKey("detail_button_labels")
     private val homeImdbRatingsVisibilityKey = stringPreferencesKey("home_imdb_ratings_visibility")
     private val detailImdbRatingsVisibilityKey = stringPreferencesKey("detail_imdb_ratings_visibility")
     private val useEpisodeThumbnailsInCwKey = booleanPreferencesKey("use_episode_thumbnails_in_cw")
     private val continueWatchingEnabledKey = booleanPreferencesKey("continue_watching_enabled")
     private val continueWatchingCardStyleKey = stringPreferencesKey("continue_watching_card_style")
     private val showUnairedNextUpKey = booleanPreferencesKey("show_unaired_next_up")
+    private val showLibraryBadgeKey = booleanPreferencesKey("show_library_badge")
     private val nextUpFromFurthestEpisodeKey = booleanPreferencesKey("next_up_from_furthest_episode")
     private val blurContinueWatchingNextUpKey = booleanPreferencesKey("blur_continue_watching_next_up")
     private val cwEpisodesLeftEnabledKey = booleanPreferencesKey("cw_episodes_left_enabled")
@@ -335,6 +349,13 @@ class LayoutPreferenceDataStore @Inject constructor(
         prefs[focusedPosterBackdropTrailerLogoKey] ?: true
     }
 
+    val titleTextPrefs: Flow<com.nuvio.tv.ui.components.TitleTextPrefs> = profileFlow { prefs ->
+        com.nuvio.tv.ui.components.TitleTextPrefs(
+            asText = prefs[titlesAsTextKey] ?: false,
+            size = com.nuvio.tv.ui.components.TitleTextSize.fromKey(prefs[titleTextSizeKey])
+        )
+    }
+
     val focusedPosterBackdropTrailerPlaybackTarget: Flow<FocusedPosterTrailerPlaybackTarget> =
         profileFlow { prefs ->
             val stored = prefs[focusedPosterBackdropTrailerPlaybackTargetKey]
@@ -413,6 +434,10 @@ class LayoutPreferenceDataStore @Inject constructor(
         prefs[episodeSynopsisUnderRowKey] ?: true
     }
 
+    val detailButtonLabels: Flow<DetailButtonLabels> = profileFlow { prefs ->
+        DetailButtonLabels.from(prefs[detailButtonLabelsKey])
+    }
+
     val homeImdbRatingsVisibility: Flow<HomeImdbRatingsVisibility> = profileFlow { prefs ->
         val stored = prefs[homeImdbRatingsVisibilityKey] ?: HomeImdbRatingsVisibility.SHOW_ALL.name
         runCatching { HomeImdbRatingsVisibility.valueOf(stored) }
@@ -432,6 +457,10 @@ class LayoutPreferenceDataStore @Inject constructor(
 
     val showUnairedNextUp: Flow<Boolean> = profileFlow { prefs ->
         prefs[showUnairedNextUpKey] ?: true
+    }
+
+    val showLibraryBadge: Flow<Boolean> = profileFlow { prefs ->
+        prefs[showLibraryBadgeKey] ?: true
     }
 
     val nextUpFromFurthestEpisode: StateFlow<Boolean> = profileFlow { prefs ->
@@ -762,6 +791,14 @@ class LayoutPreferenceDataStore @Inject constructor(
         }
     }
 
+    suspend fun setTitlesAsText(enabled: Boolean) {
+        store().edit { prefs -> prefs[titlesAsTextKey] = enabled }
+    }
+
+    suspend fun setTitleTextSize(size: com.nuvio.tv.ui.components.TitleTextSize) {
+        store().edit { prefs -> prefs[titleTextSizeKey] = size.key }
+    }
+
     suspend fun setFocusedPosterBackdropTrailerPlaybackTarget(
         target: FocusedPosterTrailerPlaybackTarget
     ) {
@@ -893,6 +930,12 @@ class LayoutPreferenceDataStore @Inject constructor(
         }
     }
 
+    suspend fun setDetailButtonLabels(labels: DetailButtonLabels) {
+        store().edit { prefs ->
+            prefs[detailButtonLabelsKey] = labels.name
+        }
+    }
+
     suspend fun setHomeImdbRatingsVisibility(visibility: HomeImdbRatingsVisibility) {
         store().edit { prefs ->
             prefs[homeImdbRatingsVisibilityKey] = visibility.name
@@ -926,6 +969,12 @@ class LayoutPreferenceDataStore @Inject constructor(
     suspend fun setShowUnairedNextUp(enabled: Boolean) {
         store().edit { prefs ->
             prefs[showUnairedNextUpKey] = enabled
+        }
+    }
+
+    suspend fun setShowLibraryBadge(enabled: Boolean) {
+        store().edit { prefs ->
+            prefs[showLibraryBadgeKey] = enabled
         }
     }
 

@@ -80,10 +80,11 @@ fun V2PlayerControls(
     onSkipAnchorChanged: (Dp) -> Unit,
     actions: V2PlayerActions,
     reportCodeVisible: Boolean,
-    playerBadges: List<PlayerBadge> = emptyList()
+    playerBadges: List<PlayerBadge> = emptyList(),
+    onTitleBlockChanged: (ControlsTitleBlock?) -> Unit = {}
 ) {
     val deck = LocalV2Appearance.current?.playerChromeStyle != PlayerChromeStyle.INVISIBLE
-    val cinematicGlass = LocalV2Appearance.current?.visualStyle == VisualStyle.CINEMATIC_GLASS
+    val cinematicGlass = LocalV2Appearance.current?.visualStyle?.blursPage == true
     val density = LocalDensity.current
     val view = LocalView.current
     val utilities = buildList {
@@ -115,13 +116,14 @@ fun V2PlayerControls(
         Column(Modifier.align(Alignment.BottomCenter)
             .padding(start = 32.dp, end = 32.dp, bottom = 24.dp)
             .fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (uiState.activeSkipInterval == null) Column(Modifier.hideUnderSeekThumbnails(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (uiState.activeSkipInterval == null) Column(Modifier.hideUnderSeekThumbnails().reportControlsTitleBlock(onTitleBlockChanged),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val title = uiState.contentName ?: uiState.title
                 var logoFailed by remember(uiState.logo) { mutableStateOf(false) }
-                if (!uiState.logo.isNullOrBlank() && !logoFailed) {
+                if (!uiState.logo.isNullOrBlank() && !logoFailed && !com.nuvio.tv.ui.components.titlesAsText()) {
                     AsyncImage(uiState.logo, title, Modifier.padding(start = 12.dp).sizeIn(maxWidth = 240.dp, maxHeight = 54.dp),
                         contentScale = ContentScale.Fit, alignment = Alignment.CenterStart, onError = { logoFailed = true })
-                } else Text(title, color = Color.White, style = MaterialTheme.typography.titleMedium,
+                } else Text(title, color = Color.White, style = com.nuvio.tv.ui.components.titleStyle(MaterialTheme.typography.titleMedium),
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 12.dp))
                 PlayerSecondaryMetadata(uiState, Modifier.padding(start = 12.dp), rememberCurrentChapter(viewModel, uiState.chapters))
                 if (playerBadges.isNotEmpty()) PlayerBadges(playerBadges, Modifier.padding(start = 12.dp))
@@ -141,8 +143,9 @@ fun V2PlayerControls(
                 Spacer(Modifier.height(if (deck) 8.dp else 16.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    V2TransportButton(if (uiState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        stringResource(if (uiState.isPlaying) R.string.player_pill_pause else R.string.player_pill_play),
+                    val canPause = uiState.isPlaying || uiState.isExoBufferingWithPlayIntent
+                    V2TransportButton(if (canPause) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        stringResource(if (canPause) R.string.player_pill_pause else R.string.player_pill_play),
                         playFocus, progressFocus, deck, actions.playPause, actions)
                     V2TransportButton(Icons.Default.RestartAlt, stringResource(R.string.player_pill_restart),
                         focus.target(V2PlayerControl.RESTART), progressFocus, false, actions.seekToStart, actions)
@@ -173,7 +176,7 @@ internal fun V2StyledTransportButton(icon: ImageVector, label: String, requester
     progress: FocusRequester?, labelled: Boolean, onClick: () -> Unit, onInteraction: () -> Unit, onDown: (() -> Unit)?, modifier: Modifier = Modifier) {
     var focused by remember { mutableStateOf(false) }
     val shape = if (labelled) RoundedCornerShape(9.dp) else CircleShape
-    val solidPrimary = labelled && LocalV2Appearance.current?.visualStyle != VisualStyle.CINEMATIC_GLASS
+    val solidPrimary = labelled && LocalV2Appearance.current?.visualStyle?.blursPage != true
     Button(onClick, modifier = modifier.height(42.dp)
         .then(if (!labelled) Modifier.width(42.dp) else Modifier)
         .then(if (requester != null) Modifier.focusRequester(requester) else Modifier)

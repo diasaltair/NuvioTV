@@ -21,13 +21,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -51,6 +46,10 @@ import com.nuvio.tv.ui.v2.atmosphere.AtmosphereGreeting
 import com.nuvio.tv.ui.v2.atmosphere.LocalAtmosphere
 import com.nuvio.tv.ui.v2.atmosphere.rememberAtmosphere
 import com.nuvio.tv.ui.v2.atmosphere.rememberAtmosphereGrade
+import com.nuvio.tv.ui.v2.atmosphere.rememberAtmosphereQuiet
+import com.nuvio.tv.ui.v2.atmosphere.textRes
+import com.nuvio.tv.ui.v2.components.arcControlLine
+import com.nuvio.tv.ui.v2.components.arcPageColor
 
 @StringRes
 internal fun AtmosphereTheme.aboutRes(southern: Boolean): Int = when (this) {
@@ -88,12 +87,12 @@ internal fun AtmosphereSamplePreview(
     )
     val southern = scene?.active?.southern ?: true
     val shape = settingsGroupShape()
-    val ground = NuvioTheme.colors.Background
+    val ground = arcPageColor(NuvioTheme.colors.Background)
     BoxWithConstraints(
         modifier
             .clip(shape)
             .background(ground)
-            .border(NuvioTheme.spacing.hairline, NuvioTheme.colors.Border, shape)
+            .border(NuvioTheme.spacing.hairline, arcControlLine(NuvioTheme.colors.Border), shape)
     ) {
         val screen = LocalDensity.current
         val screenWidth = LocalWindowInfo.current.containerSize.width.coerceAtLeast(1)
@@ -113,6 +112,15 @@ internal fun AtmosphereSamplePreview(
             }
             SampleHomePage()
         }
+        val type = MaterialTheme.typography
+        val captionPx = with(screen) {
+            listOf(type.labelLarge, type.bodySmall, type.bodySmall).sumOf { style ->
+                (if (style.lineHeight.isSp) style.lineHeight else style.fontSize * 1.3f).toPx().toDouble()
+            } + (NuvioTheme.spacing.sm * 2).toPx()
+        }
+        // A small sample (large interface scale, long translations) has no room for the description: it would lie
+        // over the sample's own rows.
+        val roomy = captionPx <= constraints.maxHeight * CAPTION_SHARE
         Row(
             modifier = Modifier
                 .align(Alignment.BottomStart)
@@ -130,20 +138,26 @@ internal fun AtmosphereSamplePreview(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = stringResource(theme.aboutRes(southern)),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = NuvioTheme.colors.TextSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (roomy) {
+                    Text(
+                        text = stringResource(theme.aboutRes(southern)),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NuvioTheme.colors.TextSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
+            val quiet = rememberAtmosphereQuiet(scene?.active)
             Text(
-                text = stringResource(R.string.atmosphere_try_hint, AtmosphereTryOut.SECONDS),
+                text = quiet?.let { stringResource(it.textRes()) } ?: stringResource(R.string.atmosphere_try_hint, AtmosphereTryOut.SECONDS),
                 style = MaterialTheme.typography.bodySmall,
-                color = NuvioTheme.colors.TextSecondary,
+                color = if (quiet != null) NuvioTheme.colors.TextPrimary else NuvioTheme.colors.TextSecondary,
                 textAlign = TextAlign.End,
-                maxLines = 2,
+                maxLines = when {
+                    quiet != null -> if (roomy) 4 else 2
+                    else -> if (roomy) 2 else 1
+                },
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
@@ -156,20 +170,12 @@ internal fun AtmosphereSamplePreview(
 private fun SampleHomePicture() {
     val grade = rememberAtmosphereGrade()
     val colors = NuvioTheme.colors
-    val picture = lerp(colors.Background, colors.TextPrimary, 0.22f)
+    val picture = lerp(colors.Background, colors.TextPrimary, SAMPLE_PICTURE_LIGHTNESS)
     val ground = colors.Background
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Canvas(Modifier.fillMaxSize()) {
         drawRect(picture, colorFilter = grade)
-        val textSide = listOf(ground.copy(alpha = 0.7f), Color.Transparent)
-        drawRect(
-            Brush.horizontalGradient(
-                if (rtl) textSide.reversed() else textSide,
-                startX = if (rtl) size.width * 0.4f else 0f,
-                endX = if (rtl) size.width else size.width * 0.6f
-            )
-        )
-        drawRect(Brush.verticalGradient(listOf(Color.Transparent, ground.copy(alpha = 0.85f)), startY = size.height * 0.45f))
+        drawSampleFades(ground, rtl)
     }
 }
 
@@ -189,28 +195,9 @@ private fun SampleHomePage() {
                 .padding(start = edge, top = maxHeight * 0.19f)
         )
         Canvas(Modifier.fillMaxSize()) {
-            val start = edge.toPx()
-            val bar = CornerRadius(barRadius.toPx())
-            val card = CornerRadius(cardRadius.toPx())
-            fun block(x: Float, y: Float, w: Float, h: Float, alpha: Float, radius: CornerRadius) = drawRoundRect(
-                color = ink.copy(alpha = alpha),
-                topLeft = Offset(if (rtl) size.width - x - w else x, y),
-                size = Size(w, h),
-                cornerRadius = radius
-            )
-            block(start, size.height * 0.27f, size.width * 0.19f, size.height * 0.022f, 0.55f, bar)
-            block(start, size.height * 0.315f, size.width * 0.33f, size.height * 0.042f, 0.9f, bar)
-            block(start, size.height * 0.385f, size.width * 0.25f, size.height * 0.016f, 0.35f, bar)
-            block(start, size.height * 0.413f, size.width * 0.22f, size.height * 0.016f, 0.25f, bar)
-            val cardWidth = size.width * 0.15f
-            val cardHeight = cardWidth * 9f / 16f
-            val step = cardWidth + size.width * 0.014f
-            repeat(6) { block(start + it * step, size.height * 0.58f, cardWidth, cardHeight, if (it == 0) 0.3f else 0.16f, card) }
-            repeat(6) { block(start + it * step, size.height * 0.8f, cardWidth, cardHeight, 0.1f, card) }
-            focusedCard(ring, ringWidth.toPx(), if (rtl) size.width - start - cardWidth else start, size.height * 0.58f, cardWidth, cardHeight, card)
+            drawSampleHome(ink, ring, ringWidth.toPx(), cardRadius.toPx(), barRadius.toPx(), edge.toPx(), rtl)
         }
     }
 }
 
-private fun DrawScope.focusedCard(ring: Brush, width: Float, x: Float, y: Float, w: Float, h: Float, radius: CornerRadius) =
-    drawRoundRect(brush = ring, topLeft = Offset(x, y), size = Size(w, h), cornerRadius = radius, style = Stroke(width))
+private const val CAPTION_SHARE = 0.38f
