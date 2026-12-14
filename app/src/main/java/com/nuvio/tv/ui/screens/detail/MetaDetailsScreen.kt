@@ -3168,32 +3168,52 @@ private fun MetaDetailsContent(
                             ) {
                                 PanelEyebrow(text = stringResource(R.string.detail_eyebrow_episodes))
                             }
-                            Box(
-                                modifier = Modifier
-                                    .onSizeChanged { seasonTabsHeightPx = it.height }
-                                    .bringIntoViewResponder(detailRowBringIntoViewResponder)
-                                    .onPreviewKeyEvent { event ->
-                                        val native = event.nativeKeyEvent
-                                        native.keyCode == KeyEvent.KEYCODE_DPAD_UP &&
-                                            native.action == KeyEvent.ACTION_DOWN &&
-                                            native.repeatCount == 0 &&
-                                            focusHeroFromOffscreen()
-                                    }
-                            ) {
-                            SeasonTabs(
-                                seasons = seasons,
-                                selectedSeason = selectedSeason,
-                                onSeasonSelected = { season ->
-                                    dismissReturnEpisodeFocus()
-                                    onSeasonSelected(season)
-                                },
-                                onSeasonLongPress = { seasonOptionsDialogSeason = it },
-                                selectedTabFocusRequester = selectedSeasonFocusRequester,
-                                upFocusRequester = heroPlayFocusRequester,
-                                downFocusRequester = seasonDownFocusRequester,
-                                isFocusEnabled = pendingRestoreType != RestoreTarget.EPISODE,
-                                posterStyle = seasonPosterStyle
-                            )
+                    ) {
+                        SeasonTabs(
+                            seasons = seasons,
+                            selectedSeason = selectedSeason,
+                            onSeasonSelected = { season ->
+                                dismissReturnEpisodeFocus()
+                                onSeasonSelected(season)
+                            },
+                            onSeasonLongPress = { seasonOptionsDialogSeason = it },
+                            selectedTabFocusRequester = selectedSeasonFocusRequester,
+                            upFocusRequester = heroPlayFocusRequester,
+                            downFocusRequester = seasonDownFocusRequester,
+                            isFocusEnabled = pendingRestoreType != RestoreTarget.EPISODE,
+                            posterStyle = seasonPosterStyle
+                        )
+                    }
+                }
+            }
+            if (showEpisodesRow) {
+                item(key = "episodes", contentType = "episodes") {
+                    val seasonOrder = remember(seasons) { seasonTabOrder(seasons) }
+                    AnimatedContent(
+                        targetState = SeasonEpisodes(selectedSeason, episodesForSeason),
+                        contentKey = { it.season },
+                        transitionSpec = {
+                            val from = seasonOrder.indexOf(initialState.season)
+                            val to = seasonOrder.indexOf(targetState.season)
+                            val direction = if (to >= from) 1 else -1
+                            val enter = slideInHorizontally(NuvioMotion.mediumTween()) { width -> direction * width / 4 } +
+                                fadeIn(NuvioMotion.mediumTween())
+                            val exit = slideOutHorizontally(NuvioMotion.mediumTween()) { width -> -direction * width / 4 } +
+                                fadeOut(NuvioMotion.focusTween())
+                            enter togetherWith exit using SizeTransform(clip = false)
+                        },
+                        label = "seasonEpisodesSwitch"
+                    ) { rowState ->
+                        // The outgoing season's row stays composed while it animates out; keep it out of
+                        // focus, restore and scroll handling so it can't act on the new season's state.
+                        val isCurrentRow = rowState.season == selectedSeason
+                        val rowSeason = rowState.season
+                        val rowEpisodes = rowState.episodes
+                        val rowEpisodeFocusRequesters = if (isCurrentRow) {
+                            seasonEpisodeFocusRequesters
+                        } else {
+                            remember(rowSeason) {
+                                episodeFocusRequestersBySeason.getOrPut(rowSeason) { mutableMapOf() }
                             }
                         }
                     }

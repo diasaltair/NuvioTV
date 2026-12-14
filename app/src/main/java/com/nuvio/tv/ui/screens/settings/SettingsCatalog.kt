@@ -11,8 +11,10 @@ internal enum class SettingsRailGroup {
 }
 
 internal enum class SettingsCategory(val group: SettingsRailGroup) {
-    SEARCH(SettingsRailGroup.FIND),
+    SEARCH(SettingsRailGroup.YOU),
     ACCOUNT(SettingsRailGroup.YOU),
+    // Profiles & Sync: Nuvio's profiles, sync to other devices and backups on one page.
+    SHARING(SettingsRailGroup.YOU),
     PROFILES(SettingsRailGroup.YOU),
     APPEARANCE(SettingsRailGroup.LOOK),
     LAYOUT(SettingsRailGroup.LOOK),
@@ -43,9 +45,10 @@ internal fun visibleSettingsCategories(
     reportsAvailable: Boolean = false
 ): List<SettingsCategory> = SettingsCategory.entries.filter { category ->
     when (category) {
-        SettingsCategory.ACCOUNT,
-        SettingsCategory.PROFILES,
-        SettingsCategory.BACKUP -> isPrimaryProfile
+        SettingsCategory.ACCOUNT -> isPrimaryProfile
+        // Manage Profiles lives on Profiles & Sync now.
+        SettingsCategory.PROFILES -> false
+        SettingsCategory.WATCH_PARTY -> isWatchPartyAvailable
         SettingsCategory.DEBUG -> isDebugBuild && !isEssentialMode
         SettingsCategory.EXPERIENCE -> false
         SettingsCategory.SCOUT -> com.nuvio.tv.domain.model.ScoutFeature.available

@@ -9,6 +9,7 @@ import com.nuvio.tv.livetv.data.LiveTvPreferences
 import com.nuvio.tv.livetv.model.LiveTvSettings
 import com.nuvio.tv.livetv.model.LiveUserState
 import com.nuvio.tv.livetv.parental.ParentalControls
+import com.nuvio.tv.ui.util.localizedGenreLabel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -256,8 +257,8 @@ class OnDemandViewModel @Inject constructor(
 
     /** The grid layout's header: "On Demand - <playlist>", for the title you're on. */
     val homeHeader: StateFlow<String> = kotlinx.coroutines.flow.combine(focusedPlaylist, playlistNames) { id, names ->
-        id?.let { names[it] }?.takeIf { it.isNotBlank() }?.let { "On Demand - $it" } ?: "On Demand"
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, "On Demand")
+        id?.let { names[it] }?.takeIf { it.isNotBlank() }?.let { str(R.string.iptv_od_header_playlist, it) } ?: str(R.string.iptv_od_header)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, str(R.string.iptv_od_header))
 
     private var groupLabels: Pair<VodGroupNames, Map<String, String>>? = null
 
@@ -882,7 +883,8 @@ class OnDemandViewModel @Inject constructor(
             // look empty ("Nothing to show yet").
             if (generation != homeGeneration) return@launch
             _home.value = withGroupLabels(VodHomeState(rows = rows, groups = entries, loading = rows.isEmpty() && pending.isNotEmpty(), pendingKinds = pending,
-                tidy = tidyOn, collections = collections, emptyFolders = emptyFolders()), labels)
+                availableKinds = visible.mapTo(mutableSetOf()) { it.kind },
+                tidy = tidyOn, tidyKnown = true, collections = collections, emptyFolders = emptyFolders()), labels)
             if (generation != homeGeneration) return@launch
             // Only a screenful per tab initially. Each completed row is published; more
             // groups follow the focused row instead of loading hundreds before first paint.
@@ -956,6 +958,7 @@ class OnDemandViewModel @Inject constructor(
     private suspend fun buildTidy(visible: List<VodCategory>): TidyBuild {
         val kinds = VodKind.entries.filter { k -> visible.any { it.kind == k } }
         val folderNames = LinkedHashMap<String, String>()
+        val folderCounts = HashMap<String, Int>()
         val groups = ArrayList<VodCategory>()
         val extra = HashMap<String, String>()
         val trendRows = HashMap<VodKind, TidyViewSource.TrendRow>()
@@ -991,7 +994,10 @@ class OnDemandViewModel @Inject constructor(
         val lang = com.nuvio.tv.LocaleCache.localeTag.takeIf { it != com.nuvio.tv.LocaleCache.UNSET && it.isNotBlank() }
             ?: java.util.Locale.getDefault().toLanguageTag()
         val local = tidyTry { tidy.genreNames(lang) } ?: emptyMap()
-        fun shown(g: TidyGenres.Genre) = local[g.en.lowercase()] ?: g.en
+        fun shown(g: TidyGenres.Genre) = local[g.en.lowercase()]
+            // TMDB has no name in this language: upstream Nuvio's own genre names, already
+            // translated, instead of the English fallback.
+            ?: localizedGenreLabel(appContext.withAppLocale(), g.en)
         val stamp = tidy.genreStamp.toString()
         val shownGenres = TidyGenres.ALL
             .map { g -> g to kinds.sumOf { counts[it]!![g.bit] } }
@@ -1037,6 +1043,7 @@ class OnDemandViewModel @Inject constructor(
                 }
             }
             folderNames[TidyIds.genreFolder(g)] = name
+            folderCounts[TidyIds.genreFolder(g)] = kinds.sumOf { counts[it]!![g.bit] }
             genreFolders += com.nuvio.tv.domain.model.CollectionFolder(
                 id = TidyIds.genreFolder(g), title = name, heroBackdropUrl = covers[g.key],
                 tileShape = com.nuvio.tv.domain.model.PosterShape.LANDSCAPE, textCardTint = TidyGenres.tint(g.key)
@@ -1053,6 +1060,7 @@ class OnDemandViewModel @Inject constructor(
             }
             val cover = pictures(-1).firstOrNull { it !in used }
             folderNames[TidyIds.OTHER_FOLDER] = otherName
+            folderCounts[TidyIds.OTHER_FOLDER] = otherKinds.sumOf { counts[it]!![TidyGenres.ALL.size] }
             genreFolders += com.nuvio.tv.domain.model.CollectionFolder(
                 id = TidyIds.OTHER_FOLDER, title = otherName, heroBackdropUrl = cover,
                 tileShape = com.nuvio.tv.domain.model.PosterShape.LANDSCAPE, textCardTint = TidyGenres.tint(null)
@@ -1113,6 +1121,7 @@ class OnDemandViewModel @Inject constructor(
             groups += c
             extra[c.uid] = d.films.size.toString()
             folderNames["dir${d.id}"] = d.name
+            folderCounts["dir${d.id}"] = d.films.size
             // The headshot is the card; the page's top shows a wide picture from one of their films
             // (a tall headshot there only showed the top of their head).
             com.nuvio.tv.domain.model.CollectionFolder(
@@ -1128,6 +1137,7 @@ class OnDemandViewModel @Inject constructor(
             if (directorFolders.isNotEmpty()) add(com.nuvio.tv.domain.model.Collection(id = TidyIds.DIRECTORS, title = str(R.string.iptv_od_directors), folders = directorFolders))
         }
         tidyFolderNames = folderNames
+        tidyFolderCounts = folderCounts
         return TidyBuild(groups, collections, extra)
     }
 
@@ -1177,6 +1187,8 @@ class OnDemandViewModel @Inject constructor(
 
     /** Tidy View's folders' names, by folder id (the folder page's title). */
     @Volatile private var tidyFolderNames: Map<String, String> = emptyMap()
+    /** How many titles each Tidy View folder holds (genres, Other, directors), for the Modern Interface's tiles. */
+    @Volatile private var tidyFolderCounts: Map<String, Int> = emptyMap()
 
     /** One page of a row: the provider's group, or a Tidy View row or folder. */
     private suspend fun readHomePage(c: VodCategory, limit: Int, offset: Int, sort: VodSort, seed: Long): List<VodItem> {
@@ -1204,6 +1216,7 @@ class OnDemandViewModel @Inject constructor(
 
     /** A Tidy View folder's name ("Comedy", a director's name). */
     fun tidyFolderName(folderId: String): String? = tidyFolderNames[folderId]
+    fun tidyFolderCount(folderId: String): Int? = tidyFolderCounts[folderId]
 
     /** A Tidy View folder was opened: read the first page of each of its rows now. */
     fun openTidyFolderPage(folderId: String) {
@@ -1226,7 +1239,7 @@ class OnDemandViewModel @Inject constructor(
     /** Tidy View on or off (saved for this profile); the page is rebuilt. */
     fun setTidy(on: Boolean) {
         if (on == _home.value.tidy) return
-        _home.value = _home.value.copy(tidy = on, rows = emptyList(), collections = emptyList(), loading = true)
+        _home.value = _home.value.copy(tidy = on, tidyKnown = true, rows = emptyList(), collections = emptyList(), loading = true)
         viewModelScope.launch {
             prefs.setVodTidy(on)
             if (homeActive) loadHome()
@@ -1744,7 +1757,7 @@ class OnDemandViewModel @Inject constructor(
                 // A row set to show all its titles reads a page now and more as you scroll along it.
                 val size = if (spec.limit == 0) HOME_PAGE else spec.limit
                 val (kind, raw) = readHomeRow(spec, 0, size, user, s, cats, excluded, merge)
-                val page = dedupe(emptyList(), raw)
+                val page = dedupe(emptyList(), withoutRemovedFromHome(raw, user, spec))
                 primePosters(page, withDetails = homeRowKey(spec.rowId) in homeWorkingRowKeys())
                 if (generation != homeRowsGeneration || revision != repository.version.value) return@launch
                 setHomeItems(homeRowKey(spec.rowId), page)
@@ -1866,7 +1879,7 @@ class OnDemandViewModel @Inject constructor(
                     val (_, raw) = readHomeRow(spec, offset, HOME_PAGE, user, s, cats, excluded, s.vodMergeDuplicates)
                     offset += raw.size
                     if (raw.size < HOME_PAGE) ended = true
-                    more = dedupe(have, raw)
+                    more = dedupe(have, withoutRemovedFromHome(raw, user, spec))
                     if (more.isNotEmpty() || ended || ++pages >= 20) break
                 }
                 primePosters(more)
@@ -1902,7 +1915,8 @@ class OnDemandViewModel @Inject constructor(
                             .let { if (spec.source == com.nuvio.tv.livetv.home.HomeLiveRow.VOD_CONTINUE) it.copy(id = VodHomeIds.continueMetaId(item.uid)) else it }
                     },
                     hasMore = spec.limit == 0 && spec.rowId !in homeRowEnded,
-                    page = (items.size + HOME_PAGE - 1) / HOME_PAGE
+                    page = (items.size + HOME_PAGE - 1) / HOME_PAGE,
+                    addonName = str(R.string.iptv_settings_on_demand)
                 ).let { it.copy(supportsSkip = it.hasMore) }
             }.toMap()
         }
@@ -1969,7 +1983,8 @@ class OnDemandViewModel @Inject constructor(
             kind = c.kind,
             items = shown.map { item -> homeCard(item, pattern, false, previous[item.uid]) },
             hasMore = hasMore,
-            page = (items.size + HOME_PAGE - 1) / HOME_PAGE
+            page = (items.size + HOME_PAGE - 1) / HOME_PAGE,
+            addonName = str(R.string.iptv_settings_on_demand)
         )
         homeRowCache[c.uid] = CachedHomeRow(stored, stamp, name, pattern, hasMore, row)
         row
@@ -2286,6 +2301,36 @@ class OnDemandViewModel @Inject constructor(
             out += item
         }
         return out
+    }
+
+    /** Titles taken off Home stay off its On Demand rows; Continue Watching On Demand keeps its own list. */
+    private fun withoutRemovedFromHome(items: List<VodItem>, user: com.nuvio.tv.livetv.model.LiveUserState, spec: HomeScreenRowSpec): List<VodItem> =
+        if (spec.source == com.nuvio.tv.livetv.home.HomeLiveRow.VOD_CONTINUE || user.vodHiddenHome.isEmpty()) items
+        else items.filterNot { it.uid in user.vodHiddenHome }
+
+    /**
+     * Home's remove on an On Demand card. On a Continue Watching card its saved place is cleared, so
+     * it leaves Continue Watching (the row reads again by itself); on any other card the title stops
+     * showing on Home's On Demand rows (it stays in On Demand).
+     */
+    fun removeFromHome(metaId: String) {
+        val uid = VodHomeIds.uidOf(metaId) ?: return
+        viewModelScope.launch {
+            if (VodHomeIds.isContinue(metaId)) {
+                val contentId = continueAt[uid]?.contentId ?: VodHomeIds.metaId(uid)
+                runCatching { watchProgressRepository.removeProgress(contentId) }
+            } else {
+                prefs.hideVodOnHome(uid)
+                for (spec in homeRowSpecs) {
+                    if (spec.source == com.nuvio.tv.livetv.home.HomeLiveRow.VOD_CONTINUE) continue
+                    val key = homeRowKey(spec.rowId)
+                    val have = homeItems[key] ?: continue
+                    if (have.none { it.uid == uid }) continue
+                    setHomeItems(key, have.filterNot { it.uid == uid })
+                }
+                publishHomeScreenRows()
+            }
+        }
     }
 
     /** A Continue Watching On Demand card: the title and where it was left (null for any other card). */

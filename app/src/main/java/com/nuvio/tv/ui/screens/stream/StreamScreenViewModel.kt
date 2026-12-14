@@ -245,6 +245,12 @@ class StreamScreenViewModel @Inject constructor(
     private var streamLoadJob: Job? = null
     private var streamLoadScope: kotlinx.coroutines.CoroutineScope? = null
     private var streamLoadCompleted = false
+    private var streamLoadRequestId = 0L
+    private var sourceRecoveryJob: Job? = null
+    // Add-ons failed and only On Demand copies came back: one automatic retry per open.
+    private var onDemandOnlyRetryJob: Job? = null
+    private var onDemandOnlyRetried = false
+    private var currentSearchPriorityBingeGroup: String? = null
     private val usenetPrefetchOwner = Any()
     private var usenetSelectionStarted = false
     private var sourceChipErrorDismissJob: Job? = null
@@ -425,13 +431,19 @@ class StreamScreenViewModel @Inject constructor(
                             computedBadges[key] = badged.badges
                             unpublished = true
                         }
-                        badgeCheckedKeys.add(key)
-                    }
-                    if (unpublished && System.nanoTime() - lastPublishNs >= BADGE_PUBLISH_INTERVAL_NS) {
-                        ensureActive()
-                        publishStreamBadges()
-                        unpublished = false
-                        lastPublishNs = System.nanoTime()
+                        val updatedAllStreams = updatedAddonStreams.flattenInSearchOrder()
+                        val currentFilter = state.selectedAddonFilter
+                        val fullFiltered = viewOf(updatedAllStreams, currentFilter)
+                        streamFilterFullList = fullFiltered
+                        val pageEnd = state.filteredStreams.size
+                            .coerceAtLeast(STREAM_FILTER_PAGE_SIZE.coerceAtMost(fullFiltered.size))
+                            .coerceAtMost(fullFiltered.size)
+                        state.copy(
+                            addonStreams = updatedAddonStreams,
+                            allStreams = updatedAllStreams,
+                            filteredStreams = if (pageEnd >= fullFiltered.size) fullFiltered
+                                else fullFiltered.subList(0, pageEnd)
+                        )
                     }
                 }
                 ensureActive()
@@ -591,7 +603,44 @@ class StreamScreenViewModel @Inject constructor(
         return streamAutoPlayMode != StreamAutoPlayMode.MANUAL
     }
 
-    private fun loadStreams(forceRefresh: Boolean = false) {
+    private fun recoverSourcesAfterNetwork() {
+        sourceRecoveryJob?.cancel()
+        val request = streamLoadRequestId
+        val completed = sourceCollectionCompleted
+        sourceRecoveryJob = viewModelScope.launch {
+            // The outer load may still be waiting for its autoplay watchdog after sources end.
+            completed?.await()
+            fun mayRecover(): Boolean = request == streamLoadRequestId && hostInForeground.value &&
+                currentProfileId.value == playbackProfileId && !externalPlaybackTracker.isTracking &&
+                !usenetSelectionStarted && _uiState.value.autoPlayStream == null &&
+                _uiState.value.autoPlayPlaybackInfo == null
+            if (!mayRecover()) return@launch
+            val needed = try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    streamRepository.needsSourceRecovery(contentType, videoId, season, episode, currentSearchPriorityBingeGroup)
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { false }
+            ensureActive()
+            if (needed && mayRecover()) loadStreams(recovering = true)
+        }
+    }
+
+    private fun loadStreams(forceRefresh: Boolean = false, recovering: Boolean = false) {
+        if (!recovering) sourceRecoveryJob?.cancel()
+        onDemandOnlyRetryJob?.cancel()
+        onDemandOnlyRetryJob = null
+        if (!recovering) {
+            onDemandOnlyRetried = false
+            updateUiStateIfChanged { if (it.sourceNotice == null) it else it.copy(sourceNotice = null) }
+        }
+        streamLoadRequestId += 1
+        if (recovering) {
+            // Refresh the visible picker; network recovery must never select or start playback.
+            autoPlayHandledForSession = true
+            directAutoPlayModeInitializedForSession = true
+            directAutoPlayFlowEnabledForSession = false
+        }
         usenetSelectionStarted = false
         if (forceRefresh) com.nuvio.tv.core.usenet.UsenetSidecar.peek()?.cancelPrefetch(usenetPrefetchOwner)
         streamRepository.setLocalPluginSearchPaused(false)
@@ -1162,7 +1211,8 @@ class StreamScreenViewModel @Inject constructor(
                                 val updatedAllStreams = updatedGroups.flatMap { addonStreams ->
                                     addonStreams.streams
                                 }
-                                val fullFiltered = viewOf(updatedAllStreams, state.selectedAddonFilter)
+                                val currentFilter = state.selectedAddonFilter
+                                val fullFiltered = viewOf(updatedAllStreams, currentFilter)
                                 streamFilterFullList = fullFiltered
                                 val pageEnd = state.filteredStreams.size
                                     .coerceAtLeast(STREAM_FILTER_PAGE_SIZE.coerceAtMost(fullFiltered.size))
@@ -1334,46 +1384,10 @@ class StreamScreenViewModel @Inject constructor(
                     autoSelectTriggered = true
                     lastSuccessData?.let { applySuccess(it, isAllLoaded = true) }
                 }
-                // If this collect's pool was cut short by the prefetch
-                // completion cap (capHit) and chips are still loading, the missing
-                // sources are alive in the session, not dead. Fill the manual list
-                // from the session in the background WITHOUT gating auto-select
-                // (already resolved above), then mark ERROR only for genuinely dead
-                // addons. Non-capHit / fully-loaded collects mark immediately.
-                // Detached on viewModelScope so it never defers
-                // streamLoadCompleted; cancelled at the next loadStreams.
-                val hasLoadingChips = _uiState.value.sourceChips.any {
-                    it.status == SourceChipStatus.LOADING
-                }
-                if (hasLoadingChips && cutShort) {
-                    sessionFillJob?.cancel()
-                    sessionFillJob = viewModelScope.launch {
-                        var filled: List<AddonStreams>? = null
-                        streamRepository.getStreamsFromAllAddons(
-                            contentType, videoId, season, episode
-                        ).collect { fillResult ->
-                            if (fillResult is NetworkResult.Success) {
-                                filled = fillResult.data
-                                if (heldAtEnd && !autoSelectTriggered) lastSuccessData = fillResult.data
-                                noteUsenet(fillResult.data)
-                                applySuccess(fillResult.data, isAllLoaded = false)
-                            }
-                        }
-                        usenetAnswered.value = true
-                        filled?.let { handOverToPlayer(it) }
-                        markRemainingSourceChipsAsError()
-                        copyListReady()
-                    }
-                } else {
-                    if (!cutShort && !listFailed) lastSuccessData?.let { handOverToPlayer(it) }
-                    markRemainingSourceChipsAsError()
-                }
-                if (pickForMe && !(hasLoadingChips && cutShort) && _uiState.value.allStreams.isEmpty() &&
-                    scoutMixSession.noSources(contentId, videoId)
-                ) {
-                    _mixHasNoSources.value = true
-                }
-                if (directAutoPlayFlowEnabledForSession && !resolvedAutoPlayTarget && !heldAtEnd) {
+                if (downloadMode) updateUiStateIfChanged { it.copy(isLoading = false) }
+                markRemainingSourceChipsAsError()
+                noteOnDemandOnly(lastSuccessData)
+                if (directAutoPlayFlowEnabledForSession && !resolvedAutoPlayTarget) {
                     directAutoPlayFlowEnabledForSession = false
                     // All addons finished with no instant stream to auto-play: drop the loader and
                     // reveal the manual picker now instead of holding until the hard timeout. Clear
@@ -1661,6 +1675,34 @@ class StreamScreenViewModel @Inject constructor(
         return updated
     }
 
+    /**
+     * Your add-ons didn't answer (often a VPN address they refuse or limit for a moment), so the list
+     * holds only On Demand copies. Say so instead of looking like a normal result, try the add-ons
+     * once more after a short pause, and leave Refresh for later tries.
+     */
+    private fun noteOnDemandOnly(data: List<AddonStreams>?) {
+        val onlyOnDemand = !data.isNullOrEmpty() && data.all { it.addonName == OnDemandStreams.GROUP_NAME }
+        val sourcesFailed = _uiState.value.sourceChips.any {
+            it.status == SourceChipStatus.ERROR && it.name != OnDemandStreams.GROUP_NAME
+        }
+        if (!onlyOnDemand || !sourcesFailed) {
+            updateUiStateIfChanged { if (it.sourceNotice == null) it else it.copy(sourceNotice = null) }
+            return
+        }
+        if (onDemandOnlyRetried) {
+            updateUiStateIfChanged { it.copy(sourceNotice = R.string.stream_notice_addons_failed) }
+            return
+        }
+        onDemandOnlyRetried = true
+        updateUiStateIfChanged { it.copy(sourceNotice = R.string.stream_notice_addons_retrying) }
+        val request = streamLoadRequestId
+        onDemandOnlyRetryJob = viewModelScope.launch {
+            delay(3_000L)
+            // Only the add-ons that failed are asked again; what's listed stays, nothing auto-plays.
+            if (request == streamLoadRequestId && hostInForeground.value) loadStreams(recovering = true)
+        }
+    }
+
     private fun markRemainingSourceChipsAsError() {
         var markedAnyError = false
         updateUiStateIfChanged { state ->
@@ -1835,9 +1877,8 @@ class StreamScreenViewModel @Inject constructor(
      */
     private fun viewOf(all: List<Stream>, addonName: String?): List<Stream> {
         val chosen = if (addonName == null) all else all.filter { it.addonGroupName == addonName }
-        if (listSort == StreamListSort.SOURCE_ORDER || all.isEmpty()) return groupStreamsByProvider(chosen)
-        val order = currentListOrder()
-
+        if (!listSortBestFirst || all.isEmpty()) return groupStreamsByProvider(chosen)
+        val order = listOrder
         if (order == null || !order.covers(all)) scheduleListOrder(all)
         return order?.apply(chosen) ?: chosen
     }
@@ -1852,8 +1893,8 @@ class StreamScreenViewModel @Inject constructor(
                 if (sort != listSort) return@launch
                 listOrder = order
                 updateUiStateIfChanged { state ->
-                    if (sort != listSort || !order.covers(state.allStreams)) return@updateUiStateIfChanged state
-                    val fullFiltered = order.apply(
+                    if (!order.covers(state.allStreams)) return@updateUiStateIfChanged state
+                    val full = order.apply(
                         state.selectedAddonFilter?.let { name -> state.allStreams.filter { it.addonGroupName == name } }
                             ?: state.allStreams
                     )

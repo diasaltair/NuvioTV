@@ -118,14 +118,27 @@ class ProfileManager @Inject constructor(
         usesPrimaryAddons: Boolean = false,
         usesPrimaryPlugins: Boolean = false,
         avatarId: String? = null
-    ): UserProfile? = snapshotStorage.lifecycleMutex.withLock {
-        val current = profileDataStore.profilesList.first()
-        if (current.size >= MAX_PROFILES) return@withLock null
+    ): UserProfile? {
+        val profile = newProfile(name, avatarColorHex, usesPrimaryAddons, usesPrimaryPlugins, avatarId)
+            ?: return null
+        return addProfile(profile)
+    }
+
+    /** The profile [createProfile] would add next (the first free slot), without adding it; null when full. */
+    fun newProfile(
+        name: String,
+        avatarColorHex: String,
+        usesPrimaryAddons: Boolean = false,
+        usesPrimaryPlugins: Boolean = false,
+        avatarId: String? = null
+    ): UserProfile? {
+        val current = profiles.value
+        if (current.size >= MAX_PROFILES) return null
 
         val usedIds = current.map { it.id }.toSet()
         val nextId = (2..MAX_PROFILES).firstOrNull { it !in usedIds } ?: return@withLock null
 
-        val profile = UserProfile(
+        return UserProfile(
             id = nextId,
             name = name.trim().ifEmpty { context.getString(R.string.profile_default_name, nextId) },
             avatarColorHex = avatarColorHex,
@@ -133,14 +146,21 @@ class ProfileManager @Inject constructor(
             usesPrimaryPlugins = usesPrimaryPlugins,
             avatarId = avatarId
         )
-        // Once creation starts changing stores, complete the metadata/file-owner commit.
-        withContext(NonCancellable) {
-            factory.markProfileCreated(nextId)
+    }
+
+    /** Adds [profile] (made by [newProfile]) on this TV; null when its slot was taken meanwhile. */
+    suspend fun addProfile(profile: UserProfile): UserProfile? {
+        val current = profiles.value
+        if (current.size >= MAX_PROFILES) return null
+        if (current.any { it.id == profile.id }) {
+            // Already here, e.g. a refresh from the account brought it in after the account accepted it.
             profileDataStore.upsertProfile(profile)
-            snapshotStorage.activateProfile(nextId)
-            profiles.first { entries -> entries.any { it.id == nextId } }
-            profile
+            return profile
         }
+        factory.markProfileCreated(profile.id)
+        profileDataStore.upsertProfile(profile)
+        profiles.first { entries -> entries.any { it.id == profile.id } }
+        return profile
     }
 
     suspend fun deleteProfile(id: Int): Boolean = snapshotStorage.lifecycleMutex.withLock {

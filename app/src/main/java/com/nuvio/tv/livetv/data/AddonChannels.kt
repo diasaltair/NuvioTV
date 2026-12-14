@@ -1,6 +1,8 @@
 package com.nuvio.tv.livetv.data
 
+import android.content.Context
 import android.util.Base64
+import com.nuvio.tv.R
 import com.nuvio.tv.domain.model.Addon
 import com.nuvio.tv.domain.model.CatalogDescriptor
 import com.nuvio.tv.livetv.model.LiveChannel
@@ -37,6 +39,13 @@ import kotlin.coroutines.coroutineContext
  * channel ("addon-ref:…", what to ask the add-on for), and the player, Multiview, recordings and
  * Sports' channel check ask for the real link right before they open it ([pick]).
  */
+/** The installed add-ons, for finding an add-on list again (see [AddonChannels.relocate]). */
+@dagger.hilt.EntryPoint
+@dagger.hilt.InstallIn(dagger.hilt.components.SingletonComponent::class)
+interface AddonListEntryPoint {
+    fun addonRepository(): com.nuvio.tv.domain.repository.AddonRepository
+}
+
 object AddonChannels {
     private const val PREFIX = "addon-ref:"
 
@@ -89,8 +98,11 @@ object AddonChannels {
     /** A channel's link, as the add-on gave it. */
     data class Link(val url: String, val headers: Map<String, String>)
 
-    /** The add-on couldn't be reached, or had no link for the channel. Its message is shown as is. */
-    class AddonLinkException(message: String) : IOException(message)
+    /** Why a link couldn't be got, as a code: the callers resolve it to the user's language. */
+    enum class AddonLinkError { DAMAGED_DETAILS, NO_LINK, NO_LONGER_OFFERS, UNREACHABLE_LOCAL, UNREACHABLE_REMOTE }
+
+    /** The add-on couldn't be reached, or had no link for the channel. [code] says why (resolved to the user's language by [failureMessage]); [message] stays the English wording, for the report. [arg] is the name the wording needs (the list, or the channel). */
+    class AddonLinkException(message: String, val code: AddonLinkError? = null, val arg: String? = null) : IOException(message)
 
     // ------------------------------------------------------------------ which lists
 
@@ -116,6 +128,74 @@ object AddonChannels {
         .replace(Regex("^[^\\p{L}\\p{N}]+"), "")
         .trim()
 
+    // ------------------------------------------------------------------ finding a list again
+
+    /** Where a list is found now, when its saved address or id stopped working. */
+    data class Moved(val url: String, val type: String, val catalog: String)
+
+    /**
+     * Finds a list again after an update failed because the add-on changed: a new address (an
+     * add-on reinstalled with new settings, like PenguPlay's) or a list renamed inside it. Looks in
+     * the saved add-on first, then in the installed add-ons: the one offering the same list, then
+     * the same add-on. Returns null when it isn't anywhere else, or nothing changed.
+     */
+    suspend fun relocate(pl: PlaylistSource, installed: List<Addon>): Moved? = withContext(Dispatchers.IO) {
+        val oldManifest = runCatching { fetch(manifestUrl(pl.url)) }.getOrNull()
+        oldManifest?.let { m ->
+            findCatalog(m, pl)?.let { c ->
+                val moved = Moved(pl.url, c.optString("type"), c.optString("id"))
+                return@withContext moved.takeIf { it.catalog != pl.addonCatalog || !it.type.equals(pl.addonType, true) }
+            }
+        }
+        val oldId = oldManifest?.optString("id")?.trim()?.ifBlank { null }
+        val host = hostOf(split(pl.url).first)
+        fun rank(a: Addon): Int = when {
+            a.catalogs.any { it.id == pl.addonCatalog && it.apiType.equals(pl.addonType, true) } -> 0
+            oldId != null && a.id == oldId -> 1
+            hostOf(split(a.baseUrl).first) == host -> 2
+            else -> 9
+        }
+        val candidates = installed
+            .filter { it.enabled && split(it.baseUrl) != split(pl.url) && rank(it) < 9 }
+            .sortedBy { rank(it) }
+            .take(3)
+        for (a in candidates) {
+            coroutineContext.ensureActive()
+            val m = runCatching { fetch(manifestUrl(a.baseUrl)) }.getOrNull() ?: continue
+            findCatalog(m, pl)?.let { c -> return@withContext Moved(a.baseUrl, c.optString("type"), c.optString("id")) }
+        }
+        null
+    }
+
+    /**
+     * The list in [manifest]: same id and type, else a channel list with the same name. (Never just
+     * "the other list": a list that's really gone mustn't quietly turn into a different one.)
+     */
+    private fun findCatalog(manifest: JSONObject, pl: PlaylistSource): JSONObject? {
+        val all = (0 until (manifest.optJSONArray("catalogs")?.length() ?: 0))
+            .mapNotNull { manifest.optJSONArray("catalogs")?.optJSONObject(it) }
+        all.firstOrNull { it.optString("id") == pl.addonCatalog && it.optString("type").equals(pl.addonType, true) }?.let { return it }
+        val lists = all.filter { isChannelList(it) }
+        val name = cleanName(pl.name)
+        return lists.firstOrNull { cleanName(it.optString("name")).equals(name, true) }
+    }
+
+    /** [isChannelList] for a list as the add-on's details describe it. */
+    private fun isChannelList(c: JSONObject): Boolean {
+        if (c.optString("type").lowercase(Locale.ROOT) !in TYPES) return false
+        val extra = c.optJSONArray("extra")
+        if (extra != null) for (i in 0 until extra.length()) {
+            val e = extra.optJSONObject(i) ?: continue
+            val n = e.optString("name")
+            if (e.optBoolean("isRequired") && !n.equals("genre", true) && !n.equals("skip", true)) return false
+        }
+        c.optJSONArray("extraRequired")?.let { r ->
+            for (i in 0 until r.length()) r.optString(i).let { if (!it.equals("genre", true) && !it.equals("skip", true)) return false }
+        }
+        val t = (c.optString("id") + " " + c.optString("name")).lowercase(Locale.ROOT)
+        return NOT_CHANNELS.none { t.contains(it) }
+    }
+
     // ------------------------------------------------------------------ reading a list
 
     /** What [download] found: the groups in the add-on's order, and whether the list brings its own guide. */
@@ -136,7 +216,10 @@ object AddonChannels {
         val catalog = (0 until (manifest.optJSONArray("catalogs")?.length() ?: 0))
             .mapNotNull { manifest.optJSONArray("catalogs")?.optJSONObject(it) }
             .firstOrNull { it.optString("id") == pl.addonCatalog && it.optString("type").equals(pl.addonType, true) }
-            ?: throw AddonLinkException("The add-on no longer offers \"${pl.name}\". It may have been changed or removed.")
+            ?: throw AddonLinkException(
+                "The add-on no longer offers \"${pl.name}\". It may have been changed or removed.",
+                AddonLinkError.NO_LONGER_OFFERS, pl.name
+            )
         val genres = genreOptions(catalog)
         val limit = pageLimit(catalog)
         val listName = pl.name
@@ -306,7 +389,10 @@ object AddonChannels {
         val catalog = (0 until (manifest.optJSONArray("catalogs")?.length() ?: 0))
             .mapNotNull { manifest.optJSONArray("catalogs")?.optJSONObject(it) }
             .firstOrNull { it.optString("id") == pl.addonCatalog && it.optString("type").equals(pl.addonType, true) }
-            ?: throw AddonLinkException("The add-on no longer offers \"${pl.name}\". It may have been changed or removed.")
+            ?: throw AddonLinkException(
+                "The add-on no longer offers \"${pl.name}\". It may have been changed or removed.",
+                AddonLinkError.NO_LONGER_OFFERS, pl.name
+            )
         val limit = pageLimit(catalog)?.let { GUIDE_PAGE_LIMIT }
         val utc = java.util.TimeZone.getTimeZone("UTC")
         val day = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = utc }
@@ -455,14 +541,20 @@ object AddonChannels {
      * the answer is a few minutes old. Throws [AddonLinkException] with a message to show.
      */
     suspend fun pick(channel: LiveChannel, attempt: Int = 0): Link {
-        val r = decode(channel.url) ?: throw AddonLinkException("This channel's add-on details are damaged. Update the playlist.")
+        val r = decode(channel.url) ?: throw AddonLinkException(
+            "This channel's add-on details are damaged. Update the playlist.",
+            AddonLinkError.DAMAGED_DETAILS
+        )
         val now = System.currentTimeMillis()
         val cached = cache[channel.url]?.takeIf { now - it.at < LINKS_TTL_MS && attempt < it.links.size }
         val links = cached?.links ?: fetchLinks(r, channel.sourceName.ifBlank { "this add-on" }).also {
             if (cache.size > 300) cache.clear()
             cache[channel.url] = Cached(now, it)
         }
-        if (links.isEmpty()) throw AddonLinkException("${channel.name} has no link at the moment. Try again later or pick another channel.")
+        if (links.isEmpty()) throw AddonLinkException(
+            "${channel.name} has no link at the moment. Try again later or pick another channel.",
+            AddonLinkError.NO_LINK, channel.name
+        )
         return links[attempt.coerceAtLeast(0) % links.size]
     }
 
@@ -488,9 +580,18 @@ object AddonChannels {
         }.distinctBy { it.url }
     }
 
-    /** The message for a link that couldn't be got (the player and Multiview show it). */
-    fun failureMessage(e: Throwable, channel: LiveChannel): String =
-        (e as? AddonLinkException)?.message ?: unreachable(channel.sourceName.ifBlank { "this add-on" }, e).message.orEmpty()
+    /** The message for a link that couldn't be got (the player and Multiview show it), in the user's language. */
+    fun failureMessage(context: Context, e: Throwable, channel: LiveChannel): String {
+        val ex = (e as? AddonLinkException) ?: unreachable(channel.sourceName.ifBlank { "this add-on" }, e)
+        return when (ex.code) {
+            AddonLinkError.DAMAGED_DETAILS -> context.getString(R.string.iptv_addon_link_damaged)
+            AddonLinkError.NO_LINK -> context.getString(R.string.iptv_addon_link_no_link, ex.arg ?: channel.name)
+            AddonLinkError.NO_LONGER_OFFERS -> context.getString(R.string.iptv_addon_link_no_longer_offers, ex.arg ?: channel.sourceName.ifBlank { "this add-on" })
+            AddonLinkError.UNREACHABLE_LOCAL -> context.getString(R.string.iptv_addon_link_unreachable_local, ex.arg ?: channel.sourceName.ifBlank { "this add-on" })
+            AddonLinkError.UNREACHABLE_REMOTE -> context.getString(R.string.iptv_addon_link_unreachable_remote, ex.arg ?: channel.sourceName.ifBlank { "this add-on" })
+            null -> ex.message.orEmpty()
+        }
+    }
 
     /** Why a request to an add-on failed, in a few words for the report. */
     private fun reason(e: Throwable): String = when (e) {
@@ -505,9 +606,12 @@ object AddonChannels {
     private fun unreachable(listName: String, cause: Throwable?): AddonLinkException {
         if (cause is AddonLinkException) return cause
         val local = cause is java.net.ConnectException
-        return AddonLinkException(
-            if (local) "Couldn't reach the add-on for $listName. If it's an app on this TV (like CNCVerse Bridge), open it and try again."
-            else "The add-on for $listName didn't answer. If it's an app on this TV (like CNCVerse Bridge), make sure it's running, then try again."
+        return if (local) AddonLinkException(
+            "Couldn't reach the add-on for $listName. If it's an app on this TV (like CNCVerse Bridge), open it and try again.",
+            AddonLinkError.UNREACHABLE_LOCAL, listName
+        ) else AddonLinkException(
+            "The add-on for $listName didn't answer. If it's an app on this TV (like CNCVerse Bridge), make sure it's running, then try again.",
+            AddonLinkError.UNREACHABLE_REMOTE, listName
         )
     }
 

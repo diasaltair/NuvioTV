@@ -487,8 +487,17 @@ class StreamRepositoryImpl @Inject constructor(
                     addon.supportsStreamResource(type, videoId)
                 }
             }
-            val skippedAddonNames = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+            val retryServers = serverSources.withIndex().filter { attempt.includes("server:${it.index}") }
+            val reportLabel = SourceLookupReport.label(type, season, episode)
+            val search = addonSearchIds.incrementAndGet()
+            val continuation = if (continuePluginOnly) " (continuing with plugin only)" else ""
+            SourceLookupReport.record(reportLabel, "add-on search #$search: querying ${streamAddons.size} of ${addons.size} considered$continuation")
+            val reports = arrayOfNulls<AddonLookupOutcome>(streamAddons.size)
+            val remainingAddons = AtomicInteger(streamAddons.size)
+
             val usenetAddonName = usenetSources.customAddonName.ifBlank { BuiltInUsenetService.GROUP_NAME }
+            val attemptedAddonNames = streamAddons.map { it.value.displayName } + retryServers.map { it.value.name } +
+                if (usenetSources.ready) listOf(usenetAddonName) else emptyList()
             val attemptedFailures = java.util.Collections.synchronizedList(
                 mutableListOf<StreamAttemptFailure>()
             )
@@ -522,13 +531,12 @@ class StreamRepositoryImpl @Inject constructor(
                 launch {
                     var counted = false
                     try {
-                        if (!searchesUsenet) return@launch
-                        usenetSearches.started(searchKey)
-                        counted = true
-                        builtInUsenetService.get().search(usenetSources, type, videoId, season, episode, contentId,
+                        if (!usenetSources.ready || !attempt.includes("usenet")) return@launch
+                        builtInUsenetService.search(usenetSources, type, videoId, season, episode, contentId,
                             debridSettings).collect { result ->
                             result.groups?.let { resultChannel.send(StreamSourceUpdate.Usenet(it)) }
                             result.failure?.let {
+                                attempt("usenet")
                                 attemptedFailures += StreamAttemptFailure(usenetAddonName,
                                     StreamFailureKind.REQUEST_FAILED, it)
                             }
@@ -537,6 +545,7 @@ class StreamRepositoryImpl @Inject constructor(
                         // Like addon jobs: a failure here must not cancel the sibling searches.
                         if (e is CancellationException) throw e
                         Log.e(TAG, "Built-in Usenet search failed: ${e.javaClass.simpleName}")
+                        attempt("usenet")
                         attemptedFailures += StreamAttemptFailure(usenetAddonName,
                             StreamFailureKind.REQUEST_FAILED,
                             context.getString(com.nuvio.tv.R.string.stream_error_detail_addon_request_failed))
@@ -1096,7 +1105,8 @@ class StreamRepositoryImpl @Inject constructor(
         episode: Int?,
         priorityBingeGroup: String?,
         preferredPluginOnly: Boolean,
-        resultChannel: Channel<StreamSourceUpdate>
+        resultChannel: Channel<StreamSourceUpdate>,
+        onRequestFailure: () -> Unit
     ) {
         // Check if plugins are enabled
         if (!pluginManager.pluginsEnabled.first()) {

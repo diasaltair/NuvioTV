@@ -5,6 +5,7 @@ import com.nuvio.tv.R
 import com.nuvio.tv.livetv.sports.SportsText
 
 import android.os.SystemClock
+import com.nuvio.tv.R
 import com.nuvio.tv.livetv.model.LiveTvLoadReport
 import android.content.Context
 import android.media.AudioFocusRequest
@@ -67,6 +68,14 @@ data class MultiviewPaneState(
      * of them, and for protected channels). Otherwise it is drawn with the rest of the screen.
      */
     val inVideoWindow: Boolean = false,
+    /** The stream carries HDR; an HDR pane taken full screen uses a video window (see UiPolicy). */
+    val isHdr: Boolean = false,
+    /**
+     * This HDR pane may play in a video window in the grid too: the one trial pane on a box
+     * that has not been tried, or a pane on a box that passed its trial. False for every other
+     * pane, so normal channels and boxes that failed never change.
+     */
+    val gridWindow: Boolean = false,
 )
 
 data class MultiviewState(
@@ -109,6 +118,33 @@ class MultiviewPlaybackSession(
     private val backupTried = HashMap<String, Set<String>>()
     private val playbackDiagnostics = MultiviewPlaybackDiagnostics(LiveTvLoadReport::add)
 
+    /**
+     * How this box did when an HDR pane tried a video window in the grid: true passed, false
+     * failed, null not tried yet (remembered between visits; see MultiviewHdrWindowMemory).
+     */
+    private var hdrVerdict: Boolean? = MultiviewHdrWindowMemory.verdict(appContext)
+
+    // The one pane on trial right now, and the frames it had shown when the trial started.
+    private var trialPaneId: Int? = null
+    private var trialCounters: androidx.media3.exoplayer.DecoderCounters? = null
+    private var trialStartShown = 0
+    private var trialStartSkipped = 0
+    private var trialLastShown = 0
+    private var trialLastSkipped = 0
+    private var trialPlayedMs = 0L
+    private var trialTickPosted = false
+    private val trialTick = object : Runnable {
+        override fun run() {
+            trialTickPosted = false
+            if (released) return
+            checkTrial()
+            if (trialPaneId != null && !trialTickPosted) {
+                trialTickPosted = true
+                mainHandler.postDelayed(this, TRIAL_TICK_MS)
+            }
+        }
+    }
+
     private val core = MultiviewSessionCore(
         initialLayout = initialLayout,
         totalBufferBytes = MultiviewBufferBudget.totalBytes((Runtime.getRuntime().maxMemory() shr 20)),
@@ -119,6 +155,7 @@ class MultiviewPlaybackSession(
         onChanged = ::publishState,
         mayPlayChannel = mayPlayChannel,
         onSetupFailed = ::reportSetupFailure,
+        setupErrorText = { appContext.getString(R.string.iptv_multiview_couldnt_start) },
     )
 
     /**
@@ -159,6 +196,10 @@ class MultiviewPlaybackSession(
     fun setLayout(layout: MultiviewLayout) = onMain { core.setLayout(layout) }
     fun assignChannel(paneId: Int, channel: LiveChannel) = onMain { core.assignChannel(paneId, channel) }
     fun clearPane(paneId: Int) = onMain { core.clearPane(paneId) }
+    fun makePrimary(paneId: Int): Boolean {
+        checkMainThread()
+        return core.makePrimary(paneId)
+    }
     fun removePane(paneId: Int) = onMain { core.removePane(paneId) }
     fun focusPane(paneId: Int) = onMain { core.focusPane(paneId) }
     fun retryPane(paneId: Int) = onMain { core.retryPane(paneId) }
@@ -184,9 +225,9 @@ class MultiviewPlaybackSession(
         LiveTvLoadReport.add("Multiview: ${failed.name} won't play: switched P${paneId + 1} to ${backup.name} (${backup.group})")
         // Not from inside the failing player's own callback: it is released by the switch.
         mainHandler.post {
-            if (!released && core.playerAt(paneId) === player && core.channelAt(paneId)?.key == failed.key) {
-                core.assignChannel(paneId, backup)
-            }
+            if (released) return@post
+            val currentPane = (0 until core.layout.paneCount).firstOrNull { core.playerAt(it) === player } ?: return@post
+            if (core.channelAt(currentPane)?.key == failed.key) core.assignChannel(currentPane, backup)
         }
         return true
     }
@@ -212,6 +253,40 @@ class MultiviewPlaybackSession(
     }
 
     private fun publishState() {
+        // Which panes could try a video window in the grid: HDR, not already in one, playing
+        // without an error, on a box not known to have too few windows. The session picks who
+        // actually gets one (one trial at a time, at most two on a proven box), so panes never
+        // each guess on their own.
+        val eligible = (0 until core.layout.paneCount).filter { id ->
+            val channel = core.channelAt(id)
+            val playback = core.playbackAt(id)
+            channel != null && playback.isHdr && playback.error == null &&
+                !MultiviewVideoWindows.inVideoWindow(channel.drm != null) &&
+                !MultiviewVideoWindows.fewVideoWindows
+        }
+        val gridWindows = multiviewHdrGridWindows(
+            eligible, proven = hdrVerdict == true, failed = hdrVerdict == false,
+        )
+        // On a box that has not been tried, the one grid window is the trial pane. If it stops
+        // being eligible (channel changed, error), the trial is called off with no verdict.
+        val trial = if (hdrVerdict == null) gridWindows.firstOrNull() else null
+        if (trial != trialPaneId) {
+            trialPaneId = trial
+            trialCounters = null
+            trialPlayedMs = 0L
+            if (trial != null) {
+                core.channelAt(trial)?.let { ch ->
+                    LiveTvLoadReport.add(
+                        "Multiview: trying the TV's video window for ${ch.name} (HDR) in the grid; " +
+                            "if the picture goes black or choppy it will switch back on its own"
+                    )
+                }
+                if (!trialTickPosted) {
+                    trialTickPosted = true
+                    mainHandler.postDelayed(trialTick, TRIAL_TICK_MS)
+                }
+            }
+        }
         _state.value = MultiviewState(
             layout = core.layout,
             focusedPane = core.focusedPane,
@@ -235,9 +310,81 @@ class MultiviewPlaybackSession(
                     isReconnecting = playback.isReconnecting,
                     isProtected = channel?.drm != null,
                     inVideoWindow = MultiviewVideoWindows.inVideoWindow(channel?.drm != null),
+                    isHdr = playback.isHdr,
+                    gridWindow = id in gridWindows,
                 )
             },
         )
+    }
+
+    /**
+     * Watches the trial pane once a second while it plays. Only playing time counts, so a pane
+     * still loading (or put away behind a full-screen one) is not judged. A verdict is
+     * remembered for this box either way, so the trial happens once, not every visit.
+     */
+    private fun checkTrial() {
+        val paneId = trialPaneId ?: return
+        val playback = core.playbackAt(paneId)
+        if (!playback.isPlaying || playback.error != null) return
+        val player = (core.playerAt(paneId) as? AndroidMultiviewPanePlayer)?.player ?: return
+        val counters = player.videoDecoderCounters ?: return
+        counters.ensureUpdated()
+        if (counters !== trialCounters) {
+            // First look (or the decoder was remade): start counting from here.
+            trialCounters = counters
+            trialStartShown = counters.renderedOutputBufferCount
+            trialStartSkipped = counters.droppedBufferCount
+            trialLastShown = trialStartShown
+            trialLastSkipped = trialStartSkipped
+            trialPlayedMs = 0L
+            return
+        }
+        // A second with no frames made at all (buffering, or put away behind a full-screen
+        // pane) is not playing time and does not count against the trial.
+        if (counters.renderedOutputBufferCount == trialLastShown &&
+            counters.droppedBufferCount == trialLastSkipped
+        ) return
+        trialLastShown = counters.renderedOutputBufferCount
+        trialLastSkipped = counters.droppedBufferCount
+        trialPlayedMs += TRIAL_TICK_MS
+        val shown = (counters.renderedOutputBufferCount - trialStartShown).coerceAtLeast(0)
+        val skipped = (counters.droppedBufferCount - trialStartSkipped).coerceAtLeast(0)
+        val streamRate = player.videoFormat?.frameRate?.takeIf { it > 0f }
+        when (multiviewTrialVerdict(shown, skipped, trialPlayedMs, streamRate)) {
+            MultiviewTrialVerdict.KEEP_WATCHING -> Unit
+            MultiviewTrialVerdict.PASSED -> finishTrial(paneId, passed = true, shown = shown)
+            MultiviewTrialVerdict.FAILED_BLACK -> finishTrial(paneId, passed = false, shown = shown, black = true)
+            MultiviewTrialVerdict.FAILED_CHOPPY -> finishTrial(paneId, passed = false, shown = shown, black = false)
+        }
+    }
+
+    /** Ends the trial: remembers the verdict for this box and republishes, which moves the pane. */
+    private fun finishTrial(paneId: Int, passed: Boolean, shown: Int, black: Boolean = false) {
+        val name = core.channelAt(paneId)?.name ?: "the HDR channel"
+        hdrVerdict = passed
+        trialPaneId = null
+        trialCounters = null
+        if (passed) {
+            MultiviewHdrWindowMemory.rememberPassed(appContext)
+            LiveTvLoadReport.add(
+                "Multiview: $name (HDR) plays smoothly in the TV's video window; " +
+                    "this box will use video windows for HDR panes in the grid"
+            )
+        } else {
+            MultiviewHdrWindowMemory.rememberFailed(appContext)
+            val perSecond = if (trialPlayedMs > 0L) Math.round(shown * 1000f / trialPlayedMs) else 0
+            LiveTvLoadReport.add(
+                if (black) {
+                    "Multiview: $name (HDR) showed no picture in the TV's video window; " +
+                        "switched back to drawing with the screen and remembered for this box"
+                } else {
+                    "Multiview: $name (HDR) was choppy in the TV's video window " +
+                        "(showed $perSecond frames a second); switched back to drawing with the " +
+                        "screen and remembered for this box"
+                }
+            )
+        }
+        publishState()
     }
 }
 
@@ -246,6 +393,9 @@ class MultiviewPlaybackSession(
 /** A pane checks how many frames it showed every few seconds and reports on a minute of playing. */
 private const val SMOOTHNESS_SAMPLE_MS = 10_000L
 private const val SMOOTHNESS_REPORT_MS = 60_000L
+
+/** How often the HDR grid trial looks at the trial pane's frames (only while a trial runs). */
+private const val TRIAL_TICK_MS = 1_000L
 
 private fun decodersOpen(): Int = MultiviewDecoderReport.openPlayers.count { it.videoDecoderCounters != null }
 
@@ -266,6 +416,8 @@ private class AndroidMultiviewPanePlayer(
     private var mediaPolicy: com.nuvio.tv.livetv.stalker.StalkerMediaPolicy? = null
     private var released = false
     private var error: String? = null
+    /** Whether the current stream carries HDR, once its format is known. */
+    private var isHdr = false
     /** The channel this pane is showing, kept so a dropped stream can be reconnected. */
     private var channel: LiveChannel? = null
     private var wantPlaying = false
@@ -277,6 +429,7 @@ private class AndroidMultiviewPanePlayer(
     /** The link and format this pane is trying (they change when the full-screen player's fallbacks apply). */
     private var streamUrl: String? = null
     private var streamMime: String? = null
+    private var hlsFallback: LiveStreamFormats.HlsFallback? = null
     private var formatGuess = 0
     private var diagnosticUrl: String? = null
     private var diagnosticReader: MultiviewPlaybackDiagnostics.Reader? = null
@@ -291,6 +444,7 @@ private class AndroidMultiviewPanePlayer(
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (released) return
             if (isPlaying) {
+                hlsFallback?.started(streamUrl, streamMime)
                 playingSince = SystemClock.elapsedRealtime()
                 if (reconnecting) { reconnecting = false; onChanged() }
             }
@@ -299,7 +453,7 @@ private class AndroidMultiviewPanePlayer(
         override fun onPlayerError(error: PlaybackException) {
             if (released) return
             diagnosticReader?.failed(error.errorCode)
-            val message = MultiviewPlaybackErrors.describe(error)
+            val message = MultiviewPlaybackErrors.describe(error, appContext)
             // A failed pane must not retain an adaptive manifest refresh or provider connection.
             player.stop()
             player.clearMediaItems()
@@ -315,7 +469,7 @@ private class AndroidMultiviewPanePlayer(
                 player.stop()
                 player.clearMediaItems()
                 if (scheduleReconnect("stream ended")) return
-                fail(LOST_MESSAGE)
+                fail(appContext.getString(R.string.iptv_multiview_stream_lost))
             }
         }
     }
@@ -329,23 +483,17 @@ private class AndroidMultiviewPanePlayer(
         val ch = channel ?: return false
         if (ch.stalkerRef != null || com.nuvio.tv.livetv.data.AddonChannels.isRef(ch.url)) return false
         val url = streamUrl ?: ch.url
-        if (LiveStreamFormats.isUnrecognizedFormat(error) && formatGuess < LiveStreamFormats.FORMAT_GUESSES.size) {
+        val alternate = hlsFallback?.afterFailure(LiveStreamFormats.isMalformedManifest(error), url)
+        if (alternate != null) {
+            streamUrl = alternate.url
+            streamMime = alternate.mimeType
+            LiveTvLoadReport.add("Multiview: ${ch.name}: trying another live format (${error.errorCodeName})")
+        } else if (LiveStreamFormats.isUnrecognizedFormat(error) && formatGuess < LiveStreamFormats.FORMAT_GUESSES.size) {
             streamMime = LiveStreamFormats.FORMAT_GUESSES[formatGuess++]
             LiveTvLoadReport.add("Multiview: ${ch.name} failed (${error.errorCodeName}); trying it as ${streamMime?.substringAfter('/')}")
-        } else if (LiveStreamFormats.isMalformedManifest(error) && ch.key !in LiveStreamFormats.tsInstead &&
-            LiveStreamFormats.tsLinkFor(url)?.takeIf { it != url } != null
-        ) {
-            LiveStreamFormats.tsInstead += ch.key
-            streamUrl = LiveStreamFormats.tsLinkFor(url)
-            streamMime = null
-            LiveTvLoadReport.add("Multiview: ${ch.name}: its HLS playlist couldn't be read (${error.errorCodeName}); playing it as TS instead")
-        } else if (LiveStreamFormats.isMalformedManifest(error) && ch.key !in LiveStreamFormats.plainTs) {
-            LiveStreamFormats.plainTs += ch.key
-            streamMime = MimeTypes.VIDEO_MP2T
-            LiveTvLoadReport.add("Multiview: ${ch.name}: still no readable HLS playlist (${error.errorCodeName}); reading the stream as plain TS")
         } else return false
         connect(ch)
-        player.playWhenReady = wantPlaying
+        player.playWhenReady = wantPlaying && this.error == null
         onChanged()
         return true
     }
@@ -392,7 +540,7 @@ private class AndroidMultiviewPanePlayer(
             delay((attempt * 2_000L).coerceAtMost(10_000L))
             if (released || expected != generation) return@launch
             connect(ch)
-            player.playWhenReady = wantPlaying
+            player.playWhenReady = wantPlaying && error == null
             onChanged()
         }
         return true
@@ -473,6 +621,20 @@ private class AndroidMultiviewPanePlayer(
         }
     }
 
+    /** Remembers whether the stream is HDR; says so once in the report when it first is. */
+    private fun noteHdr(format: androidx.media3.common.Format?) {
+        val hdr = MultiviewDecoderReport.isHdr(format)
+        if (hdr == isHdr) return
+        isHdr = hdr
+        if (hdr) channel?.let {
+            LiveTvLoadReport.add(
+                "Multiview: ${it.name} is HDR (${MultiviewDecoderReport.describe(format)}); " +
+                    "taken full screen it plays in the TV's video window so it does not look dark"
+            )
+        }
+        onChanged()
+    }
+
     /**
      * Which video decoder the box gave this pane and the picture's colour format, once per
      * channel, so a pane whose picture looks wrong (e.g. tinted) can be told apart from one that's fine.
@@ -485,6 +647,7 @@ private class AndroidMultiviewPanePlayer(
         ) {
             if (released) return
             val ch = channel ?: return
+            noteHdr(format)
             if (format.width <= 0 || format.height <= 0) return
             if (!pictureReported.add("${ch.key}|${format.width}x${format.height}|${format.frameRate}")) return
             LiveTvLoadReport.add("Multiview: ${ch.name} picture ${MultiviewDecoderReport.picture(format)}")
@@ -499,6 +662,7 @@ private class AndroidMultiviewPanePlayer(
             if (released) return
             val ch = channel ?: return
             val f = player.videoFormat
+            noteHdr(f)
             val key = "${ch.key}|$decoderName|${f?.sampleMimeType}|${f?.width}x${f?.height}|${f?.colorInfo}"
             if (!decoderReported.add(key)) return
             LiveTvLoadReport.add(
@@ -584,6 +748,7 @@ private class AndroidMultiviewPanePlayer(
             isPlaying = !released && error == null && player.isPlaying,
             error = error,
             isReconnecting = !released && error == null && reconnecting,
+            isHdr = !released && isHdr,
         )
 
     override fun prepare(channel: LiveChannel) {
@@ -596,10 +761,13 @@ private class AndroidMultiviewPanePlayer(
         reconnectAttempt = 0
         playingSince = 0L
         reconnecting = false
+        isHdr = false
         forgetSmoothness()
-        // What the full-screen player already learned about this channel's link.
-        streamUrl = if (channel.key in LiveStreamFormats.tsInstead) LiveStreamFormats.tsLinkFor(channel.url) ?: channel.url else channel.url
-        streamMime = if (channel.key in LiveStreamFormats.plainTs) MimeTypes.VIDEO_MP2T else null
+        hlsFallback = if (channel.stalkerRef == null && !com.nuvio.tv.livetv.data.AddonChannels.isRef(channel.url)) {
+            LiveStreamFormats.HlsFallback(channel.key, channel.url)
+        } else null
+        streamUrl = hlsFallback?.source?.url ?: channel.url
+        streamMime = hlsFallback?.source?.mimeType
         formatGuess = 0
         // Panes that start together (opening Multiview, a layout, the VPN coming back) open their
         // streams a moment apart instead of all rushing to load at once.
@@ -647,7 +815,7 @@ private class AndroidMultiviewPanePlayer(
                     if (released || expected != generation) return@launch
                     resolving = false
                     if (!scheduleReconnect("couldn't get the add-on's link")) {
-                        fail(com.nuvio.tv.livetv.data.AddonChannels.failureMessage(failure, channel))
+                        fail(com.nuvio.tv.livetv.data.AddonChannels.failureMessage(appContext, failure, channel))
                     }
                 }
             }
@@ -670,11 +838,24 @@ private class AndroidMultiviewPanePlayer(
                     if (released || expected != generation) return@launch
                     resolving = false
                     if (!scheduleReconnect("couldn't open the portal stream")) {
-                        fail(StalkerGateway.failureMessage(failure))
+                        fail(StalkerGateway.failureMessageRes(failure).resolve(appContext))
                     }
                 }
             }
-        } else prepareResolved(channel.copy(url = streamUrl ?: channel.url), mimeType = streamMime)
+        } else {
+            try {
+                prepareResolved(channel.copy(url = streamUrl ?: channel.url), mimeType = streamMime)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                // Staggered starts and reconnects run outside the session's synchronous catch.
+                // Remove any partially installed source before reporting the failure in this pane.
+                resolving = false
+                player.stop()
+                player.clearMediaItems()
+                fail("This TV couldn't start this stream. Try another channel.", failure.javaClass.simpleName)
+            }
+        }
     }
 
     private fun prepareResolved(channel: LiveChannel, policy: com.nuvio.tv.livetv.stalker.StalkerMediaPolicy? = null, mimeType: String? = null) {
@@ -809,7 +990,6 @@ private const val START_STAGGER_MS = 350L
 /** When the next pane may open its stream (shared by every pane, main thread only). */
 private var nextStartAt = 0L
 private const val RECOVERED_AFTER_MS = 60_000L
-private val LOST_MESSAGE get() = SportsText.get(R.string.livetv_m_mv_lost)
 
 /** Provider failures are deliberately described using codes only, never exception messages. */
 internal object MultiviewPlaybackErrors {
@@ -846,17 +1026,27 @@ internal object MultiviewPlaybackErrors {
     }
 
 
-    fun describe(error: PlaybackException): String {
+    /**
+     * User-facing description of a pane failure. With a [Context] the text comes from
+     * resources; without one the English wording is returned (the unit test asserts it).
+     */
+    fun describe(error: PlaybackException, context: Context? = null): String {
+        val (resId, english) = describeText(error)
+        return context?.getString(resId) ?: english
+    }
+
+    /** Maps a failure to its string resource and its English wording. */
+    private fun describeText(error: PlaybackException): Pair<Int, String> {
         var cause: Throwable? = error
         repeat(12) {
             val current = cause ?: return@repeat
             if (current is HttpDataSource.InvalidResponseCodeException) {
                 return when (current.responseCode) {
-                    401, 403 -> SportsText.get(R.string.livetv_m_mv_refused)
-                    429, 456, 458, 509 -> SportsText.get(R.string.livetv_m_mv_limit)
-                    404 -> SportsText.get(R.string.livetv_m_mv_unavailable)
-                    in 500..599 -> SportsText.get(R.string.livetv_m_mv_provider_trouble)
-                    else -> SportsText.get(R.string.livetv_m_mv_provider_open)
+                    401, 403 -> R.string.iptv_multiview_provider_refused to "The provider refused this stream. Check the account or try another channel."
+                    429, 456, 458, 509 -> R.string.iptv_multiview_provider_limit to "The provider's connection limit was reached. Remove a pane or try again."
+                    404 -> R.string.iptv_multiview_stream_not_available to "This stream is unavailable. Try another channel."
+                    in 500..599 -> R.string.iptv_multiview_provider_trouble to "The provider is having trouble. Try again later."
+                    else -> R.string.iptv_multiview_provider_cant_open to "The provider couldn't open this stream. Try again."
                 }
             }
             cause = current.cause
@@ -870,7 +1060,7 @@ internal object MultiviewPlaybackErrors {
             PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED,
             PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
             PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED ->
-                SportsText.get(R.string.livetv_m_mv_decoder)
+                R.string.iptv_multiview_cant_decode to "This TV can't decode this stream alongside the others. Remove a pane or choose another channel."
             PlaybackException.ERROR_CODE_DRM_SYSTEM_ERROR,
             PlaybackException.ERROR_CODE_DRM_LICENSE_ACQUISITION_FAILED,
             PlaybackException.ERROR_CODE_DRM_PROVISIONING_FAILED,
@@ -878,11 +1068,11 @@ internal object MultiviewPlaybackErrors {
             PlaybackException.ERROR_CODE_DRM_DISALLOWED_OPERATION,
             PlaybackException.ERROR_CODE_DRM_DEVICE_REVOKED,
             PlaybackException.ERROR_CODE_DRM_LICENSE_EXPIRED ->
-                SportsText.get(R.string.livetv_m_mv_protected)
+                R.string.iptv_multiview_protected_locked to "This protected channel couldn't be unlocked. Try another channel."
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
-                SportsText.get(R.string.livetv_m_mv_unreachable)
-            else -> SportsText.get(R.string.livetv_m_mv_failed)
+                R.string.iptv_multiview_cant_reach to "Can't reach this stream. Check the connection or try again."
+            else -> R.string.iptv_multiview_couldnt_play to "This stream couldn't play. Retry or choose another channel."
         }
     }
 }

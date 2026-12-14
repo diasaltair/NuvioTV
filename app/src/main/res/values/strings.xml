@@ -2634,6 +2634,14 @@
     <string name="search_voice_unavailable">Voice search is unavailable on this device.</string>
     <string name="search_no_results_title">No Results</string>
     <string name="search_no_results_subtitle">Try searching with different keywords</string>
+    <string name="search_placeholder_live">Search channels &amp; shows</string>
+    <string name="search_placeholder_on_demand">Search On Demand</string>
+    <string name="search_placeholder_live_on_demand">Search channels, shows &amp; On Demand</string>
+    <string name="search_start_subtitle_live">Type a channel name, number or show</string>
+    <string name="search_start_subtitle_on_demand">Type a movie or series name</string>
+    <string name="search_no_results_live">No channels or shows found</string>
+    <string name="search_no_results_on_demand">Nothing found in On Demand</string>
+    <string name="search_no_results_live_on_demand">No channels, shows or On Demand found</string>
     <string name="search_error_no_catalogs">No searchable catalogs found in installed addons</string>
 
     <string name="library_syncing">Syncing Trakt library\u2026</string>
@@ -4879,4 +4887,8 @@
     <string name="iptv_recording_optimization_note">Compress new finished recordings on this device or USB to HEVC. This choice stays on this device. Some picture detail may be lost. Runs while the app is open and playback is stopped. The screen stays awake during conversion. Requires a supported hardware encoder and temporary free space. The original is kept if conversion is unsupported or does not save space. Shared-folder recordings stay in their original format.</string>
     <string name="iptv_recording_optimization_cancel">Cancel HEVC conversion</string>
     <string name="iptv_recording_optimization_heading">Recording optimization</string>
+    <string name="main_settings_search_title">Search Settings</string>
+    <string name="main_settings_search_hint">Enter a setting name or keyword</string>
+    <string name="main_settings_search_submit">Search</string>
+    <string name="main_settings_search_empty">No settings found.</string>
 </resources>

@@ -91,8 +91,16 @@ internal fun ProviderDetailDialog(
     /** [adult]: an adult title, played without saving its place (never in Continue watching). */
     onPlay: (url: String, title: String, poster: String?, season: Int?, episode: Int?, episodeName: String?, adult: Boolean) -> Unit,
     /** "Fix Match": pick the right title when it found the wrong one (or none). */
-    onFixMatch: (() -> Unit)? = null
+    onFixMatch: (() -> Unit)? = null,
+    /** Opened from a Home card: "Remove from Home" / "Remove from Continue Watching" ([removeLabel]). */
+    onRemoveFromHome: (() -> Unit)? = null,
+    removeLabel: String = ""
 ) {
+    // Modern Interface: the new title page (same data and actions).
+    if (com.nuvio.tv.livetv.ui.ModernLook.on) {
+        MuiProviderTitle(item, viewModel, onDismiss, onPlay, onFixMatch, onRemoveFromHome, removeLabel)
+        return
+    }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val canDownload by produceState(false, item.uid) {
@@ -124,6 +132,10 @@ internal fun ProviderDetailDialog(
                 onFixMatch?.let { fix ->
                     Spacer(Modifier.height(8.dp))
                     DialogPill(stringResource(R.string.iptv_od_fix_match), selected = false, onClick = fix)
+                }
+                onRemoveFromHome?.let { remove ->
+                    Spacer(Modifier.height(8.dp))
+                    DialogPill(removeLabel, selected = false, onClick = remove)
                 }
                 Spacer(Modifier.height(8.dp))
                 LiveText(info?.plot ?: if (info == null) stringResource(R.string.iptv_od_loading_details) else "", color = NuvioTheme.colors.TextSecondary, size = 13.sp, maxLines = 6)

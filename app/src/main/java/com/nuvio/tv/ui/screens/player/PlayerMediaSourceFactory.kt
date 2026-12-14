@@ -433,7 +433,9 @@ internal class PlayerMediaSourceFactory(
                         context,
                         PlayerPlaybackNetworking.createHttpDataSourceFactory(
                             sanitizedHeaders,
-                            useLongReadTimeout = isLoopbackUrl(url)
+                            useLongReadTimeout = isLoopbackUrl(url),
+                            // This clip factory also loads external subtitles; do not count those as media.
+                            recordVpnMedia = false,
                         )
                     ),
                     subtitleConfigurations = subtitleConfigurations,

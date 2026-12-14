@@ -85,6 +85,19 @@ internal fun CachedNextUpItem.intact(): Boolean =
 internal fun CachedInProgressItem.intact(): Boolean =
     allPresent(contentId, contentType, name, videoId, genres)
 
+data class CachedPremiereEnrichment(
+    val key: String,
+    val logo: String? = null,
+    val episodeTitle: String? = null,
+    val episodeDescription: String? = null,
+    val thumbnail: String? = null,
+    val imdbRating: Float? = null,
+    val genres: List<String> = emptyList(),
+    val releaseInfo: String? = null,
+    val contentLanguage: String? = null,
+    val storedAtMs: Long = 0L
+)
+
 @Singleton
 class ContinueWatchingEnrichmentCache @Inject constructor(
     @ApplicationContext private val context: Context,

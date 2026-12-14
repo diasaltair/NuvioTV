@@ -17,8 +17,9 @@ class SettingsCatalogTest {
 
         assertEquals(
             listOf(
+                SettingsCategory.SEARCH,
                 SettingsCategory.ACCOUNT,
-                SettingsCategory.PROFILES,
+                SettingsCategory.SHARING,
                 SettingsCategory.APPEARANCE,
                 SettingsCategory.LAYOUT,
                 SettingsCategory.SIDE_MENU,
@@ -52,8 +53,7 @@ class SettingsCatalogTest {
 
         assertFalse(SettingsCategory.ACCOUNT in categories)
         assertFalse(SettingsCategory.PROFILES in categories)
-        assertEquals(SettingsCategory.SEARCH, categories.first())
-        assertEquals(SettingsCategory.APPEARANCE, categories[1])
+        assertEquals(listOf(SettingsCategory.SEARCH, SettingsCategory.SHARING), categories.take(2))
     }
 
     @Test
@@ -127,6 +127,20 @@ class SettingsCatalogTest {
         )
         assertFalse(categories.startsNewGroup(0))
         assertTrue(categories.startsNewGroup(categories.indexOf(SettingsCategory.CONTENT_DISCOVERY)))
+    }
+
+    @Test
+    fun `watch party shows for every profile only while available`() {
+        listOf(true, false).forEach { primary ->
+            val available = visibleSettingsCategories(primary, isEssentialMode = false, isDebugBuild = false, isWatchPartyAvailable = true)
+            val unavailable = visibleSettingsCategories(primary, isEssentialMode = false, isDebugBuild = false, isWatchPartyAvailable = false)
+            assertTrue(SettingsCategory.WATCH_PARTY in available)
+            assertFalse(SettingsCategory.WATCH_PARTY in unavailable)
+        }
+        assertEquals(
+            listOf(SettingsCategory.SEARCH, SettingsCategory.ACCOUNT, SettingsCategory.SHARING, SettingsCategory.WATCH_PARTY),
+            visibleSettingsCategories(true, isEssentialMode = false, isDebugBuild = false, isWatchPartyAvailable = true).take(4)
+        )
     }
 
     private fun allCombinations(): List<List<SettingsCategory>> =

@@ -38,10 +38,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nuvio.tv.R
 import com.nuvio.tv.livetv.model.EpgProgram
 import com.nuvio.tv.livetv.model.LiveChannel
 import com.nuvio.tv.livetv.record.LiveTvNotice
@@ -146,6 +149,7 @@ internal object LeagueNetworks {
 }
 
 /** What a tile says under the name: the show on now (live = true), what's next, or that there's no guide. */
+@Composable
 private fun tileLine(p: Pair<EpgProgram?, EpgProgram?>?, now: Long, use24h: Boolean): Pair<String, Boolean> {
     val cur = p?.first
     val next = p?.second
@@ -155,9 +159,9 @@ private fun tileLine(p: Pair<EpgProgram?, EpgProgram?>?, now: Long, use24h: Bool
             val dayKey = SimpleDateFormat("yyyyMMdd", Locale.US)
             val today = dayKey.format(Date(now)) == dayKey.format(Date(next.startMs))
             val day = if (today) "" else SimpleDateFormat("EEE", Locale.getDefault()).format(Date(next.startMs)) + " "
-            SportsText.get(R.string.sports_ln_next, day, clock(next.startMs, use24h)) to false
+            stringResource(R.string.iptv_sports_next_game, "$day${clock(next.startMs, use24h)}") to false
         }
-        else -> SportsText.get(R.string.sports_no_guide) to false
+        else -> stringResource(R.string.iptv_sports_network_no_guide_info) to false
     }
 }
 
@@ -186,6 +190,7 @@ internal fun LeagueNetworksPage(
         if (wanted.isEmpty()) emptyMap<String, LiveChannel>() else viewModel.repo.channelsForPicker().filter { it.key in wanted }.associateBy { it.key }
     }
     val tiles = remember(found, settings, byKey) { LeagueNetworks.tiles(found, settings, byKey) }
+    val context = LocalContext.current
 
     // What's on now / next, for the channel each tile plays (a few times an hour is plenty).
     val leadKeys = remember(tiles) { tiles.mapNotNull { it.lead?.key }.toSet() }
@@ -201,7 +206,7 @@ internal fun LeagueNetworksPage(
     chooseFrom?.let { list ->
         val first = remember { FocusRequester() }
         SportsDialog(onDismiss = { chooseFrom = null }, width = 460.dp) {
-            LiveText(SportsText.get(R.string.sports_ln_choose_for), size = 18.sp, weight = FontWeight.Bold)
+            LiveText(stringResource(R.string.iptv_sports_network_choose_channel_for), size = 18.sp, weight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             list.forEachIndexed { i, net ->
                 SportsMenuRow(net.name, if (i == 0) Modifier.focusRequester(first) else Modifier) { chooseFrom = null; pickFor = net }
@@ -211,12 +216,12 @@ internal fun LeagueNetworksPage(
     }
     pickFor?.let { net ->
         ChannelPickerDialog(
-            title = SportsText.get(R.string.sports_pick_channel_for, net.name),
+            title = stringResource(R.string.iptv_sports_pick_channel_for_game, net.name),
             initial = net.name,
             viewModel = viewModel,
             onPick = { ch ->
                 viewModel.repo.pickLeagueNetwork(net.id, ch.key)
-                LiveTvNotice.show(SportsText.get(R.string.sports_ln_saved, net.name, ch.name))
+                LiveTvNotice.show(context.getString(R.string.iptv_sports_network_saved_uses, net.name, ch.name))
                 pickFor = null
             },
             onDismiss = { pickFor = null }
@@ -251,7 +256,7 @@ internal fun LeagueNetworksPage(
                         NetworkCard(
                             name = sorted.joinToString(" · ") { it.network.name },
                             mark = sorted.first().network.mark, color = sorted.first().network.color,
-                            logo = null, others = 0, line = SportsText.get(R.string.sports_ln_not_found), live = false,
+                            logo = null, others = 0, line = stringResource(R.string.iptv_sports_network_not_found_choose), live = false,
                             found = false, playing = false, modifier = Modifier.fillMaxWidth(),
                             onClick = { chooseFrom = sorted.map { it.network } }, onLongClick = { chooseFrom = sorted.map { it.network } }
                         )
@@ -264,7 +269,7 @@ internal fun LeagueNetworksPage(
                                     val lead = t.lead
                                     val info: Pair<String, Boolean> =
                                         if (lead != null) tileLine(guide[lead.key], now, use24h)
-                                        else Pair(SportsText.get(R.string.sports_ln_not_found), false)
+                                        else Pair(stringResource(R.string.iptv_sports_network_not_found_choose), false)
                                     NetworkCard(
                                         name = t.network.name, mark = t.network.mark, color = t.network.color,
                                         logo = lead?.logo, others = t.others.size, line = info.first, live = info.second,
@@ -294,7 +299,7 @@ internal fun LeagueNetworksPage(
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     Column(Modifier.width(470.dp).fillMaxHeight()) {
                         LiveText(
-                            SportsText.get(R.string.sports_ln_intro),
+                            stringResource(R.string.iptv_sports_network_subtitle),
                             color = SportsLook.Dim, size = 12.sp, maxLines = 2, modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
                         )
                         list(Modifier.weight(1f))
@@ -317,14 +322,14 @@ internal fun LeagueNetworksPage(
                 header()
                 Spacer(Modifier.height(SportsSpace.RowGap))
                 LiveText(
-                    SportsText.get(R.string.sports_ln_intro),
+                    stringResource(R.string.iptv_sports_network_subtitle),
                     color = SportsLook.Dim, size = 12.sp, maxLines = 2, modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
                 )
                 list(Modifier.weight(1f))
             }
         }
         LiveText(
-            if (videoOn) SportsText.get(R.string.sports_ln_hint_window) else SportsText.get(R.string.sports_ln_hint),
+            if (videoOn) stringResource(R.string.iptv_sports_network_hint_video) else stringResource(R.string.iptv_sports_network_hint_watch),
             color = NuvioTheme.colors.TextTertiary, size = 10.sp,
             modifier = Modifier.align(Alignment.BottomStart).padding(start = 60.dp, bottom = 8.dp)
         )
@@ -376,7 +381,7 @@ private fun NetworkCard(
                     LiveText(name, color = Color.White, size = 14.sp, weight = FontWeight.ExtraBold, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
                     if (others > 0) {
                         Spacer(Modifier.width(8.dp))
-                        LiveText(SportsText.get(R.string.sports_plus_more, others), color = SportsLook.Dim, size = 11.sp, maxLines = 1)
+                        LiveText(stringResource(R.string.iptv_sports_network_plus_more, others), color = SportsLook.Dim, size = 11.sp, maxLines = 1)
                     }
                 }
                 Spacer(Modifier.height(3.dp))
@@ -402,24 +407,25 @@ private fun NetworkMenu(
 ) {
     val net = tile.network
     val lead = tile.lead ?: return
+    val context = LocalContext.current
     var mode by remember { mutableStateOf("menu") }
     val first = remember { FocusRequester() }
     when (mode) {
         "copies" -> {
             SportsDialog(onDismiss = { mode = "menu" }, width = 560.dp) {
-                LiveText(SportsText.get(R.string.sports_ln_copies_of, net.name), size = 18.sp, weight = FontWeight.Bold, maxLines = 2)
-                LiveText(SportsText.get(R.string.sports_ln_use_copy), color = SportsLook.Dim, size = 12.sp)
+                LiveText(stringResource(R.string.iptv_sports_network_other_copies_of, net.name), size = 18.sp, weight = FontWeight.Bold, maxLines = 2)
+                LiveText(stringResource(R.string.iptv_sports_network_ok_uses_copy), color = SportsLook.Dim, size = 12.sp)
                 Spacer(Modifier.height(8.dp))
                 val list = listOf(lead) + tile.others
                 LazyColumn(Modifier.heightIn(max = 330.dp).keepFocusWhileHeld(horizontal = false), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     itemsIndexed(list, key = { _, ch -> ch.key }) { i, ch ->
                         ChannelLine(
                             channel = ch,
-                            detail = (if (i == 0) SportsText.get(R.string.sports_in_use) else listOf(ch.sourceName, ch.group).filter { it.isNotBlank() }.joinToString(" · ")),
+                            detail = (if (i == 0) stringResource(R.string.iptv_place_in_use) else listOf(ch.sourceName, ch.group).filter { it.isNotBlank() }.joinToString(" · ")),
                             modifier = if (i == 0) Modifier.focusRequester(first) else Modifier,
                             onClick = {
                                 viewModel.repo.pickLeagueNetwork(net.id, ch.key)
-                                LiveTvNotice.show(SportsText.get(R.string.sports_ln_saved, net.name, ch.name))
+                                LiveTvNotice.show(context.getString(R.string.iptv_sports_network_saved_uses, net.name, ch.name))
                                 onDismiss()
                             }
                         )
@@ -429,12 +435,12 @@ private fun NetworkMenu(
             LaunchedEffect(Unit) { delay(80); runCatching { first.requestFocus() } }
         }
         "pick" -> ChannelPickerDialog(
-            title = SportsText.get(R.string.sports_pick_channel_for, net.name),
+            title = stringResource(R.string.iptv_sports_pick_channel_for_game, net.name),
             initial = net.name,
             viewModel = viewModel,
             onPick = { ch ->
                 viewModel.repo.pickLeagueNetwork(net.id, ch.key)
-                LiveTvNotice.show(SportsText.get(R.string.sports_ln_saved, net.name, ch.name))
+                LiveTvNotice.show(context.getString(R.string.iptv_sports_network_saved_uses, net.name, ch.name))
                 onDismiss()
             },
             onDismiss = { mode = "menu" }
@@ -444,12 +450,12 @@ private fun NetworkMenu(
                 LiveText(net.name, size = 18.sp, weight = FontWeight.Bold, maxLines = 1)
                 LiveText(listOf(lead.name, lead.group).filter { it.isNotBlank() }.joinToString(" · "), color = SportsLook.Dim, size = 12.sp, maxLines = 1)
                 Spacer(Modifier.height(8.dp))
-                SportsMenuRow(SportsText.get(R.string.sports_watch_full), Modifier.focusRequester(first)) { onDismiss(); onWatchFull(lead) }
-                if (tile.others.isNotEmpty()) SportsMenuRow(SportsText.get(R.string.sports_ln_other_copies), detail = "${tile.others.size}") { mode = "copies" }
-                SportsMenuRow(SportsText.get(R.string.sports_ln_pick_other)) { mode = "pick" }
-                if (tile.picked) SportsMenuRow(SportsText.get(R.string.sports_ln_reset)) {
+                SportsMenuRow(stringResource(R.string.iptv_guide_watch_full_screen), Modifier.focusRequester(first)) { onDismiss(); onWatchFull(lead) }
+                if (tile.others.isNotEmpty()) SportsMenuRow(stringResource(R.string.iptv_sports_network_other_copies), detail = "${tile.others.size}") { mode = "copies" }
+                SportsMenuRow(stringResource(R.string.iptv_sports_network_pick_different_channel)) { mode = "pick" }
+                if (tile.picked) SportsMenuRow(stringResource(R.string.iptv_sports_network_reset_automatic)) {
                     viewModel.repo.resetLeagueNetwork(net.id)
-                    LiveTvNotice.show(SportsText.get(R.string.sports_ln_auto_again, net.name))
+                    LiveTvNotice.show(context.getString(R.string.iptv_sports_network_automatic_again, net.name))
                     onDismiss()
                 }
             }

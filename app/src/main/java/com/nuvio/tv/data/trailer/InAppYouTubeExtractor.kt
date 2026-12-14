@@ -246,15 +246,25 @@ class InAppYouTubeExtractor internal constructor(
         /** How long the fallback key is used before the watch page is tried again. */
         private const val FALLBACK_CONFIG_TTL_MS = 10 * 60 * 1000L // 10 minutes
 
-        /**
-         * A config loaded from disk gets one retry with a fresh watch page when it finds nothing,
-         * so a stale saved config costs at most what every start paid before it was saved.
-         */
-        internal fun shouldRetryWithFreshConfig(
-            hasSource: Boolean,
-            staleConfig: Boolean,
-            usedSavedConfig: Boolean
-        ): Boolean = !hasSource && (staleConfig || usedSavedConfig)
+        // The picture qualities a YouTube video was published in, keyed by the resolved
+        // video URL that is playing. Static so the player can read it without the extractor
+        // instance. One entry per height, highest first. Capped so browsing many videos
+        // cannot grow this map for the life of the process.
+        private val videoQualitiesByVideoUrl = java.util.Collections.synchronizedMap(
+            object : LinkedHashMap<String, List<YouTubeVideoQuality>>(16, 0.75f, true) {
+                override fun removeEldestEntry(
+                    eldest: MutableMap.MutableEntry<String, List<YouTubeVideoQuality>>
+                ): Boolean = size > 32
+            }
+        )
+
+        /** The picture qualities the playing YouTube video was published in, or empty. */
+        fun videoQualitiesFor(videoUrl: String): List<YouTubeVideoQuality> =
+            videoQualitiesByVideoUrl[videoUrl].orEmpty()
+
+        internal fun rememberVideoQualities(videoUrl: String, qualities: List<YouTubeVideoQuality>) {
+            if (qualities.size > 1) videoQualitiesByVideoUrl[videoUrl] = qualities
+        }
     }
 
     /**
@@ -727,7 +737,149 @@ class InAppYouTubeExtractor internal constructor(
             }
             .orEmpty()
 
-    private suspend fun pickBestManifest(manifestUrls: List<Triple<String, Int, String>>): ManifestCandidate? {
+    private fun addClientStreams(client: YouTubeClient, streamingData: Map<*, *>, streams: ClientStreams) {
+        val hlsManifestUrl = streamingData.stringValue("hlsManifestUrl")
+        if (!hlsManifestUrl.isNullOrBlank()) {
+            streams.manifestUrls += Triple(client.key, client.priority, hlsManifestUrl)
+        }
+
+        for (format in streamingData.listMapValue("formats")) {
+            val url = format.stringValue("url") ?: continue
+            val mimeType = format.stringValue("mimeType").orEmpty()
+            if (!mimeType.contains("video/") && mimeType.isNotBlank()) continue
+
+            val height = (format.numberValue("height")
+                ?: parseQualityLabel(format.stringValue("qualityLabel"))?.toDouble()
+                ?: 0.0).toInt()
+            val fps = (format.numberValue("fps") ?: 0.0).toInt()
+            val bitrate = format.numberValue("bitrate")
+                ?: format.numberValue("averageBitrate")
+                ?: 0.0
+
+            streams.progressive += StreamCandidate(
+                client = client.key,
+                priority = client.priority,
+                url = url,
+                score = videoScore(height, fps, bitrate),
+                hasN = hasNParam(url),
+                itag = format.stringValue("itag").orEmpty(),
+                height = height,
+                fps = fps,
+                ext = if (mimeType.contains("webm")) "webm" else "mp4"
+            )
+        }
+
+        for (format in streamingData.listMapValue("adaptiveFormats")) {
+            val url = format.stringValue("url") ?: continue
+            val mimeType = format.stringValue("mimeType").orEmpty()
+            val hasVideo = mimeType.contains("video/")
+            val hasAudio = mimeType.contains("audio/") || mimeType.startsWith("audio/")
+
+            if (hasVideo) {
+                val height = (format.numberValue("height")
+                    ?: parseQualityLabel(format.stringValue("qualityLabel"))?.toDouble()
+                    ?: 0.0).toInt()
+                val fps = (format.numberValue("fps") ?: 0.0).toInt()
+                val bitrate = format.numberValue("bitrate")
+                    ?: format.numberValue("averageBitrate")
+                    ?: 0.0
+
+                streams.adaptiveVideo += StreamCandidate(
+                    client = client.key,
+                    priority = client.priority,
+                    url = url,
+                    score = videoScore(height, fps, bitrate),
+                    hasN = hasNParam(url),
+                    itag = format.stringValue("itag").orEmpty(),
+                    height = height,
+                    width = (format.numberValue("width") ?: 0.0).toInt(),
+                    fps = fps,
+                    ext = if (mimeType.contains("webm")) "webm" else "mp4",
+                    codecs = videoCodecsParam(mimeType),
+                    isHdr = isHdrFormat(format)
+                )
+            } else if (hasAudio) {
+                val bitrate = format.numberValue("bitrate")
+                    ?: format.numberValue("averageBitrate")
+                    ?: 0.0
+                val asr = format.numberValue("audioSampleRate") ?: 0.0
+                // Multi-language uploads (common for major-studio trailers)
+                // expose each dub as a separate adaptiveFormats entry with an
+                // audioTrack.audioIsDefault flag. Formats with no audioTrack
+                // are the only audio for that video, so treat them as default.
+                val isDefaultAudioTrack = format.mapValue("audioTrack")
+                    ?.booleanValue("audioIsDefault") ?: true
+
+                streams.adaptiveAudio += StreamCandidate(
+                    client = client.key,
+                    priority = client.priority,
+                    url = url,
+                    score = audioScore(bitrate, asr),
+                    hasN = hasNParam(url),
+                    itag = format.stringValue("itag").orEmpty(),
+                    height = 0,
+                    fps = 0,
+                    ext = if (mimeType.contains("webm")) "webm" else "m4a",
+                    isDefaultAudioTrack = isDefaultAudioTrack
+                )
+            }
+        }
+    }
+
+    private suspend fun pickPlaybackSource(
+        streams: ClientStreams,
+        singleUrl: Boolean,
+        maxVideoHeight: Int
+    ): TrailerPlaybackSource? {
+        for (kind in sourcePreference(singleUrl)) {
+            kotlinx.coroutines.yield()
+            val source = when (kind) {
+                // Adaptive video + audio (best quality, separate streams)
+                PlaybackSourceKind.ADAPTIVE -> {
+                    val bestVideo = pickBestForClient(
+                        capVideoHeight(playableVideo(streams.adaptiveVideo), maxVideoHeight),
+                        PREFERRED_SEPARATE_CLIENT
+                    )
+                    if (bestVideo != null) {
+                        Log.d(TAG, "Adaptive video: ${bestVideo.width}x${bestVideo.height} itag=${bestVideo.itag} codecs=${bestVideo.codecs} (maxHeight=$maxVideoHeight)")
+                    }
+                    val bestAudio = pickBestForClient(streams.adaptiveAudio, PREFERRED_SEPARATE_CLIENT)
+                    val resolvedVideo = bestVideo?.url?.let { resolveReachableUrl(it) }
+                    val resolvedAudio = if (resolvedVideo != null) bestAudio?.url?.let { resolveReachableUrl(it) } else null
+                    if (resolvedVideo != null) {
+                        // Every height this video was published in, best file per height, so the
+                        // Quality menu can offer a real choice instead of just the best one.
+                        val qualities = capVideoHeight(playableVideo(streams.adaptiveVideo), maxVideoHeight)
+                            .groupBy { it.height }
+                            .mapNotNull { (h, list) ->
+                                if (h <= 0) null else list.maxByOrNull { it.score }?.let { YouTubeVideoQuality(h, it.url) }
+                            }
+                            .sortedByDescending { it.height }
+                        rememberVideoQualities(resolvedVideo, qualities)
+                    }
+                    resolvedVideo?.let { TrailerPlaybackSource(videoUrl = it, audioUrl = resolvedAudio) }
+                }
+                // HLS manifest (1080p, always works for COPPA/kids content). The manifests are
+                // only downloaded here, once the adaptive streams have failed.
+                PlaybackSourceKind.HLS_MANIFEST ->
+                    pickBestManifest(streams.manifestUrls)
+                        ?.let { TrailerPlaybackSource(videoUrl = it.manifestUrl, audioUrl = null) }
+                // Progressive (combined video+audio, usually low quality)
+                PlaybackSourceKind.PROGRESSIVE ->
+                    sortCandidates(streams.progressive).firstOrNull()?.url?.let { resolveReachableUrl(it) }
+                        ?.let { TrailerPlaybackSource(videoUrl = it, audioUrl = null) }
+            }
+            if (source != null) {
+                if (streams.captionTracks.isNotEmpty()) {
+                    captionTracksByStreamUrl[source.videoUrl] = streams.captionTracks
+                }
+                return source
+            }
+        }
+        return null
+    }
+
+    private fun pickBestManifest(manifestUrls: List<Triple<String, Int, String>>): ManifestCandidate? {
         var bestManifest: ManifestCandidate? = null
         for ((clientKey, priority, manifestUrl) in manifestUrls) {
             try {

@@ -804,6 +804,7 @@ internal fun SettingsToggleRow(
             if (enabled) onToggle()
         },
         modifier = modifier
+            .settingsSearchTarget(title, enabled)
             .fillMaxWidth()
             .heightIn(min = if (isV2Settings()) 50.dp else 62.dp)
             .settingsJumpAnchor(title, settingsRowShape())
@@ -917,6 +918,7 @@ internal fun SettingsActionRow(
     Card(
         onClick = { if (enabled) onClick() },
         modifier = modifier
+            .settingsSearchTarget(title, enabled)
             .padding(top = NuvioTheme.spacing.xxs, bottom = NuvioTheme.spacing.xxs)
             .fillMaxWidth()
             .then(if (jumpAnchor) Modifier.settingsJumpAnchor(title, shape ?: settingsRowShape()) else Modifier)

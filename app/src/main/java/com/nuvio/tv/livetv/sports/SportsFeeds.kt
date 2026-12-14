@@ -14,7 +14,15 @@ import java.util.concurrent.TimeUnit
 import com.nuvio.tv.livetv.data.ForkHttp
 
 /** A goal, touchdown or basket worth listing on the game page. */
-data class ScoringPlay(val clock: String, val teamAbbr: String?, val text: String, val awayScore: String?, val homeScore: String?)
+data class ScoringPlay(
+    val clock: String, val teamAbbr: String?, val text: String, val awayScore: String?, val homeScore: String?,
+    /** Who set it up (TheSportsDB plays): shown as "(assist: …)" in the language on screen. */
+    val assist: String? = null,
+    /** No assists (HockeyTech plays): shown as "(unassisted)" in the language on screen. */
+    val unassisted: Boolean = false,
+    /** When [text] is empty: what the play was ("goal" | "score"), shown in the language on screen. */
+    val textCode: String? = null
+)
 
 /**
  * The free data sources: ESPN's public scoreboard feed (scores, clocks, logos, team colors and
@@ -28,6 +36,8 @@ internal class SportsFeeds {
         .callTimeout(40, TimeUnit.SECONDS)
         .followRedirects(true)
         .retryOnConnectionFailure(true)
+        // Outside the app's VPN: ESPN turns many VPN addresses away (HTTP 403), and scores aren't private.
+        .socketFactory(com.nuvio.tv.livetv.data.OutsideVpn.socketFactory)
         // Our builds read the sports files through our own service (see ForkService).
         .addInterceptor(com.nuvio.tv.livetv.data.ForkService.dataInterceptor)
         .build()
@@ -35,13 +45,31 @@ internal class SportsFeeds {
     private fun get(url: String): String {
         val req = Request.Builder().url(url)
             .header("Accept", "application/json")
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 12; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36")
+            // No made-up browser name: ESPN's network turns away requests that claim to be Chrome
+            // but don't connect like it (HTTP 403 for every league in some countries).
             .build()
         http.newCall(req).execute().use { r ->
+            if (url.contains("espn.com/")) noteEspnAnswer(r.code)
             if (!r.isSuccessful) throw java.io.IOException("HTTP ${r.code}")
             return r.body?.string() ?: throw java.io.IOException("empty answer")
         }
     }
+
+    /** When ESPN last turned this TV away (HTTP 401/403/429/451); 0 when it last answered. */
+    @Volatile private var espnRefusedAt = 0L
+
+    private fun noteEspnAnswer(code: Int) {
+        when (code) {
+            401, 403, 429, 451 -> espnRefusedAt = System.currentTimeMillis()
+            in 200..299 -> espnRefusedAt = 0L
+        }
+    }
+
+    /**
+     * ESPN turned this TV away within the last half hour: scores come from the shared copy instead
+     * (asking ESPN again for every league, every round, would only be turned away again).
+     */
+    fun espnRefused(now: Long): Boolean = espnRefusedAt != 0L && now - espnRefusedAt < 30 * 60_000L
 
     // ------------------------------------------------------------------ ESPN
 
@@ -177,8 +205,11 @@ internal class SportsFeeds {
         }.getOrDefault(emptyMap())
     }
 
-    /** What [espnSharedRead] found: the days' scoreboards, or [unchanged] when it's the same as last time. */
-    class SharedDays(val raws: Map<String, String>, val unchanged: Boolean)
+    /**
+     * What [espnSharedRead] found: the days' scoreboards, or [unchanged] when it's the same as last
+     * time. [problem] says why the shared copy couldn't be had (null when it could).
+     */
+    class SharedDays(val raws: Map<String, String>, val unchanged: Boolean, val problem: String? = null)
 
     /** The last full read of a league's shared file, per window ("day" / "week"). */
     private class SharedMemo(val etag: String, val stamps: Map<String, Long>, val days: List<String>)
@@ -210,7 +241,10 @@ internal class SportsFeeds {
         return runCatching {
             val req = Request.Builder().url(url).header("Accept", "application/json").build()
             http.newCall(req).execute().use { r ->
-                if (!r.isSuccessful) return@runCatching null
+                if (!r.isSuccessful) {
+                    return@runCatching SharedDays(emptyMap(), false,
+                        if (r.code == 404) "this league isn't in the shared copy" else "the shared copy answered HTTP ${r.code}")
+                }
                 val body = r.body?.string() ?: return@runCatching null
                 val all = runCatching { JSONObject(body).optJSONObject("days") }.getOrNull()
                 if (all == null) { sharedMemo.remove(key); return@runCatching SharedDays(emptyMap(), false) }
@@ -226,9 +260,16 @@ internal class SportsFeeds {
                 // Only remembered when every day wanted was there: otherwise next time reads it again.
                 if (etag != null && out.size == days.size) sharedMemo[key] = SharedMemo(etag, stamps, days)
                 else sharedMemo.remove(key)
-                SharedDays(out, false)
+                SharedDays(out, false, if (out.isEmpty()) "the shared copy is out of date" else null)
             }
-        }.getOrNull()
+        }.getOrElse { e ->
+            val why = when (e) {
+                is java.net.UnknownHostException -> "address not found"
+                is java.net.SocketTimeoutException -> "timed out"
+                else -> e.message?.take(60)?.ifBlank { null } ?: e.javaClass.simpleName
+            }
+            SharedDays(emptyMap(), false, "the shared copy couldn't be reached ($why)")
+        }
     }
 
     /** Forget what [espnSharedRead] remembered for this league, so the next read is a full one. */
@@ -248,21 +289,32 @@ internal class SportsFeeds {
     /** One ready-made file: its games, the league's logo, and the fingerprint of what came. */
     class CompactFile(val games: List<SportsEvent>, val logo: String?, val hash: String)
 
+    /** When the shared score files were found missing (see [compactIndex]); 0 when they're there. */
+    @Volatile private var sharedDeadAt = 0L
+
+    /**
+     * The shared score files aren't there for this build (a 404 within the last 6 hours): every league
+     * is then asked of ESPN directly, without first asking for a file that isn't there (one wasted
+     * request per league, every round).
+     */
+    fun sharedDead(now: Long): Boolean = sharedDeadAt != 0L && now - sharedDeadAt < 6 * 3_600_000L
+
     @Volatile private var compactIndexKept: CompactIndex? = null
     @Volatile private var compactIndexEtag: String? = null
     @Volatile private var compactIndexAt = 0L
 
     /**
-     * The index, asked again at most once a minute (one small request for every league in a
+     * The index, asked again at most every [maxAgeMs] (one small request for every league in a
      * round), and only downloaded when it changed. The last copy when it can't be reached for a
      * little while; null when there is none, or it's old (the caller then reads the old way).
      */
-    fun compactIndex(now: Long): CompactIndex? {
+    fun compactIndex(now: Long, maxAgeMs: Long = 60_000L): CompactIndex? {
+        if (sharedDead(now)) return null
         val kept = compactIndexKept
-        if (kept != null && now - compactIndexAt < 60_000L) return kept
+        if (kept != null && now - compactIndexAt < maxAgeMs) return kept
         synchronized(this) {
             val again = compactIndexKept
-            if (again != null && now - compactIndexAt < 60_000L) return again
+            if (again != null && now - compactIndexAt < maxAgeMs) return again
             val fresh = runCatching {
                 val b = Request.Builder().url(DATA_URL + "espn/compact/index.json").header("Accept", "application/json")
                 val tag = compactIndexEtag
@@ -270,8 +322,14 @@ internal class SportsFeeds {
                 http.newCall(b.build()).execute().use { r ->
                     when {
                         r.code == 304 && again != null -> again
-                        !r.isSuccessful -> null
+                        !r.isSuccessful -> {
+                            // A build without the app key reads the public nuvio-data files, which no longer
+                            // have the score files (they're served only to keyed builds): don't ask again for a while.
+                            if (r.code == 404 && !com.nuvio.tv.livetv.data.ForkService.hasKey) sharedDeadAt = now
+                            null
+                        }
                         else -> {
+                            sharedDeadAt = 0L
                             val parsed = parseCompactIndex(r.body?.string() ?: return@use null)
                             compactIndexEtag = if (parsed != null) r.header("ETag") else null
                             parsed
@@ -446,7 +504,8 @@ internal class SportsFeeds {
                         away = null, home = null,
                         source = EventSource.FIXTURES,
                         endMs = end,
-                        note = if (!hasTime && now < start + DATE_ONLY_OVER_MS) SportsText.get(R.string.sports_time_tbc) else listOfNotNull(e.str("venue"), e.str("city")).joinToString(" · ").ifBlank { null },
+                        note = if (!hasTime && now < start + DATE_ONLY_OVER_MS) "Time to be confirmed" else listOfNotNull(e.str("venue"), e.str("city")).joinToString(" · ").ifBlank { null },
+                        noteCode = if (!hasTime && now < start + DATE_ONLY_OVER_MS) "tbc" else null,
                         about = e.str("about"),
                         // A race's finishing order (or a fight card's results), once it's in.
                         standings = e.optJSONArray("results")?.let { r ->
@@ -491,11 +550,33 @@ internal class SportsFeeds {
                         GameState.OFF -> e.str("status") ?: "Postponed"
                         GameState.PRE -> null
                     },
+                    statusCode = when (state) {
+                        GameState.LIVE -> {
+                            val feed = e.str("status")
+                            when {
+                                feed == null -> "live"
+                                feed.trim().equals("Live", ignoreCase = true) -> "live"
+                                else -> null
+                            }
+                        }
+                        GameState.POST -> "ft"
+                        GameState.OFF -> {
+                            val feed = e.str("status")
+                            when {
+                                feed == null -> "postponed"
+                                feed.trim().equals("Postponed", ignoreCase = true) -> "postponed"
+                                else -> null
+                            }
+                        }
+                        GameState.PRE -> null
+                    },
                     away = if (done) a.copy(winner = aS!! > hs!!) else a,
                     home = if (done) h.copy(winner = hs!! > aS!!) else h,
                     source = EventSource.FIXTURES,
                     endMs = start + league.minutes * 60_000L,
-                    note = if (!hasTime) SportsText.get(R.string.sports_time_tbc) else null
+                    note = if (!hasTime) "Time to be confirmed" else null,
+                    noteCode = if (!hasTime) "tbc" else null,
+                    round = round
                 )
             }
             return out
@@ -526,12 +607,15 @@ internal class SportsFeeds {
                     val home = m.optBoolean("home")
                     if (home) hs++ else aS++
                     val who = m.str("player") ?: kind
-                    val text = who + (m.str("assist")?.let { " (assist: $it)" } ?: "") +
+                    val assist = m.str("assist")
+                    val text = who +
                         (detail.takeIf { it.isNotBlank() && !it.equals("Normal Goal", true) }?.let { " · $it" } ?: "")
-                    plays.put(JSONObject()
+                    val play = JSONObject()
                         .put("clock", JSONObject().put("displayValue", m.str("min")?.let { "$it'" } ?: ""))
                         .put("team", JSONObject().put("abbreviation", if (home) homeAbbr else awayAbbr))
-                        .put("text", text).put("awayScore", aS).put("homeScore", hs))
+                        .put("text", text).put("awayScore", aS).put("homeScore", hs)
+                    assist?.let { play.put("assist", it) }
+                    plays.put(play)
                 }
             }
             out.put("scoringPlays", plays)
@@ -659,7 +743,8 @@ internal class SportsFeeds {
                     away = null, home = null,
                     source = EventSource.FIXTURES,
                     endMs = end,
-                    note = if (!hasTime && now < start + DATE_ONLY_OVER_MS) SportsText.get(R.string.sports_time_tbc) else listOfNotNull(e.str("venue"), e.str("city")).joinToString(" · ").ifBlank { null },
+                    note = if (!hasTime && now < start + DATE_ONLY_OVER_MS) "Time to be confirmed" else listOfNotNull(e.str("venue"), e.str("city")).joinToString(" · ").ifBlank { null },
+                    noteCode = if (!hasTime && now < start + DATE_ONLY_OVER_MS) "tbc" else null,
                     about = e.str("about")
                 )
             }
@@ -752,7 +837,12 @@ internal class SportsFeeds {
          * League logos from the feed (the version made for dark backgrounds when there is one),
          * by league id: shown on the Sports page's game cards.
          */
-        val leagueLogos = java.util.concurrent.ConcurrentHashMap<String, String>()
+        /** League logos: the hand-checked ones (see [SportsLeagueLogos]) win over what the feeds send. */
+        val leagueLogos: java.util.concurrent.ConcurrentHashMap<String, String> = object : java.util.concurrent.ConcurrentHashMap<String, String>() {
+            override fun get(key: String): String? = SportsLeagueLogos.urlFor(key)
+                ?: super.get(key)?.takeUnless { SportsLeagueLogos.feedLogoIsGeneric(key, it) }
+            override fun containsKey(key: String): Boolean = SportsLeagueLogos.urlFor(key) != null || super.containsKey(key)
+        }
 
         /**
          * Logos for shows with their own branding inside a league ("guide/wwe|nxt" -> NXT's logo),
@@ -891,6 +981,27 @@ internal class SportsFeeds {
                 GameState.OFF -> type?.str("description") ?: "Postponed"
                 GameState.PRE -> null
             }
+            // What [status] means, so it can be shown in the language on screen. A clock ("72'")
+            // and anything else the feed words its own way ("Final/OT", "Abandoned event") keep no
+            // code and show as stored.
+            val statusCode = when (state) {
+                GameState.LIVE -> if (short?.trim().equals("Live", ignoreCase = true)) "live" else null
+                GameState.POST -> when {
+                    short == null -> "final"
+                    short.trim().equals("Final", ignoreCase = true) -> "final"
+                    short.trim().equals("FT", ignoreCase = true) -> "ft"
+                    else -> null
+                }
+                GameState.OFF -> {
+                    val description = type?.str("description")
+                    when {
+                        description == null -> "postponed"
+                        description.trim().equals("Postponed", ignoreCase = true) -> "postponed"
+                        else -> null
+                    }
+                }
+                GameState.PRE -> null
+            }
             val period = st?.optInt("period", 0) ?: 0
             val clock = st?.optDouble("clock", Double.NaN) ?: Double.NaN
             val progress = if (state == GameState.LIVE) progressOf(league, period, clock, st?.str("displayClock")) else null
@@ -918,7 +1029,8 @@ internal class SportsFeeds {
             ranked.withIndex().sortedWith(compareBy({ it.value.second }, { if (isApp(it.value.first)) 1 else 0 }, { it.index }))
                 .forEach { broadcasts += it.value.first }
             val venue = comp?.optJSONObject("venue")?.str("fullName") ?: ev.optJSONObject("circuit")?.str("fullName")
-            val week = ev.optJSONObject("week")?.optInt("number", 0)?.takeIf { it > 0 }?.let { "Week $it" }
+            val weekNum = ev.optJSONObject("week")?.optInt("number", 0)?.takeIf { it > 0 }
+            val week = weekNum?.let { "Week $it" }
             val headline = comp?.optJSONArray("notes")?.optJSONObject(0)?.str("headline")
 
             // A race weekend (practice, qualifying, the race): go by its sessions, each with its own
@@ -947,11 +1059,13 @@ internal class SportsFeeds {
                     title = ev.str("name") ?: ev.str("shortName") ?: league.name,
                     subtitle = listOfNotNull(headline, venue).joinToString(" · ").ifBlank { null },
                     status = status,
+                    statusCode = statusCode,
                     away = null, home = null,
                     broadcasts = broadcasts.toList(),
                     espnId = espnId,
                     endMs = end,
-                    note = if (multiDay && end != null) SportsText.get(R.string.sports_until_prefix) + SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(java.util.Date(end)) else null,
+                    note = if (multiDay && end != null) "Until " + SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(java.util.Date(end)) else null,
+                    noteCode = if (multiDay && end != null) "until" else null,
                     standings = runCatching {
                         when {
                             // Tennis matches, a fight card's bouts: two at a time.
@@ -1021,6 +1135,8 @@ internal class SportsFeeds {
                 title = title,
                 subtitle = listOfNotNull(headline, week, venue).joinToString(" · ").ifBlank { null },
                 status = status,
+                statusCode = statusCode,
+                week = weekNum,
                 away = if (offense == a.team.id) a.copy(onOffense = true) else a,
                 home = if (offense == h.team.id) h.copy(onOffense = true) else h,
                 broadcasts = broadcasts.toList(),
@@ -1093,6 +1209,12 @@ internal class SportsFeeds {
                 }
                 else -> null
             }
+            val noteCode = when (state) {
+                GameState.LIVE -> if (session.race) "race_live" else "race_session_live"
+                GameState.PRE -> if (session.race) "race" else "race_next"
+                else -> null
+            }
+            val noteArg = if ((state == GameState.LIVE || state == GameState.PRE) && !session.race) session.label else null
             return SportsEvent(
                 id = "espn:${league.id}:$espnId",
                 leagueId = league.id,
@@ -1102,11 +1224,14 @@ internal class SportsFeeds {
                 title = ev.str("name") ?: ev.str("shortName") ?: league.name,
                 subtitle = subtitle,
                 status = if (state == GameState.POST) "Final" else null,
+                statusCode = if (state == GameState.POST) "final" else null,
                 away = null, home = null,
                 broadcasts = broadcasts,
                 espnId = espnId,
                 endMs = endOf(session),
                 note = note,
+                noteCode = noteCode,
+                noteArg = noteArg,
                 sessions = sessions.map { EventSession(it.label, it.start, it.minutes, it.race) },
                 standings = runCatching { if (state == GameState.PRE && sessions.none { it.state != "pre" }) emptyList() else standingsOf(ev) }
                     .getOrDefault(emptyList())
@@ -1188,7 +1313,11 @@ internal class SportsFeeds {
                 val score = fs.zip(ss).joinToString(" ") { (x, y) -> "$x-$y" }
                 val round = (c.optJSONObject("round")?.str("displayName") ?: c.optJSONObject("type")?.str("abbreviation"))?.let { r ->
                     // Short, for the narrow column: "Quarterfinal" -> "QF", "Round of 16" -> "R16".
+                    // A fight's weight class is kept readable ("Middleweight", "W Flyweight")
+                    // and gets a wider column (it was cut to "Midd").
                     when {
+                        r.contains("weight", true) -> r.replace(Regex("""(?i)^women'?s\s+"""), "W ")
+                            .replace(Regex("""(?i)light heavyweight"""), "Light Heavy")
                         r.contains("quarter", true) -> "QF"
                         r.contains("semi", true) -> "SF"
                         r.equals("final", true) || r.equals("finals", true) -> "F"
@@ -1234,6 +1363,13 @@ internal class SportsFeeds {
             }
         }
 
+        /** "Goal" / "Score" as a whole play text means the feed gave no words: keep the play, show the word in the language on screen. */
+        private fun playTextCode(text: String): Pair<String, String?> = when (text) {
+            "Goal" -> "" to "goal"
+            "Score" -> "" to "score"
+            else -> text to null
+        }
+
         fun parseSummary(root: JSONObject): List<ScoringPlay> {
             val out = ArrayList<ScoringPlay>()
             root.optJSONArray("scoringPlays")?.let { a ->
@@ -1242,12 +1378,16 @@ internal class SportsFeeds {
                     val period = p.optJSONObject("period")?.optInt("number", 0) ?: 0
                     val clock = p.optJSONObject("clock")?.str("displayValue")
                     val type = p.optJSONObject("scoringType")?.str("abbreviation") ?: p.optJSONObject("type")?.str("abbreviation")
+                    val (text, textCode) = playTextCode(listOfNotNull(type, p.str("text")).joinToString(" · "))
                     out += ScoringPlay(
                         clock = listOfNotNull(if (period > 0) periodLabel(period) else null, clock).joinToString(" "),
                         teamAbbr = p.optJSONObject("team")?.let { it.str("abbreviation") ?: it.str("displayName") },
-                        text = listOfNotNull(type, p.str("text")).joinToString(" · "),
+                        text = text,
                         awayScore = p.opt("awayScore")?.toString(),
-                        homeScore = p.opt("homeScore")?.toString()
+                        homeScore = p.opt("homeScore")?.toString(),
+                        assist = p.str("assist"),
+                        unassisted = p.optBoolean("unassisted", false),
+                        textCode = textCode
                     )
                 }
             }
@@ -1269,12 +1409,14 @@ internal class SportsFeeds {
                         ?: per?.optInt("number", 0)?.takeIf { it > 0 }?.let { periodLabel(it) }
                     val clock = p.optJSONObject("clock")?.str("displayValue")
                     val team = p.optJSONObject("team")?.let { it.str("abbreviation") ?: it.str("id")?.let { id -> abbrs[id] } }
+                    val (text, textCode) = playTextCode(p.str("text") ?: p.optJSONObject("type")?.str("text") ?: "Score")
                     out += ScoringPlay(
                         clock = listOfNotNull(periodText, clock?.takeIf { it != "0:00" || periodText == null }).joinToString(" "),
                         teamAbbr = team,
-                        text = p.str("text") ?: p.optJSONObject("type")?.str("text") ?: "Score",
+                        text = text,
                         awayScore = p.opt("awayScore")?.toString(),
-                        homeScore = p.opt("homeScore")?.toString()
+                        homeScore = p.opt("homeScore")?.toString(),
+                        textCode = textCode
                     )
                 }
             }
@@ -1286,12 +1428,14 @@ internal class SportsFeeds {
                     val goal = p.optBoolean("scoringPlay", false) ||
                         (SCORE_WORDS.containsMatchIn(kind) && !NOT_SCORED.containsMatchIn(kind))
                     if (!goal) continue
+                    val (text, textCode) = playTextCode(p.str("text") ?: p.optJSONObject("type")?.str("text") ?: "Goal")
                     out += ScoringPlay(
                         clock = p.optJSONObject("clock")?.str("displayValue").orEmpty(),
                         teamAbbr = p.optJSONObject("team")?.let { it.str("abbreviation") ?: it.str("displayName") },
-                        text = p.str("text") ?: p.optJSONObject("type")?.str("text") ?: "Goal",
+                        text = text,
                         awayScore = null,
-                        homeScore = null
+                        homeScore = null,
+                        textCode = textCode
                     )
                 }
             }
@@ -1301,12 +1445,14 @@ internal class SportsFeeds {
                     val p = a.optJSONObject(i) ?: continue
                     if (!p.optBoolean("scoringPlay", false)) continue
                     val who = p.optJSONArray("athletesInvolved")?.optJSONObject(0)?.let { it.str("displayName") ?: it.str("shortName") }
+                    val (text, textCode) = playTextCode(listOfNotNull(p.optJSONObject("type")?.str("text"), who).joinToString(" · ").ifBlank { "Score" })
                     out += ScoringPlay(
                         clock = p.optJSONObject("clock")?.str("displayValue").orEmpty(),
                         teamAbbr = p.optJSONObject("team")?.let { it.str("abbreviation") ?: it.str("displayName") },
-                        text = listOfNotNull(p.optJSONObject("type")?.str("text"), who).joinToString(" · ").ifBlank { "Score" },
+                        text = text,
                         awayScore = null,
-                        homeScore = null
+                        homeScore = null,
+                        textCode = textCode
                     )
                 }
             }
@@ -1350,7 +1496,8 @@ internal class SportsFeeds {
                     away = null, home = null,
                     broadcasts = listOfNotNull(e.str("broadcast")),
                     source = EventSource.FIXTURES,
-                    note = if (time == null) SportsText.get(R.string.sports_starts_today) else null
+                    note = if (time == null) "Starts today" else null,
+                    noteCode = if (time == null) "starts_today" else null
                 )
             }
             return out
@@ -1861,13 +2008,15 @@ internal object OtherFeeds {
                 "PP".takeIf { g.optString("power_play") == "1" }, "SH".takeIf { g.optString("short_handed") == "1" },
                 "EN".takeIf { g.optString("empty_net") == "1" }, "PS".takeIf { g.optString("penalty_shot") == "1" }
             )
-            val text = scorer + (if (assists.isNotEmpty()) " (" + assists.joinToString(", ") + ")" else " (unassisted)") +
+            val text = scorer + (if (assists.isNotEmpty()) " (" + assists.joinToString(", ") + ")" else "") +
                 (if (tags.isNotEmpty()) " · " + tags.joinToString(" ") else "")
-            plays.put(JSONObject()
+            val play = JSONObject()
                 .put("period", JSONObject().put("number", g.optString("period_id").toIntOrNull() ?: 0))
                 .put("clock", JSONObject().put("displayValue", g.optString("time")))
                 .put("team", JSONObject().put("abbreviation", g.optJSONObject("goal_scorer")?.optString("team_code")?.takeIf { it.isNotBlank() && it != "null" } ?: if (isHome) homeCode else visCode))
-                .put("text", text).put("awayScore", vs).put("homeScore", hs))
+                .put("text", text).put("awayScore", vs).put("homeScore", hs)
+            if (assists.isEmpty()) play.put("unassisted", true)
+            plays.put(play)
         }
         out.put("scoringPlays", plays)
 

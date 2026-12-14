@@ -247,8 +247,34 @@ class SearchViewModel @Inject constructor(
         val cornerRadiusDp: Int
     )
 
+    /**
+     * Live TV fork: false when this search leaves out movies & series (search opened from the
+     * guide or On Demand, as set in Live TV settings). Then the addons aren't searched, no addon
+     * titles are suggested and Discover isn't loaded, since none of it would be shown.
+     */
+    private var addonSearchEnabled = true
+
+    fun setAddonSearchEnabled(enabled: Boolean) {
+        if (addonSearchEnabled == enabled) return
+        addonSearchEnabled = enabled
+        lastRequestKey = null
+        lastCompletedRequestKey = null
+        val state = _uiState.value
+        if (enabled) {
+            performSearch(state.submittedQuery.ifBlank { state.query }, keepSuggestions = true)
+            fetchSuggestions(state.query.trim())
+        } else {
+            suggestionJob?.cancel()
+            cancelSearchRun()
+            catalogRowsUpdateJob?.cancel()
+            resetCatalogAccumulator()
+            _uiState.update { it.copy(isSearching = false, error = null, catalogRows = emptyList(), suggestions = emptyList()) }
+        }
+    }
+
     fun ensureDiscoverLoaded() {
         val state = _uiState.value
+        if (!addonSearchEnabled) return
         if (state.discoverLocation == DiscoverLocation.OFF) return
         if (state.discoverInitialized || state.discoverLoading) return
         viewModelScope.launch { loadDiscoverCatalogs() }
@@ -405,17 +431,12 @@ class SearchViewModel @Inject constructor(
         return merged.toList()
     }
 
-    private fun offerSuggestions(catalogIndex: Int, names: List<String>, query: String) {
-        if (_uiState.value.query.trim() != query) return
-        val previous = suggestionNames.put(catalogIndex, names)
-        // Answers arrive independently and are merged, so a batch whose titles all fail the filter
-        // ranks to nothing while the batch holding the match is still out. Only the settle at the
-        // end of the run may empty the strip: an empty push tells the keyboard there are no
-        // completions, and it does not always take them back when the next batch lands.
-        if (names == previous) return
-        val ranked = rankedSuggestions(mergedCatalogNames(suggestionNames, suggestionCatalogCount), query.lowercase())
-        if (ranked.isNotEmpty()) {
-            _uiState.update { it.copy(suggestions = ranked) }
+    private fun fetchSuggestions(query: String) {
+        suggestionJob?.cancel()
+
+        if (query.length < MIN_SEARCH_QUERY_LENGTH || !addonSearchEnabled) {
+            _uiState.update { it.copy(suggestions = emptyList()) }
+            return
         }
     }
 
@@ -578,6 +599,13 @@ class SearchViewModel @Inject constructor(
                 )
             }
             ensureDiscoverLoaded()
+            return
+        }
+
+        // Live TV fork: movies & series left out of this search; the screen shows only its own rows.
+        if (!addonSearchEnabled) {
+            cancelSearchRun()
+            _uiState.update { it.copy(isSearching = false, error = null, catalogRows = emptyList()) }
             return
         }
 

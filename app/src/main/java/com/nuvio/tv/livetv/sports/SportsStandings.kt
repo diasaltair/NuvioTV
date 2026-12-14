@@ -1,7 +1,10 @@
 package com.nuvio.tv.livetv.sports
 
+import android.content.Context
+import android.icu.text.MessageFormat
+import androidx.annotation.StringRes
 import com.nuvio.tv.R
-
+import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -113,14 +116,14 @@ data class Standings(
     fun tabGroups(name: String?): List<StandingsGroup> = tabName(name).let { t -> groups.filter { (it.parent ?: it.name) == t } }
 
     /** The groups for a view: divisions of one conference, a whole conference, or the league. */
-    fun view(view: StandingsView, conference: String?): List<StandingsGroup> {
+    fun view(view: StandingsView, conference: String?, leagueFallback: String = "League"): List<StandingsGroup> {
         if (groupTabs) return tabGroups(conference)
         if (!hasDivisions) return groups
         val conf = conference?.takeIf { it in conferences } ?: conferences.first()
         return when (view) {
             StandingsView.DIVISION -> groups.filter { it.parent == conf }
             StandingsView.CONFERENCE -> listOf(merged(conf, groups.filter { it.parent == conf }.flatMap { it.rows }, bySeed = true))
-            StandingsView.LEAGUE -> listOf(merged(SportsCatalog.league(leagueId)?.name ?: SportsText.get(R.string.sports_view_league), groups.flatMap { it.rows }, bySeed = false))
+            StandingsView.LEAGUE -> listOf(merged(SportsCatalog.league(leagueId)?.name ?: leagueFallback, groups.flatMap { it.rows }, bySeed = false))
         }
     }
 
@@ -137,30 +140,42 @@ data class Standings(
     }
 
     /** "2nd in Premier League", "1st in AFC West", for a team's row header. */
-    fun placeText(teamId: String): String? {
+    fun placeText(teamId: String, context: Context? = null): String? {
+        val (ord, where) = placeParts(teamId, context) ?: return null
+        return context?.getString(R.string.iptv_sports_place_in, ord, where) ?: "$ord in $where"
+    }
+
+    /**
+     * The two parts of [placeText] — the place ("2nd") and where ("Premier League") — so a
+     * caller that needs the pieces (a split, a different join) can take them instead of the
+     * joined line. The place is an ICU ordinal in the language on screen; English when no
+     * Context is passed.
+     */
+    fun placeParts(teamId: String, context: Context? = null): Pair<String, String>? {
         val (g, r) = find(teamId) ?: return null
         val where = when {
             groups.size == 1 -> SportsCatalog.league(leagueId)?.name ?: g.name
             g.parent == null && g.short != null -> g.short
             else -> shortGroupName(g.name)
         }
-        return SportsText.get(R.string.sports_place_in, ordinal(r.pos), where)
+        return ordinal(r.pos, ordinalFormat(context)) to where
     }
 
     /**
      * Playoff lines for a merged conference (or league) view: after these places, a line
-     * ("Playoffs", "Play-In"). Only for US leagues with seeds.
+     * ("Playoffs", "Play-In"). Only for US leagues with seeds. The label is a string resource
+     * id, resolved where shown.
      */
-    fun playoffLines(view: StandingsView): List<Pair<Int, String>> {
+    fun playoffLines(view: StandingsView): List<Pair<Int, Int>> {
         val conferenceView = (hasDivisions && view == StandingsView.CONFERENCE) || (!hasDivisions && groups.size > 1)
         val leagueView = !hasDivisions && groups.size == 1
         return when (leagueId) {
-            "football/nfl" -> if (conferenceView) listOf(7 to SportsText.get(R.string.sports_playoff_line)) else emptyList()
-            "basketball/nba" -> if (conferenceView) listOf(6 to SportsText.get(R.string.sports_playoffs), 10 to "Play-In") else emptyList()
-            "hockey/nhl" -> if (conferenceView) listOf(8 to SportsText.get(R.string.sports_playoff_line)) else emptyList()
-            "baseball/mlb" -> if (conferenceView) listOf(6 to SportsText.get(R.string.sports_playoff_line)) else emptyList()
-            "soccer/usa.1" -> if (conferenceView || groups.size > 1) listOf(9 to SportsText.get(R.string.sports_playoff_line)) else emptyList()
-            "basketball/wnba" -> if (leagueView || view == StandingsView.LEAGUE) listOf(8 to SportsText.get(R.string.sports_playoff_line)) else emptyList()
+            "football/nfl" -> if (conferenceView) listOf(7 to R.string.iptv_sports_playoff_line) else emptyList()
+            "basketball/nba" -> if (conferenceView) listOf(6 to R.string.iptv_sports_playoffs, 10 to R.string.iptv_sports_play_in) else emptyList()
+            "hockey/nhl" -> if (conferenceView) listOf(8 to R.string.iptv_sports_playoff_line) else emptyList()
+            "baseball/mlb" -> if (conferenceView) listOf(6 to R.string.iptv_sports_playoff_line) else emptyList()
+            "soccer/usa.1" -> if (conferenceView || groups.size > 1) listOf(9 to R.string.iptv_sports_playoff_line) else emptyList()
+            "basketball/wnba" -> if (leagueView || view == StandingsView.LEAGUE) listOf(8 to R.string.iptv_sports_playoff_line) else emptyList()
             else -> emptyList()
         }
     }
@@ -171,11 +186,17 @@ data class Standings(
         /** US college leagues (their tables come one per conference). */
         fun isCollegeLeague(leagueId: String): Boolean = "college" in leagueId || ".ncaa." in leagueId
 
-        /** "1st" in English, "1º" in Brazilian Portuguese (the app's language). */
-        fun ordinal(n: Int): String {
-            if (SportsText.get(R.string.sports_ordinal_style) == "pt") return "${n}º"
+        fun ordinal(n: Int, format: MessageFormat? = null): String {
+            // ICU knows "1er", "1.", "第1"…; English when no format is passed.
+            format?.let { return it.format(arrayOf(n)) }
             val suffix = if (n % 100 in 11..13) "th" else when (n % 10) { 1 -> "st"; 2 -> "nd"; 3 -> "rd"; else -> "th" }
             return "$n$suffix"
+        }
+
+        /** The ICU ordinal format for the language on screen; null when no Context is passed. */
+        fun ordinalFormat(context: Context?): MessageFormat? = context?.let {
+            val locale = it.resources.configuration.locales[0] ?: Locale.getDefault()
+            MessageFormat("{0,ordinal}", locale)
         }
 
         /** "American Football Conference" -> "AFC"; "AFC West" stays. */
@@ -196,7 +217,7 @@ data class Standings(
             return "https://site.api.espn.com/apis/v2/sports/$path/standings" + if (divisions) "?level=3" else ""
         }
 
-        fun parseEspn(league: League, raw: String, now: Long = System.currentTimeMillis()): Standings? {
+        fun parseEspn(league: League, raw: String, now: Long = System.currentTimeMillis(), context: Context? = null): Standings? {
             val root = JSONObject(raw)
             val college = isCollegeLeague(league.id)
             val leaves = ArrayList<Triple<String, String?, JSONObject>>()
@@ -257,7 +278,7 @@ data class Standings(
                 }.distinctBy { it.key }.take(7)
                 if (own.size >= 2) filled = own
             }
-            return withQualifying(Standings(league.id, season, kind, filled, groups, "ESPN", now))
+            return withQualifying(Standings(league.id, season, kind, filled, groups, "ESPN", now), context)
         }
 
         private fun c(key: String, label: String) = StandingsColumn(key, label)
@@ -369,7 +390,7 @@ data class Standings(
         // ------------------------------------------------------------------ TheSportsDB (nuvio-data)
 
         /** The "table" a nuvio-data league file carries (written once a day), or null. */
-        fun parseTsdb(league: League, raw: String, now: Long = System.currentTimeMillis()): Standings? {
+        fun parseTsdb(league: League, raw: String, now: Long = System.currentTimeMillis(), context: Context? = null): Standings? {
             val root = JSONObject(raw)
             val arr = root.optJSONArray("table") ?: return null
             if (arr.length() == 0) return null
@@ -399,7 +420,7 @@ data class Standings(
             arr.objs().forEach { t -> val id = t.str("id"); val g = t.str("group"); if (id != null && g != null) groupOf[id] = g }
             val groups = if (groupOf.isEmpty()) listOf(StandingsGroup(league.name, null, ordered(rows)))
             else rows.groupBy { groupOf[it.id] ?: league.name }.toSortedMap().map { (g, list) ->
-                StandingsGroup(if (g.length <= 2) "Group $g" else g, null, ordered(list))
+                StandingsGroup(if (g.length <= 2) context?.getString(R.string.iptv_sports_standings_group, g) ?: "Group $g" else g, null, ordered(list))
             }
             val sorted = groups.flatMap { it.rows }
             val columns = listOf(c("gamesPlayed", SportsText.get(R.string.sports_mt_played)), c("wins", SportsText.get(R.string.sports_mt_w)), c("ties", SportsText.get(R.string.sports_col_d)), c("losses", SportsText.get(R.string.sports_mt_l)), c("pointDifferential", SportsText.get(R.string.sports_mt_gd)), c("points", SportsText.get(R.string.sports_col_pts)))
@@ -412,10 +433,15 @@ data class Standings(
         private const val AFCON_QUAL = "soccer/caf.nations_qual"
         /** AFCON 2027's hosts: in the finals whatever happens. Update when the next finals' qualifiers start. */
         private val AFCON_HOSTS = setOf("kenya", "tanzania", "uganda")
-        private val ZONE_QUALIFIED get() = StandingsZone(SportsText.get(R.string.sports_zone_qualified), 0xFF2E9E5B)
-        private val ZONE_HOSTS get() = StandingsZone(SportsText.get(R.string.sports_zone_hosts), 0xFFD4A017)
-        private val ZONE_IN_PLACE get() = StandingsZone(SportsText.get(R.string.sports_zone_in_place), 0xFF5FA8E6)
-        private val ZONE_OUT get() = StandingsZone(SportsText.get(R.string.sports_zone_out), 0xFF6B7280)
+        /** The four AFCON qualifying zones, in the language on screen; English when no Context. */
+        private fun afconZoneQualified(context: Context?) =
+            StandingsZone(context?.getString(R.string.iptv_sports_afcon_qualified_finals) ?: "Qualified for the finals", 0xFF2E9E5B)
+        private fun afconZoneHosts(context: Context?) =
+            StandingsZone(context?.getString(R.string.iptv_sports_afcon_qualified_hosts) ?: "Qualified as hosts", 0xFFD4A017)
+        private fun afconZoneInPlace(context: Context?) =
+            StandingsZone(context?.getString(R.string.iptv_sports_afcon_in_place) ?: "In a qualifying place", 0xFF5FA8E6)
+        private fun afconZoneOut(context: Context?) =
+            StandingsZone(context?.getString(R.string.iptv_sports_afcon_cant_qualify) ?: "Can't qualify", 0xFF6B7280)
 
         /**
          * AFCON qualifying groups: who has made it, who is only in a qualifying place for now, and
@@ -424,12 +450,12 @@ data class Standings(
          * means no team below can still reach (or tie) their points; level on points is never
          * counted as safe, since the tiebreaks can go either way. Other leagues are left as they are.
          */
-        fun withQualifying(s: Standings): Standings {
+        fun withQualifying(s: Standings, context: Context? = null): Standings {
             if (s.leagueId != AFCON_QUAL || s.kind != StandingsKind.TABLE) return s
-            return s.copy(groups = s.groups.map { g -> g.copy(rows = afconGroup(g.rows)) })
+            return s.copy(groups = s.groups.map { g -> g.copy(rows = afconGroup(g.rows, context)) })
         }
 
-        private fun afconGroup(rows: List<StandingsRow>): List<StandingsRow> {
+        private fun afconGroup(rows: List<StandingsRow>, context: Context? = null): List<StandingsRow> {
             if (rows.size < 2) return rows
             fun isHost(r: StandingsRow) = r.name.trim().lowercase() in AFCON_HOSTS || r.shortName.trim().lowercase() in AFCON_HOSTS
             val places = if (rows.any { isHost(it) }) 1 else 2
@@ -441,15 +467,15 @@ data class Standings(
             val rest = rows.filterNot { isHost(it) }.sortedBy { it.pos }
             val finished = rest.all { left(it) == 0 }
             return rows.map { r ->
-                val zone = if (isHost(r)) ZONE_HOSTS else {
+                val zone = if (isHost(r)) afconZoneHosts(context) else {
                     val others = rest.filter { it.id != r.id }
                     val inPlace = rest.indexOfFirst { it.id == r.id } in 0 until places
                     val made = if (finished) inPlace else others.count { most(it) >= pts(r) } < places
                     val out = if (finished) !inPlace else others.count { pts(it) > most(r) } >= places
                     when {
-                        made -> ZONE_QUALIFIED
-                        out -> ZONE_OUT
-                        inPlace -> ZONE_IN_PLACE
+                        made -> afconZoneQualified(context)
+                        out -> afconZoneOut(context)
+                        inPlace -> afconZoneInPlace(context)
                         else -> null
                     }
                 }
@@ -459,9 +485,33 @@ data class Standings(
 
         // ------------------------------------------------------------------ form and place changes
 
+        private class RecentForm {
+            // Newest first. A later input wins a timestamp tie, matching the stable sort.
+            private val times = LongArray(5)
+            private val results = CharArray(5)
+            private var count = 0
+
+            fun add(time: Long, result: Char) {
+                var index = 0
+                while (index < count && times[index] > time) index++
+                if (index == times.size) return
+                if (count < times.size) count++
+                for (i in count - 1 downTo index + 1) {
+                    times[i] = times[i - 1]
+                    results[i] = results[i - 1]
+                }
+                times[index] = time
+                results[index] = result
+            }
+
+            fun oldestFirst(): String = buildString(count) {
+                for (i in count - 1 downTo 0) append(results[i])
+            }
+        }
+
         /** Last five results (oldest first) for each team, from finished games we know of. */
         fun formFrom(events: List<SportsEvent>, leagueId: String): Map<String, String> {
-            val out = HashMap<String, ArrayList<Pair<Long, Char>>>()
+            val out = HashMap<String, RecentForm>()
             for (ev in events) {
                 if (ev.leagueId != leagueId || ev.state != GameState.POST) continue
                 val a = ev.away ?: continue
@@ -469,10 +519,10 @@ data class Standings(
                 val sa = a.score?.toDoubleOrNull() ?: continue
                 val sh = h.score?.toDoubleOrNull() ?: continue
                 fun res(us: Double, them: Double) = if (us > them) 'W' else if (us < them) 'L' else 'D'
-                out.getOrPut(a.team.id) { ArrayList() } += ev.startMs to res(sa, sh)
-                out.getOrPut(h.team.id) { ArrayList() } += ev.startMs to res(sh, sa)
+                out.getOrPut(a.team.id) { RecentForm() }.add(ev.startMs, res(sa, sh))
+                out.getOrPut(h.team.id) { RecentForm() }.add(ev.startMs, res(sh, sa))
             }
-            return out.mapValues { (_, l) -> l.sortedBy { it.first }.takeLast(5).map { it.second }.joinToString("") }
+            return out.mapValues { (_, form) -> form.oldestFirst() }
         }
 
         /** Adds [form] to rows that don't have their own. */

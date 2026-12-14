@@ -102,10 +102,16 @@ class HomeViewModel @Inject constructor(
     internal val simklSyncRepository: com.nuvio.tv.data.simkl.SimklSyncRepository,
     internal val simklRewatchWriter: com.nuvio.tv.data.simkl.SimklRewatchWriter,
     internal val serverCatalog: ServerCatalog,
-    internal val calendarComingUp: CalendarComingUpSource? = null,
-    internal val builtInCatalogs: com.nuvio.tv.core.catalog.BuiltInCatalogs = com.nuvio.tv.core.catalog.BuiltInCatalogs.None,
     // Live TV fork: Live TV and Sports rows added to Home.
-    internal val homeLiveRows: com.nuvio.tv.livetv.home.HomeLiveRows
+    internal val homeLiveRows: com.nuvio.tv.livetv.home.HomeLiveRows,
+    internal val calendarRepository: com.nuvio.tv.core.calendar.CalendarRepository,
+    internal val trailerPlayerPool: com.nuvio.tv.core.player.TrailerPlayerPool,
+    internal val backgroundTrailerController: com.nuvio.tv.core.player.BackgroundTrailerController,
+    internal val metaPreviewEnricher: MetaPreviewEnricher = MetaPreviewEnricher(
+        tmdbService,
+        tmdbMetadataService,
+        mdbListRepository
+    )
 ) : ViewModel() {
     companion object {
         internal const val TAG = "HomeViewModel"

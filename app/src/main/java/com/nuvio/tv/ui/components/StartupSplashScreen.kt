@@ -106,7 +106,15 @@ fun StartupSplashScreen(
                 contentDescription = stringResource(R.string.cd_nuvio_logo),
                 drawableOverride = brandWordmarkRes
             )
-            Spacer(modifier = Modifier.height(NuvioTheme.spacing.xxl))
+            androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(14.dp))
+            androidx.tv.material3.Text(
+                text = stringResource(R.string.iptv_brand_tagline),
+                color = Color(0xFFC8CDD7).copy(alpha = 0.85f),
+                fontSize = 16.sp
+            )
+            // Clear room between the tagline and the loading circle (they never overlap: they're
+            // stacked, and this gap keeps them visually apart too).
+            Spacer(modifier = Modifier.height(56.dp))
             LoadingIndicator(modifier = Modifier.size(NuvioTheme.spacing.xxxl))
         }
     }

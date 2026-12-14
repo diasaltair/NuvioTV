@@ -827,9 +827,13 @@ class StreamRepositoryPluginIsolationTest {
                         every { search(any(), any(), any(), any(), any(), any(), any()) } returns usenetResults
                     }
                 },
-                serverStreams = serverStreams,
-                playerSettingsDataStore = mockk {
-                    every { playerSettings } returns flowOf(com.nuvio.tv.data.local.PlayerSettings())
+                serverStreams = mockk {
+                    every { isNativeRequest(any()) } returns false
+                    every { revision } returns 0
+                    every { sources(any(), any(), any(), any(), any(), any()) } returns serverSources
+                },
+                networkRecovery = mockk {
+                    every { generation } returns networkGeneration
                 }
             ),
             api = api,

@@ -70,6 +70,7 @@ import androidx.media3.extractor.ts.TsExtractor
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.nuvio.tv.R
+import com.nuvio.tv.livetv.stalker.StalkerGateway
 import com.nuvio.tv.core.player.DolbyVisionCodecFallback
 import com.nuvio.tv.core.player.DolbyVisionBaseLayerPolicy
 import com.nuvio.tv.core.player.AfrSettle
@@ -608,7 +609,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                 effectiveInternalPlayerEngine = if (isStalker) InternalPlayerEngine.EXOPLAYER else resolveAutoInternalPlayerEngine()
             }
             require(!isStalker || effectiveInternalPlayerEngine == InternalPlayerEngine.EXOPLAYER) {
-                "Stalker playback requires the internal ExoPlayer. Select ExoPlayer in player settings."
+                context.getString(R.string.iptv_stalker_err_requires_exoplayer)
             }
             // A format check always starts on the main player, whatever player is chosen; MPV only as its fallback.
             if (overrideInternalPlayerEngine == null && com.nuvio.tv.core.formatcheck.FormatCheckSession.active) {
@@ -2075,6 +2076,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                     mediaMetadata = buildMediaSessionMetadata(),
                     cacheKey = currentStreamCacheKey,
                     bluray = currentStreamBluray,
+                    startupTrace = startupTrace,
                     clearKeys = currentClearKeys
                 )
                 StartSteps.end("media_source")
@@ -2510,6 +2512,21 @@ internal fun PlayerRuntimeController.initializePlayer(
                             }
                         }
                         refreshStableProgressResetGate()
+                    }
+
+                    override fun onEvents(player: Player, events: Player.Events) {
+                        if (watchStatsRepository.trackingEnabled.value && events.containsAny(
+                                Player.EVENT_IS_PLAYING_CHANGED,
+                                Player.EVENT_TIMELINE_CHANGED
+                            )
+                        ) {
+                            updateExoWatchStats(player)
+                        }
+                        if (player !== _exoPlayer || isReleasingPlayer) return
+                        if (events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_PLAY_WHEN_READY_CHANGED)) {
+                            val bufferingWithPlayIntent = player.isBufferingWithPlayIntent()
+                            _uiState.update { it.copy(isExoBufferingWithPlayIntent = bufferingWithPlayIntent) }
+                        }
                     }
 
                     override fun onTracksChanged(tracks: Tracks) {
@@ -3643,7 +3660,7 @@ internal fun PlayerRuntimeController.initializePlayer(
             ) {
                 return@launch
             }
-            val displayError = if (isStalker) "Stalker playback could not start. Use the internal ExoPlayer and check the source and VPN settings."
+            val displayError = if (isStalker) context.getString(R.string.iptv_stalker_err_playback_could_not_start)
                 else e.toDisplayMessage(context, context.getString(com.nuvio.tv.R.string.player_error_initialize_failed))
             if (!isStalker && tryNextStream(displayError)) return@launch
             val diagnostics = LastPlaybackDiagnostics(

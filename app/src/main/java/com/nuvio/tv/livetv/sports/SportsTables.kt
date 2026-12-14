@@ -2,8 +2,7 @@
 
 package com.nuvio.tv.livetv.sports
 
-import com.nuvio.tv.R
-
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,10 +47,13 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nuvio.tv.R
 import com.nuvio.tv.livetv.record.LiveTvNotice
 import com.nuvio.tv.livetv.ui.LiveText
 import com.nuvio.tv.ui.theme.NuvioTheme
@@ -117,7 +119,7 @@ internal fun TablesPage(
     val leagueId = picked?.takeIf { id -> shown.any { it.id == id } } ?: shown.firstOrNull()?.id
     val table = leagueId?.let { tables[it] }
 
-    // The picked league first, then the others (to find out which have a table).
+    // Read a table when its league is selected.
     LaunchedEffect(leagueId) {
         val id = leagueId ?: return@LaunchedEffect
         val t = viewModel.repo.standings(id)
@@ -126,14 +128,6 @@ internal fun TablesPage(
             else none = none + id
         } else failed = failed - id
     }
-    LaunchedEffect(leagues) {
-        delay(400)
-        for (l in leagues) {
-            if (l.id == leagueId || tables[l.id] != null) continue
-            if (viewModel.repo.standings(l.id) == null && !viewModel.repo.mayHaveTable(l)) none = none + l.id
-        }
-    }
-
     // Division / Conference / League, and which conference (your team's, at first).
     var view by remember(leagueId) { mutableStateOf(StandingsView.DIVISION) }
     var conference by remember(leagueId) { mutableStateOf<String?>(null) }
@@ -176,8 +170,8 @@ internal fun TablesPage(
         Column(m) {
             if (shown.isEmpty()) {
                 LiveText(
-                    if (follows.isEmpty) SportsText.get(R.string.sports_t_follow_empty)
-                    else SportsText.get(R.string.sports_t_no_tables),
+                    if (follows.isEmpty) stringResource(R.string.iptv_sports_tables_follow_hint)
+                    else stringResource(R.string.iptv_sports_tables_none_hint),
                     color = SportsLook.Dim, size = 13.sp, maxLines = 3, modifier = Modifier.padding(top = 18.dp, start = 4.dp)
                 )
                 return@Column
@@ -198,15 +192,15 @@ internal fun TablesPage(
             }
             if (settings.hideScores) {
                 LiveText(
-                    if (request == null) "Choose Show Scores in the Sports bar to see tables."
-                    else "Return to Sports Hub and choose Show Scores to see tables.",
+                    if (request == null) stringResource(R.string.iptv_sports_tables_show_scores_bar)
+                    else stringResource(R.string.iptv_sports_tables_show_scores_hub),
                     color = SportsLook.Dim, size = 12.sp, maxLines = 3, modifier = Modifier.padding(top = 14.dp, start = 4.dp)
                 )
                 return@Column
             }
             when {
-                table == null && leagueId in failed -> LiveText(SportsText.get(R.string.sports_t_failed), color = SportsLook.Dim, size = 12.sp, modifier = Modifier.padding(top = 14.dp, start = 4.dp))
-                table == null -> LiveText(SportsText.get(R.string.sports_t_loading), color = SportsLook.Dim, size = 12.sp, modifier = Modifier.padding(top = 14.dp, start = 4.dp))
+                table == null && leagueId in failed -> LiveText(stringResource(R.string.iptv_sports_table_failed), color = SportsLook.Dim, size = 12.sp, modifier = Modifier.padding(top = 14.dp, start = 4.dp))
+                table == null -> LiveText(stringResource(R.string.iptv_sports_getting_table), color = SportsLook.Dim, size = 12.sp, modifier = Modifier.padding(top = 14.dp, start = 4.dp))
                 else -> TableView(
                     table = table,
                     view = view,
@@ -264,14 +258,14 @@ internal fun TablesPage(
             }
         }
         LiveText(
-            SportsText.get(R.string.sports_t_hint),
+            stringResource(R.string.iptv_sports_tables_hint),
             color = NuvioTheme.colors.TextTertiary, size = 10.sp,
             modifier = Modifier.align(Alignment.BottomStart).padding(start = 60.dp, bottom = 8.dp)
         )
     }
 }
 
-/** A league's button above the table: its mark and name, outlined when it's the one showing. */
+/** A league's button above the table: its mark and name, filled with the theme colour when it's the one showing. */
 @Composable
 private fun LeagueButton(league: League, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
@@ -281,7 +275,7 @@ private fun LeagueButton(league: League, selected: Boolean, modifier: Modifier =
         modifier
             .height(SportsSpace.Control)
             .clip(shape)
-            .background(if (selected) accent.copy(alpha = 0.14f) else SportsLook.Card)
+            .background(if (selected) accent else SportsLook.Card)
             .border(if (focused) NuvioTheme.focusRing.border(1.5.dp) else androidx.compose.foundation.BorderStroke(1.5.dp, if (selected) accent else SportsLook.Border), shape)
             .onFocusChanged { focused = it.isFocused; if (it.isFocused && !selected) onClick() }
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
@@ -290,7 +284,7 @@ private fun LeagueButton(league: League, selected: Boolean, modifier: Modifier =
     ) {
         LeagueMark(league, 22.dp)
         Spacer(Modifier.width(7.dp))
-        LiveText(league.name, color = Color.White, size = 12.sp, weight = FontWeight.ExtraBold)
+        LiveText(league.name, color = if (selected) NuvioTheme.colors.OnSecondary else Color.White, size = 12.sp, weight = FontWeight.ExtraBold)
     }
 }
 
@@ -309,7 +303,8 @@ private fun TableView(
     onRow: (StandingsRow) -> Unit,
     modifier: Modifier
 ) {
-    val groups = remember(table, view, conference) { table.view(view, conference) }
+    val leagueFallback = stringResource(R.string.iptv_sports_standings_league)
+    val groups = remember(table, view, conference, leagueFallback) { table.view(view, conference, leagueFallback) }
     val merged = table.hasDivisions && view != StandingsView.DIVISION
     val lines = remember(table, view) { table.playoffLines(view) }
     val listState = rememberLazyListState()
@@ -373,7 +368,7 @@ private fun TableView(
             ) {
                 items(StandingsView.entries.toList(), key = { "v" + it.name }) { v ->
                     DayTab(
-                        when (v) { StandingsView.DIVISION -> SportsText.get(R.string.sports_view_division); StandingsView.CONFERENCE -> SportsText.get(R.string.sports_view_conference); StandingsView.LEAGUE -> SportsText.get(R.string.sports_view_league) },
+                        stringResource(when (v) { StandingsView.DIVISION -> R.string.iptv_sports_division; StandingsView.CONFERENCE -> R.string.iptv_sports_conference; StandingsView.LEAGUE -> R.string.iptv_sports_league }),
                         selected = view == v
                     ) { onView(v) }
                 }
@@ -385,9 +380,11 @@ private fun TableView(
                 }
             }
         }
+        val seasonLabel = table.season?.let { stringResource(R.string.iptv_sports_season, it) }
+        val fromLabel = stringResource(R.string.iptv_sports_from_source, table.source)
         val season = listOfNotNull(
             if (table.groupTabs) table.tabName(conference) else null,
-            table.season?.let { SportsText.get(R.string.sports_t_season, it) }, SportsText.get(R.string.sports_t_source, table.source)
+            seasonLabel, fromLabel
         ).joinToString(" · ")
         LiveText(season, color = SportsLook.Faint, size = 10.sp, modifier = Modifier.padding(start = 6.dp, top = 6.dp))
         // Column headings.
@@ -396,11 +393,11 @@ private fun TableView(
         val columns = if (showForm) table.columns.filter { it.key != "streak" } else table.columns
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 4.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Spacer(Modifier.width(POS_W))
-            LiveText(if (table.kind == StandingsKind.RACING) SportsText.get(R.string.sports_t_driver) else SportsText.get(R.string.sports_t_team), color = SportsLook.Dim, size = 9.sp, weight = FontWeight.Black, modifier = Modifier.weight(1f).padding(start = 30.dp))
+            LiveText(stringResource(if (table.kind == StandingsKind.RACING) R.string.iptv_sports_table_driver else R.string.iptv_sports_table_team), color = SportsLook.Dim, size = 9.sp, weight = FontWeight.Black, modifier = Modifier.weight(1f).padding(start = 30.dp))
             columns.forEach { c ->
                 LiveText(c.label, color = SportsLook.Dim, size = 9.sp, weight = FontWeight.Black, align = TextAlign.End, modifier = Modifier.width(cellWidth(c.key)))
             }
-            if (showForm) LiveText(SportsText.get(R.string.sports_t_last5), color = SportsLook.Dim, size = 9.sp, weight = FontWeight.Black, align = TextAlign.End, modifier = Modifier.width(FORM_W + 8.dp))
+            if (showForm) LiveText(stringResource(R.string.iptv_sports_last_5), color = SportsLook.Dim, size = 9.sp, weight = FontWeight.Black, align = TextAlign.End, modifier = Modifier.width(FORM_W + 8.dp))
         }
         LazyColumn(
             Modifier.fillMaxWidth().weight(1f).keepFocusWhileHeld(horizontal = false),
@@ -437,8 +434,8 @@ private fun TableView(
                             onClick = { onRow(r) }
                         )
                     }
-                    lines.firstOrNull { it.first == i + 1 && i + 1 < g.rows.size }?.let { (_, label) ->
-                        item(key = "line|$gi|" + i) { PlayoffLine(label) }
+                    lines.firstOrNull { it.first == i + 1 && i + 1 < g.rows.size }?.let { (_, labelRes) ->
+                        item(key = "line|$gi|" + i) { PlayoffLine(stringResource(labelRes)) }
                     }
                 }
             }
@@ -569,6 +566,8 @@ private fun PlayoffLine(label: String) {
 /** Under the video: the highlighted team (or yours) in a few words, and its next game. */
 @Composable
 private fun TeamSummary(table: Standings, row: StandingsRow, mine: Boolean, viewModel: SportsViewModel, now: Long, use24h: Boolean) {
+    val context = LocalContext.current
+    val ordinalFormat = remember(context) { Standings.ordinalFormat(context) }
     val known by viewModel.known.collectAsStateWithLifecycle()
     val fam = SportsCatalog.teamFamily(table.leagueId)
     val next = remember(known, row.id, now / 60_000L) {
@@ -577,7 +576,7 @@ private fun TeamSummary(table: Standings, row: StandingsRow, mine: Boolean, view
     }
     Column(Modifier.fillMaxWidth().sportsFrame(false, accent = NuvioTheme.colors.Secondary).padding(horizontal = 14.dp, vertical = 11.dp)) {
         LiveText(
-            (row.name + if (mine) " ★" else "").uppercase() + " · " + (table.placeText(row.id)?.uppercase() ?: Standings.ordinal(row.pos).uppercase()),
+            (row.name + if (mine) " ★" else "").uppercase() + " · " + (table.placeText(row.id, context)?.uppercase() ?: Standings.ordinal(row.pos, ordinalFormat).uppercase()),
             color = SportsLook.Dim, size = 9.sp, weight = FontWeight.Black
         )
         Spacer(Modifier.height(4.dp))
@@ -586,51 +585,55 @@ private fun TeamSummary(table: Standings, row: StandingsRow, mine: Boolean, view
             val other = ev.sides.firstOrNull { it.team.id != row.id }?.team?.name
             val home = ev.sides.firstOrNull { it.team.id == row.id }?.home == true
             val text = when {
-                ev.state == GameState.LIVE -> SportsText.get(R.string.sports_t_now) + (if (home) "v " else "@ ") + (other ?: ev.title) + (ev.status?.let { " · $it" } ?: "")
-                else -> SportsText.get(R.string.sports_t_next) + (if (home) "v " else "@ ") + (other ?: ev.title) + " · " + dayWord(ev.startMs, now) + " " + startLabel(ev, use24h)
+                ev.state == GameState.LIVE -> stringResource(R.string.iptv_sports_now_game, (if (home) "v " else "@ ") + (other ?: ev.title) + (displayStatus(context, ev)?.let { " · $it" } ?: ""))
+                else -> stringResource(R.string.iptv_sports_next_game, (if (home) "v " else "@ ") + (other ?: ev.title) + " · " + dayWord(context, ev.startMs, now) + " " + startLabel(context, ev, use24h))
             }
             Spacer(Modifier.height(2.dp))
             OneLine(text, Color(0xFFC9CCD6), 12.sp)
         }
         Spacer(Modifier.height(4.dp))
-        LiveText(SportsText.get(R.string.sports_t_hint_short), color = SportsLook.Faint, size = 10.sp)
+        LiveText(stringResource(R.string.iptv_sports_ok_team_card), color = SportsLook.Faint, size = 10.sp)
     }
 }
 
 /** "17 points · 5 won, 2 drawn, 1 lost", "5–1 · 4 wins in a row", "302 points · 22 behind". */
+@Composable
 private fun summaryLine(table: Standings, r: StandingsRow): String {
     val v = r.values
     return when (table.kind) {
         StandingsKind.TABLE -> listOfNotNull(
-            v["points"]?.let { SportsText.get(R.string.sports_n_points, it) },
-            listOfNotNull(v["wins"]?.let { SportsText.get(R.string.sports_n_won, it) }, v["ties"]?.let { SportsText.get(R.string.sports_n_drawn, it) }, v["losses"]?.let { SportsText.get(R.string.sports_n_lost, it) }).joinToString(", ").ifBlank { null },
-            v["pointDifferential"]?.let { SportsText.get(R.string.sports_goal_difference, it) }
+            v["points"]?.let { stringResource(R.string.iptv_sports_points_count, it) },
+            listOfNotNull(v["wins"]?.let { stringResource(R.string.iptv_sports_won_count, it) }, v["ties"]?.let { stringResource(R.string.iptv_sports_drawn_count, it) }, v["losses"]?.let { stringResource(R.string.iptv_sports_lost_count, it) }).joinToString(", ").ifBlank { null },
+            v["pointDifferential"]?.let { stringResource(R.string.iptv_sports_goal_difference, it) }
         ).joinToString(" · ")
         StandingsKind.HOCKEY -> listOfNotNull(
-            v["points"]?.let { SportsText.get(R.string.sports_n_points, it) },
+            v["points"]?.let { stringResource(R.string.iptv_sports_points_count, it) },
             listOfNotNull(v["wins"], v["losses"], v["otLosses"]).joinToString("–").ifBlank { null },
             streakWords(r.streak)
         ).joinToString(" · ")
-        StandingsKind.RACING -> listOfNotNull(v["points"]?.let { SportsText.get(R.string.sports_n_points, it) }, v["behind"]?.takeIf { it != "–" }?.let { SportsText.get(R.string.sports_behind_leader, it.trimStart('-')) }).joinToString(" · ")
+        StandingsKind.RACING -> listOfNotNull(v["points"]?.let { stringResource(R.string.iptv_sports_points_count, it) }, v["behind"]?.takeIf { it != "–" }?.let { stringResource(R.string.iptv_sports_behind_leader, it.trimStart('-')) }).joinToString(" · ")
         StandingsKind.RECORD -> listOfNotNull(
             listOfNotNull(v["wins"], v["losses"], v["ties"]?.takeIf { it != "0" }).joinToString("–").ifBlank { null },
             streakWords(r.streak),
-            v["gamesBehind"]?.takeIf { it != "–" && it != "-" && it != "0" }?.let { SportsText.get(R.string.sports_games_behind, it) }
+            v["gamesBehind"]?.takeIf { it != "–" && it != "-" && it != "0" }?.let { stringResource(R.string.iptv_sports_games_behind, it) }
         ).joinToString(" · ")
     }
 }
 
+@Composable
 private fun streakWords(s: String?): String? {
     val n = s?.drop(1)?.toIntOrNull() ?: return null
     if (n < 2) return null
-    return when (s.first()) { 'W' -> SportsText.get(R.string.sports_wins_row, n); 'L' -> SportsText.get(R.string.sports_losses_row, n); else -> null }
+    return when (s.first()) { 'W' -> stringResource(R.string.iptv_sports_wins_in_a_row, n); 'L' -> stringResource(R.string.iptv_sports_losses_in_a_row, n); else -> null }
 }
 
 /** What the coloured edges and letters mean. */
 @Composable
 private fun TableKey(table: Standings, view: StandingsView) {
+    val context = LocalContext.current
+    val ordinalFormat = remember(context) { Standings.ordinalFormat(context) }
     val zones = remember(table) { table.groups.flatMap { g -> g.rows.mapNotNull { it.zone } }.distinctBy { it.label } }
-    val letters = remember(table) { table.groups.flatMap { g -> g.rows.mapNotNull { r -> r.clincher?.let { it to (r.clincherText ?: clinchWords(it)) } } }.distinctBy { it.first } }
+    val letters = remember(table) { table.groups.flatMap { g -> g.rows.mapNotNull { r -> r.clincher?.let { it to (r.clincherText ?: context.getString(clinchWords(it))) } } }.distinctBy { it.first } }
     val lines = table.playoffLines(view)
     if (zones.isEmpty() && letters.isEmpty() && lines.isEmpty()) return
     Column(Modifier.fillMaxWidth().sportsFrame(false, accent = NuvioTheme.colors.Secondary).padding(horizontal = 14.dp, vertical = 10.dp)) {
@@ -651,20 +654,21 @@ private fun TableKey(table: Standings, view: StandingsView) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
                 Box(Modifier.size(width = 16.dp, height = 1.dp).background(NuvioTheme.colors.Secondary))
                 Spacer(Modifier.width(8.dp))
-                LiveText(lines.joinToString(" · ") { SportsText.get(R.string.sports_after_place, it.second, Standings.ordinal(it.first)) }, color = Color(0xFFC9CCD6), size = 11.sp)
+                LiveText(lines.map { stringResource(R.string.iptv_sports_line_after, stringResource(it.second), Standings.ordinal(it.first, ordinalFormat)) }.joinToString(" · "), color = Color(0xFFC9CCD6), size = 11.sp)
             }
         }
     }
 }
 
-private fun clinchWords(l: String): String = when (l) {
-    "x" -> SportsText.get(R.string.sports_cl_playoff)
-    "y" -> SportsText.get(R.string.sports_cl_division)
-    "z" -> SportsText.get(R.string.sports_cl_conference)
-    "*" -> SportsText.get(R.string.sports_cl_league)
-    "e" -> SportsText.get(R.string.sports_cl_out)
-    "p" -> SportsText.get(R.string.sports_cl_presidents)
-    else -> SportsText.get(R.string.sports_cl_generic)
+@StringRes
+private fun clinchWords(l: String): Int = when (l) {
+    "x" -> R.string.iptv_sports_clinched_playoff
+    "y" -> R.string.iptv_sports_clinched_division
+    "z" -> R.string.iptv_sports_clinched_conference
+    "*" -> R.string.iptv_sports_clinched_league
+    "e" -> R.string.iptv_sports_out_of_playoffs
+    "p" -> R.string.iptv_sports_clinched_presidents
+    else -> R.string.iptv_sports_clinched
 }
 
 // ------------------------------------------------------------------ the team card
@@ -688,6 +692,8 @@ internal fun TeamCard(
     onWatch: (SportsEvent) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val ordinalFormat = remember(context) { Standings.ordinalFormat(context) }
     val matches by viewModel.matches.collectAsStateWithLifecycle()
     var games by remember(team.key) { mutableStateOf<List<SportsEvent>?>(null) }
     var allGames by remember(team.key) { mutableStateOf(false) }
@@ -738,7 +744,7 @@ internal fun TeamCard(
                 Column(Modifier.weight(1f)) {
                     LiveText(team.fullName.ifBlank { team.name } + if (following) " ★" else "", size = 19.sp, weight = FontWeight.Black)
                     val where = listOfNotNull(
-                        if (hide) null else t?.placeText(team.id),
+                        if (hide) null else t?.placeText(team.id, context),
                         SportsCatalog.league(team.leagueId)?.name
                     ).distinct().joinToString(" · ")
                     if (where.isNotBlank()) LiveText(where, color = Color.White.copy(alpha = 0.85f), size = 11.sp, weight = FontWeight.Bold)
@@ -752,13 +758,13 @@ internal fun TeamCard(
                 PlayerProfile(who, team)
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SportsAction(SportsText.get(R.string.sports_back), modifier = Modifier.focusRequester(first), onClick = { picked = null })
+                    SportsAction(stringResource(R.string.iptv_drive_folder_up), modifier = Modifier.focusRequester(first), onClick = { picked = null })
                 }
             } else {
                 PlayerList(roster!!, first, onPick = { picked = it })
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SportsAction(SportsText.get(R.string.sports_back), onClick = { playersView = false })
+                    SportsAction(stringResource(R.string.iptv_drive_folder_up), onClick = { playersView = false })
                 }
             }
             return@SportsDialog
@@ -767,32 +773,32 @@ internal fun TeamCard(
             AllGames(team, list, hide, now, use24h, first, onOpen)
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SportsAction(SportsText.get(R.string.sports_back), onClick = { allGames = false })
+                SportsAction(stringResource(R.string.iptv_drive_folder_up), onClick = { allGames = false })
             }
             return@SportsDialog
         }
         // The numbers.
         if (r != null && !hide && t != null) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                cardStats(t, r).forEach { (label, value) -> StatBox(label, value, Modifier.weight(1f)) }
+                cardStats(t, r, ordinalFormat).forEach { (label, value) -> StatBox(label, value, Modifier.weight(1f)) }
             }
             Spacer(Modifier.height(10.dp))
         }
-        if (games == null) LiveText(SportsText.get(R.string.sports_team_loading), color = SportsLook.Dim, size = 12.sp)
+        if (games == null) LiveText(stringResource(R.string.iptv_sports_getting_their_games), color = SportsLook.Dim, size = 12.sp)
         live?.let { ev ->
-            CardHeading(SportsText.get(R.string.sports_h_now))
+            CardHeading(stringResource(R.string.iptv_sports_now_heading))
             CardGame(ev, team, hide, now, use24h, live = true)
         }
         if (last.isNotEmpty() && !hide) {
-            CardHeading(SportsText.get(R.string.sports_h_last_n, last.size))
+            CardHeading(stringResource(R.string.iptv_sports_last_count, last.size))
             last.forEach { ev -> CardGame(ev, team, hide, now, use24h) }
         }
         next?.let { ev ->
-            CardHeading(SportsText.get(R.string.sports_h_next))
+            CardHeading(stringResource(R.string.home_hero_next))
             CardGame(ev, team, hide, now, use24h)
         }
         if (games != null && live == null && last.isEmpty() && next == null) {
-            LiveText(SportsText.get(R.string.sports_team_no_games), color = SportsLook.Dim, size = 12.sp)
+            LiveText(stringResource(R.string.iptv_sports_no_games_known), color = SportsLook.Dim, size = 12.sp)
         }
         Spacer(Modifier.height(12.dp))
         androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -800,53 +806,53 @@ internal fun TeamCard(
             fun f(): Modifier = if (!firstSet) { firstSet = true; Modifier.focusRequester(first) } else Modifier
             val liveMatch = live?.let { matches[it.id]?.firstOrNull() }
             if (live != null && liveMatch != null) {
-                SportsAction(SportsText.get(R.string.sports_watch_now), modifier = f(), onClick = { onWatch(live) })
+                SportsAction(stringResource(R.string.iptv_sports_watch_now_arrow), modifier = f(), onClick = { onWatch(live) })
             } else if (next != null && next.hasTime) {
                 val on = follows.reminders.any { it.eventId == next.id }
-                SportsAction(if (on) SportsText.get(R.string.sports_reminder_set) else SportsText.get(R.string.sports_remind_me), modifier = f(), selected = on, onClick = {
+                SportsAction(stringResource(if (on) R.string.iptv_sports_reminder_set else R.string.iptv_sports_remind_me), modifier = f(), selected = on, onClick = {
                     viewModel.repo.toggleReminder(next)
-                    LiveTvNotice.show(if (on) SportsText.get(R.string.sports_reminder_cancelled) else SportsText.get(R.string.sports_reminder_ok))
+                    LiveTvNotice.show(context.getString(if (on) R.string.iptv_sports_reminder_cancelled else R.string.iptv_sports_will_remind))
                 })
             }
-            SportsAction(if (following) SportsText.get(R.string.sports_following_star) else SportsText.get(R.string.sports_follow_star), modifier = f(), selected = following, onClick = { viewModel.repo.toggleTeam(team) })
-            if (list.isNotEmpty()) SportsAction(SportsText.get(R.string.sports_all_their_games), modifier = f(), onClick = { allGames = true })
-            if (roster != null) SportsAction(SportsText.get(R.string.sports_players), modifier = f(), onClick = { playersView = true })
-            (live ?: next)?.let { ev -> SportsAction(SportsText.get(R.string.sports_game_info), modifier = f(), onClick = { onOpen(ev) }) }
+            SportsAction(stringResource(if (following) R.string.iptv_sports_following_star else R.string.iptv_sports_follow_star), modifier = f(), selected = following, onClick = { viewModel.repo.toggleTeam(team) })
+            if (list.isNotEmpty()) SportsAction(stringResource(R.string.iptv_sports_all_their_games), modifier = f(), onClick = { allGames = true })
+            if (roster != null) SportsAction(stringResource(R.string.iptv_sports_players), modifier = f(), onClick = { playersView = true })
+            (live ?: next)?.let { ev -> SportsAction(stringResource(R.string.iptv_sports_game_info), modifier = f(), onClick = { onOpen(ev) }) }
         }
     }
 }
 
 /** The card's quick numbers, by sport. */
-private fun cardStats(t: Standings, r: StandingsRow): List<Pair<String, String>> {
+private fun cardStats(t: Standings, r: StandingsRow, ordinalFormat: android.icu.text.MessageFormat? = null): List<Pair<Int, String>> {
     val v = r.values
     return when (t.kind) {
         StandingsKind.TABLE -> listOfNotNull(
-            SportsText.get(R.string.sports_k_place) to Standings.ordinal(r.pos),
-            v["points"]?.let { SportsText.get(R.string.sports_k_points) to it },
-            v["pointDifferential"]?.let { SportsText.get(R.string.sports_k_goal_diff) to it },
-            (r.form ?: r.record)?.let { SportsText.get(R.string.sports_k_form) to (r.form ?: it) }
+            R.string.iptv_sports_stat_place to Standings.ordinal(r.pos, ordinalFormat),
+            v["points"]?.let { R.string.iptv_sports_stat_points to it },
+            v["pointDifferential"]?.let { R.string.iptv_sports_stat_goal_diff to it },
+            (r.form ?: r.record)?.let { R.string.iptv_sports_stat_form to (r.form ?: it) }
         )
-        StandingsKind.RACING -> listOfNotNull(SportsText.get(R.string.sports_k_place) to Standings.ordinal(r.pos), v["points"]?.let { SportsText.get(R.string.sports_k_points) to it }, v["behind"]?.let { SportsText.get(R.string.sports_k_behind) to it })
+        StandingsKind.RACING -> listOfNotNull(R.string.iptv_sports_stat_place to Standings.ordinal(r.pos, ordinalFormat), v["points"]?.let { R.string.iptv_sports_stat_points to it }, v["behind"]?.let { R.string.iptv_sports_stat_behind to it })
         else -> listOfNotNull(
-            SportsText.get(R.string.sports_k_record) to (listOfNotNull(v["wins"], v["losses"], v["otLosses"] ?: v["ties"]?.takeIf { it != "0" }).joinToString("–")),
-            r.streak?.let { SportsText.get(R.string.sports_k_streak) to it },
-            r.home?.let { SportsText.get(R.string.sports_k_home) to it },
-            r.road?.let { SportsText.get(R.string.sports_k_away) to it }
+            R.string.iptv_sports_stat_record to (listOfNotNull(v["wins"], v["losses"], v["otLosses"] ?: v["ties"]?.takeIf { it != "0" }).joinToString("–")),
+            r.streak?.let { R.string.iptv_sports_stat_streak to it },
+            r.home?.let { R.string.iptv_sports_stat_home to it },
+            r.road?.let { R.string.iptv_sports_stat_away to it }
         )
     }
 }
 
 @Composable
-private fun StatBox(label: String, value: String, modifier: Modifier) {
+private fun StatBox(@StringRes label: Int, value: String, modifier: Modifier) {
     Column(
         modifier.clip(RoundedCornerShape(9.dp)).background(SportsLook.CardRaised)
             .border(1.dp, SportsLook.Border, RoundedCornerShape(9.dp))
             .padding(horizontal = 9.dp, vertical = 6.dp)
     ) {
-        LiveText(label, color = SportsLook.Dim, size = 8.sp, weight = FontWeight.Black)
+        LiveText(stringResource(label), color = SportsLook.Dim, size = 8.sp, weight = FontWeight.Black)
         val color = when {
-            label == SportsText.get(R.string.sports_k_streak) && value.startsWith("W") -> Color(0xFF5FD38D)
-            label == SportsText.get(R.string.sports_k_streak) && value.startsWith("L") -> Color(0xFFE05A4F)
+            label == R.string.iptv_sports_stat_streak && value.startsWith("W") -> Color(0xFF5FD38D)
+            label == R.string.iptv_sports_stat_streak && value.startsWith("L") -> Color(0xFFE05A4F)
             else -> Color.White
         }
         LiveText(value, color = color, size = 16.sp, weight = FontWeight.Black)
@@ -861,13 +867,14 @@ private fun CardHeading(text: String) {
 /** One of the team's games on its card: W/D/L, the opponent, the date, the score (or the time). */
 @Composable
 private fun CardGame(ev: SportsEvent, team: TeamInfo, hide: Boolean, now: Long, use24h: Boolean, live: Boolean = false) {
+    val context = LocalContext.current
     val us = ev.sides.firstOrNull { it.team.id == team.id }
     val them = ev.sides.firstOrNull { it.team.id != team.id }
     val sport = SportsCatalog.league(ev.leagueId)?.sport ?: Sport.OTHER
     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
         val result = resultOf(us, them)
         when {
-            live -> SportsBadge(SportsText.get(R.string.sports_badge_live), SportsLook.Live, Color.White)
+            live -> SportsBadge(stringResource(R.string.home_hero_live), SportsLook.Live, Color.White)
             result != null && !hide -> Box(
                 Modifier.size(18.dp).clip(RoundedCornerShape(4.dp)).background(
                     when (result) { 'W' -> Color(0xFF2E9E5B); 'L' -> Color(0xFFC0392B); else -> Color(0xFF5A5F6E) }
@@ -880,8 +887,8 @@ private fun CardGame(ev: SportsEvent, team: TeamInfo, hide: Boolean, now: Long, 
         val vs = if (us?.home == true) (if (sport.homeFirst) "v " else "v ") else "@ "
         LiveText(vs + (them?.team?.name ?: ev.title), size = 12.sp, weight = FontWeight.ExtraBold)
         val whenText = when (ev.state) {
-            GameState.LIVE -> ev.status.orEmpty()
-            GameState.PRE -> dayWord(ev.startMs, now) + " " + startLabel(ev, use24h)
+            GameState.LIVE -> displayStatus(context, ev).orEmpty()
+            GameState.PRE -> dayWord(context, ev.startMs, now) + " " + startLabel(context, ev, use24h)
             else -> SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(Date(ev.startMs))
         }
         LiveText("  ·  $whenText", color = SportsLook.Dim, size = 11.sp, modifier = Modifier.weight(1f))
@@ -904,7 +911,9 @@ private fun PlayerList(roster: Roster, first: FocusRequester, onPick: (Player) -
     val firstId = remember(roster) { groups.firstOrNull()?.second?.firstOrNull()?.let { it.id + it.name } }
     LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp).keepFocusWhileHeld(horizontal = false), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         groups.forEach { (pos, list) ->
-            item(key = "h:$pos") { CardHeading(pos.uppercase()) }
+            // The group key is the position as written in the data; only "Others" is our own
+            // fallback word, so only it gets translated (the key itself stays English).
+            item(key = "h:$pos") { CardHeading(if (pos == "Others") stringResource(R.string.iptv_sports_players_others).uppercase() else pos.uppercase()) }
             items(list.size, key = { "p:" + pos + list[it].id + list[it].name }) { i ->
                 val p = list[i]
                 var focused by remember { mutableStateOf(false) }
@@ -942,7 +951,7 @@ internal fun PlayerProfile(p: Player, team: TeamInfo, photo: String? = p.smallPh
             LiveText((p.number?.let { "$it  " }.orEmpty()) + p.name, size = 20.sp, weight = FontWeight.Black)
             LiveText(listOfNotNull(p.position, team.fullName.ifBlank { team.name }).joinToString(" · "), color = SportsLook.Dim, size = 12.sp, weight = FontWeight.Bold)
             val facts = listOfNotNull(
-                p.country, p.age()?.let { SportsText.get(R.string.sports_p_age, it) }, p.height?.let { SportsText.get(R.string.sports_p_height, it) }, p.weight?.let { SportsText.get(R.string.sports_p_weight, it) }, p.side
+                p.country, p.age()?.let { stringResource(R.string.iptv_sports_player_age, it) }, p.height?.let { stringResource(R.string.iptv_sports_player_height, it) }, p.weight?.let { stringResource(R.string.iptv_sports_player_weight, it) }, p.side
             )
             if (facts.isNotEmpty()) LiveText(facts.joinToString(" · "), color = Color(0xFFC9CCD6), size = 11.sp, maxLines = 2)
         }
@@ -972,7 +981,7 @@ private fun AllGames(team: TeamInfo, games: List<SportsEvent>, hide: Boolean, no
                 if (focused) {
                     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         LiveText(gameLine(ev, team, hide, now, use24h), color = Color.White, size = 12.sp, weight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
-                        LiveText(SportsText.get(R.string.sports_game_info_more), color = SportsLook.Dim, size = 10.sp)
+                        LiveText(stringResource(R.string.iptv_sports_game_info_arrow), color = SportsLook.Dim, size = 10.sp)
                     }
                 } else {
                     CardGame(ev, team, hide, now, use24h, live = ev.state == GameState.LIVE)
@@ -982,13 +991,15 @@ private fun AllGames(team: TeamInfo, games: List<SportsEvent>, hide: Boolean, no
     }
 }
 
+@Composable
 private fun gameLine(ev: SportsEvent, team: TeamInfo, hide: Boolean, now: Long, use24h: Boolean): String {
+    val context = LocalContext.current
     val us = ev.sides.firstOrNull { it.team.id == team.id }
     val them = ev.sides.firstOrNull { it.team.id != team.id }
     val vs = (if (us?.home == true) "v " else "@ ") + (them?.team?.name ?: ev.title)
     val whenText = when (ev.state) {
-        GameState.LIVE -> SportsText.get(R.string.sports_live_prefix) + ev.status.orEmpty()
-        GameState.PRE -> dayWord(ev.startMs, now) + " " + startLabel(ev, use24h)
+        GameState.LIVE -> stringResource(R.string.home_hero_live) + " " + displayStatus(context, ev).orEmpty()
+        GameState.PRE -> dayWord(context, ev.startMs, now) + " " + startLabel(context, ev, use24h)
         else -> SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(Date(ev.startMs))
     }
     val score = if (!hide && us?.score != null && them?.score != null && ev.state != GameState.PRE) "  ${us.score}–${them.score}" else ""

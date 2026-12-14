@@ -59,7 +59,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nuvio.tv.R
 import com.nuvio.tv.livetv.ui.LiveText
 import com.nuvio.tv.livetv.ui.LiveTextField
 import com.nuvio.tv.livetv.ui.TextInputDialog
@@ -161,22 +163,22 @@ fun SportsPicker(viewModel: SportsViewModel, onClose: () -> Unit) {
         Column(Modifier.fillMaxSize().padding(start = 56.dp, end = 44.dp, top = 26.dp)) {
             // A way back that's on screen (Back works too): "‹ Sports" on the left, Done on the right.
             Row(verticalAlignment = Alignment.CenterVertically) {
-                SportsAction(SportsText.get(R.string.sports_back_sports), onClick = onClose)
+                SportsAction(stringResource(R.string.iptv_sports_back_label, stringResource(R.string.remote_screen_sports)), onClick = onClose)
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    LiveText(SportsText.get(R.string.sports_follow_teams), size = 26.sp, weight = FontWeight.Black)
+                    LiveText(stringResource(R.string.iptv_sports_follow_teams_leagues), size = 26.sp, weight = FontWeight.Black)
                     LiveText(
-                        SportsText.get(R.string.sports_picker_intro),
+                        stringResource(R.string.iptv_sports_picker_subtitle),
                         color = colors.TextSecondary, size = 13.sp
                     )
                 }
                 Box(Modifier.width(280.dp)) {
-                    LiveTextField(value = query, onValueChange = { query = it }, hint = SportsText.get(R.string.sports_search_teams), focusRequester = searchReq)
+                    LiveTextField(value = query, onValueChange = { query = it }, hint = stringResource(R.string.iptv_sports_search_teams_leagues), focusRequester = searchReq)
                 }
                 Spacer(Modifier.width(12.dp))
-                SportsAction(SportsText.get(R.string.sports_arrange), onClick = { arrange = true })
+                SportsAction(stringResource(R.string.iptv_sports_arrange), onClick = { arrange = true })
                 Spacer(Modifier.width(8.dp))
-                SportsAction(SportsText.get(R.string.sports_done_check), selected = true, onClick = onClose)
+                SportsAction(stringResource(R.string.iptv_sports_done), selected = true, onClick = onClose)
             }
             Spacer(Modifier.height(12.dp))
             FollowingBar(follows, viewModel, firstReq = followFirst, fallback = firstSport)
@@ -204,7 +206,8 @@ fun SportsPicker(viewModel: SportsViewModel, onClose: () -> Unit) {
                     if (query.trim().length >= 2) {
                         if (leagueResults.isNotEmpty()) {
                             LiveText(
-                                SportsText.plural(R.plurals.sports_leagues_match, leagueResults.size, leagueResults.size, query.trim()),
+                                if (leagueResults.size == 1) stringResource(R.string.iptv_sports_league_match_one, leagueResults.size, query.trim())
+                                else stringResource(R.string.iptv_sports_league_match_other, leagueResults.size, query.trim()),
                                 color = colors.TextSecondary, size = 12.sp, weight = FontWeight.Bold
                             )
                             Spacer(Modifier.height(4.dp))
@@ -230,7 +233,7 @@ fun SportsPicker(viewModel: SportsViewModel, onClose: () -> Unit) {
                             Spacer(Modifier.height(10.dp))
                         }
                         LiveText(
-                            if (results == null) SportsText.get(R.string.sports_searching_teams) else SportsText.get(R.string.sports_teams_match, results.size, query.trim()),
+                            if (results == null) stringResource(R.string.iptv_sports_searching_teams) else stringResource(R.string.iptv_sports_teams_match, results.size, query.trim()),
                             color = colors.TextSecondary, size = 12.sp, weight = FontWeight.Bold
                         )
                         Spacer(Modifier.height(8.dp))
@@ -240,11 +243,11 @@ fun SportsPicker(viewModel: SportsViewModel, onClose: () -> Unit) {
                             val q = query.trim()
                             val already = follows.words.any { it.equals(q, ignoreCase = true) }
                             LiveText(
-                                SportsText.get(R.string.sports_word_not_listed, q),
+                                stringResource(R.string.iptv_sports_name_not_listed, q),
                                 color = colors.TextSecondary, size = 13.sp, maxLines = 3
                             )
                             Spacer(Modifier.height(12.dp))
-                            SportsPill(if (already) SportsText.get(R.string.sports_following_word, q) else SportsText.get(R.string.sports_follow_word, q), selected = already) {
+                            SportsPill(if (already) stringResource(R.string.iptv_sports_following_name, q) else stringResource(R.string.iptv_sports_follow_name, q), selected = already) {
                                 if (!already) viewModel.repo.addWord(q)
                             }
                             return@Column
@@ -284,17 +287,34 @@ fun SportsPicker(viewModel: SportsViewModel, onClose: () -> Unit) {
                         // Resetting a saved choice must not remove the button that has focus.
                         val listingChoice = sourceAvailable || sourceChoiceSeen
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            // The whole sport at once: every league in the row above
+                            // (then step into one and unfollow it, say the CFL, to take it back off).
+                            val inSport = leagues
+                            if (inSport.size > 1) {
+                                val labelRes = Sport.entries.firstOrNull { it.name == sport }?.labelRes ?: R.string.iptv_sports_this_sport
+                                val name = stringResource(labelRes)
+                                val k = inSport.count { it.id in follows.pins }
+                                SportsPill(
+                                    when {
+                                        k == inSport.size -> stringResource(R.string.iptv_sports_following_all_leagues, inSport.size, name)
+                                        k == 0 -> stringResource(R.string.iptv_sports_follow_all_leagues, inSport.size, name)
+                                        else -> stringResource(R.string.iptv_sports_following_some_leagues, k, inSport.size, name)
+                                    },
+                                    selected = k == inSport.size,
+                                    onClick = { viewModel.repo.setPins(inSport.map { it.id }, k != inSport.size) }
+                                )
+                            }
                             // Following a league: its row on My Sports. A league with teams is
                             // there to browse; an event sport's events (UFC, F1…) count as yours.
                             SportsPill(
-                                if (followed) SportsText.get(R.string.sports_following_league, league.name) else SportsText.get(R.string.sports_follow_league, league.name),
+                                if (followed) stringResource(R.string.iptv_sports_following_league, league.name) else stringResource(R.string.iptv_sports_follow_league, league.name),
                                 selected = followed,
                                 onClick = { viewModel.repo.togglePin(league.id) }
                             )
                             if (league.guideOnly || league.kind == LeagueKind.EVENT) {
-                                SportsPill(SportsText.get(R.string.sports_follow_name_btn), onClick = { askWord = true })
+                                SportsPill(stringResource(R.string.iptv_sports_follow_a_name), onClick = { askWord = true })
                             }
-                            SportsPill("Exclude titles…", onClick = { showExclusions = true })
+                            SportsPill(stringResource(R.string.iptv_sports_exclude_titles), onClick = { showExclusions = true })
                         }
                         Spacer(Modifier.height(10.dp))
                         if (listingChoice) {
@@ -306,19 +326,19 @@ fun SportsPicker(viewModel: SportsViewModel, onClose: () -> Unit) {
                         when {
                             listingChoice && league.guideOnly -> Unit
                             league.guideOnly -> LiveText(
-                                SportsText.get(R.string.sports_guide_only_note, league.name, league.guideWords.first()),
+                                stringResource(R.string.iptv_sports_guide_league_hint, league.name, league.guideWords.first()),
                                 color = colors.TextSecondary, size = 13.sp, maxLines = 4
                             )
                             league.kind == LeagueKind.EVENT -> LiveText(
-                                SportsText.get(R.string.sports_event_league_note, league.name),
+                                stringResource(R.string.iptv_sports_event_league_hint, league.name),
                                 color = colors.TextSecondary, size = 13.sp, maxLines = 4
                             )
-                            teams == null -> LiveText(SportsText.get(R.string.sports_teams_loading), color = colors.TextSecondary, size = 13.sp)
+                            teams == null -> LiveText(stringResource(R.string.iptv_sports_getting_teams), color = colors.TextSecondary, size = 13.sp)
                             league.national && teams.orEmpty().isNotEmpty() -> Column(Modifier.weight(1f)) {
                                 LiveText(
-                                    if (league.women) SportsText.get(R.string.sports_countries_women)
-                                    else if (league.sport == Sport.RUGBY) SportsText.get(R.string.sports_countries_rugby)
-                                    else SportsText.get(R.string.sports_countries_football),
+                                    if (league.women) stringResource(R.string.iptv_sports_countries_hint_women)
+                                    else if (league.sport == Sport.RUGBY) stringResource(R.string.iptv_sports_countries_hint_rugby)
+                                    else stringResource(R.string.iptv_sports_countries_hint),
                                     color = colors.TextSecondary, size = 12.sp, maxLines = 2
                                 )
                                 Spacer(Modifier.height(8.dp))
@@ -326,13 +346,13 @@ fun SportsPicker(viewModel: SportsViewModel, onClose: () -> Unit) {
                             }
                             league.id.startsWith("tsdb/") && teams.orEmpty().isNotEmpty() -> Column(Modifier.weight(1f)) {
                                 LiveText(
-                                    SportsText.get(R.string.sports_tsdb_note),
+                                    stringResource(R.string.iptv_sports_tsdb_hint),
                                     color = colors.TextSecondary, size = 12.sp, maxLines = 2
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 TeamGrid(teams.orEmpty(), follows, viewModel, showLeague = false, modifier = Modifier.weight(1f))
                             }
-                            teams.orEmpty().isEmpty() -> LiveText(SportsText.get(R.string.sports_teams_failed), color = colors.TextSecondary, size = 13.sp)
+                            teams.orEmpty().isEmpty() -> LiveText(stringResource(R.string.iptv_sports_teams_failed), color = colors.TextSecondary, size = 13.sp)
                             else -> TeamGrid(teams.orEmpty(), follows, viewModel, showLeague = false, modifier = Modifier.weight(1f))
                         }
                     }
@@ -347,10 +367,10 @@ fun SportsPicker(viewModel: SportsViewModel, onClose: () -> Unit) {
         onDismiss = { showExclusions = false })
     if (askWord) {
         TextInputDialog(
-            title = SportsText.get(R.string.sports_follow_name_title),
+            title = stringResource(R.string.iptv_sports_follow_a_name_title),
             initial = "",
-            hint = SportsText.get(R.string.sports_follow_name_hint),
-            confirmLabel = SportsText.get(R.string.sports_follow),
+            hint = stringResource(R.string.iptv_sports_follow_a_name_hint),
+            confirmLabel = stringResource(R.string.iptv_sports_follow),
             onDismiss = { askWord = false },
             onConfirm = { w ->
                 askWord = false
@@ -373,10 +393,10 @@ internal fun ExcludedGuideTitlesDialog(
     val title = selected
     when {
         editing -> TextInputDialog(
-            title = if (title == null) "Exclude a title" else "Edit excluded title",
+            title = if (title == null) stringResource(R.string.iptv_sports_exclude_a_title) else stringResource(R.string.iptv_sports_edit_excluded_title),
             initial = title.orEmpty(),
-            hint = "Programme title or phrase",
-            confirmLabel = "Save",
+            hint = stringResource(R.string.iptv_sports_exclude_title_hint),
+            confirmLabel = stringResource(R.string.action_save),
             onDismiss = { editing = false },
             onConfirm = { value ->
                 onSave(title, value)
@@ -386,16 +406,16 @@ internal fun ExcludedGuideTitlesDialog(
         )
         title != null -> SportsDialog(onDismiss = { selected = null }) {
             LiveText(title, size = 18.sp, weight = FontWeight.Bold, maxLines = 2)
-            SportsMenuRow("Edit", Modifier.focusRequester(first)) { editing = true }
-            SportsMenuRow("Remove") { onRemove(title); selected = null }
+            SportsMenuRow(stringResource(R.string.home_rows_edit), Modifier.focusRequester(first)) { editing = true }
+            SportsMenuRow(stringResource(R.string.iptv_network_remove)) { onRemove(title); selected = null }
             LaunchedEffect(Unit) { first.requestFocus() }
         }
         else -> SportsDialog(onDismiss = onDismiss) {
-            LiveText("Excluded guide titles", size = 18.sp, weight = FontWeight.Bold)
-            LiveText("Hide Sports Hub listings whose guide title contains one of these phrases.",
+            LiveText(stringResource(R.string.iptv_sports_excluded_guide_titles), size = 18.sp, weight = FontWeight.Bold)
+            LiveText(stringResource(R.string.iptv_sports_excluded_guide_titles_hint),
                 color = SportsLook.Dim, size = 13.sp, maxLines = 2)
             Spacer(Modifier.height(8.dp))
-            SportsMenuRow("Add a title…", Modifier.focusRequester(first)) { editing = true }
+            SportsMenuRow(stringResource(R.string.iptv_sports_add_a_title), Modifier.focusRequester(first)) { editing = true }
             LazyColumn(Modifier.heightIn(max = 300.dp)) {
                 items(titles) { word -> SportsMenuRow(word) { selected = word } }
             }
@@ -412,13 +432,13 @@ internal fun SportsListingSourceChoices(
     onSelect: (SportsListingSource) -> Unit
 ) {
     Column(modifier) {
-        LiveText("Event listings", color = NuvioTheme.colors.TextSecondary, size = 12.sp, weight = FontWeight.Bold)
+        LiveText(stringResource(R.string.iptv_sports_event_listings), color = NuvioTheme.colors.TextSecondary, size = 12.sp, weight = FontWeight.Bold)
         Spacer(Modifier.height(5.dp))
         Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(
-                SportsListingSource.SCHEDULE to "Scheduled events",
-                SportsListingSource.GUIDE to "TV guide listings",
-                SportsListingSource.BOTH to "Both"
+                SportsListingSource.SCHEDULE to stringResource(R.string.iptv_sports_scheduled_events),
+                SportsListingSource.GUIDE to stringResource(R.string.iptv_sports_tv_guide_listings),
+                SportsListingSource.BOTH to stringResource(R.string.iptv_sports_both)
             ).forEach { (choice, label) ->
                 SportsPill(label, modifier = Modifier.semantics {
                     role = Role.RadioButton
@@ -428,9 +448,7 @@ internal fun SportsListingSourceChoices(
         }
         Spacer(Modifier.height(8.dp))
         LiveText(
-            "Choose the event cards shown for this league. Scheduled events come from the sports feeds; " +
-                "TV guide listings are extra events found in your guide. Your guide still helps find channels for scheduled events. " +
-                "Names you follow remain included.",
+            stringResource(R.string.iptv_sports_event_listings_hint),
             color = NuvioTheme.colors.TextSecondary, size = 13.sp, maxLines = 4
         )
     }
@@ -474,10 +492,10 @@ private fun FollowingBar(follows: SportsFollows, viewModel: SportsViewModel, fir
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            LiveText(SportsText.get(R.string.sports_following_count, entries.size), color = colors.TextTertiary, size = 10.sp, weight = FontWeight.ExtraBold)
+            LiveText(stringResource(R.string.iptv_sports_following_count, entries.size), color = colors.TextTertiary, size = 10.sp, weight = FontWeight.ExtraBold)
             Spacer(Modifier.width(10.dp))
             if (entries.isEmpty()) {
-                LiveText(SportsText.get(R.string.sports_following_empty), color = colors.TextSecondary, size = 12.sp)
+                LiveText(stringResource(R.string.iptv_sports_following_empty), color = colors.TextSecondary, size = 12.sp)
             } else {
                 LazyRow(Modifier.weight(1f).keepFocusWhileHeld(vertical = false), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(entries.size, key = { entries[it].key }) { i ->
@@ -493,7 +511,7 @@ private fun FollowingBar(follows: SportsFollows, viewModel: SportsViewModel, fir
             }
         }
         if (entries.isNotEmpty()) {
-            LiveText(SportsText.get(R.string.sports_unfollow_hint), color = colors.TextTertiary, size = 10.sp, modifier = Modifier.padding(start = 12.dp, top = 3.dp))
+            LiveText(stringResource(R.string.iptv_sports_following_hint), color = colors.TextTertiary, size = 10.sp, modifier = Modifier.padding(start = 12.dp, top = 3.dp))
         }
     }
 }
@@ -530,10 +548,11 @@ private fun SportRow(sport: Sport, selected: Boolean, count: Int, modifier: Modi
             .fillMaxWidth()
             .height(40.dp)
             .clip(SportsLook.SmallShape)
-            .background(if (selected) accent.copy(alpha = 0.14f) else Color.Transparent)
+            // Picked: filled with the theme colour. Only the remote's highlight is an outline.
+            .background(if (selected) accent else Color.Transparent)
             .border(
                 if (focused) NuvioTheme.focusRing.border(1.5.dp)
-                else androidx.compose.foundation.BorderStroke(1.5.dp, if (selected) accent else Color.Transparent),
+                else androidx.compose.foundation.BorderStroke(1.5.dp, Color.Transparent),
                 SportsLook.SmallShape
             )
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
@@ -547,8 +566,8 @@ private fun SportRow(sport: Sport, selected: Boolean, count: Int, modifier: Modi
             contentAlignment = Alignment.Center
         ) { LiveText(sport.icon, size = 14.sp) }
         Spacer(Modifier.width(10.dp))
-        LiveText(sport.label, color = Color.White, size = 13.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
-        if (count > 0) SportsBadge("$count", accent, NuvioTheme.colors.OnSecondary)
+        LiveText(stringResource(sport.labelRes), color = if (selected) NuvioTheme.colors.OnSecondary else Color.White, size = 13.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        if (count > 0) SportsBadge("$count", if (selected) NuvioTheme.colors.OnSecondary else accent, if (selected) accent else NuvioTheme.colors.OnSecondary)
     }
 }
 
@@ -571,7 +590,7 @@ private fun LeagueCard(
             .padding(4.dp)
             .then(modifier)
             .height(54.dp)
-            .sportsFrame(focused, playing = selected && !focused, accent = accent, radius = 12.dp)
+            .sportsFrame(focused, accent = accent, radius = 12.dp, chosen = selected)
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
             .padding(horizontal = 12.dp),
@@ -583,14 +602,14 @@ private fun LeagueCard(
             LiveText(league.name + if (followed) " ★" else "", color = Color.White, size = 13.sp, weight = FontWeight.ExtraBold)
             LiveText(
                 listOfNotNull(
-                    if (teamsFollowed > 0) "$teamsFollowed followed" else null,
-                    if (hasListingChoice) "Schedule + TV guide" else if (league.guideOnly) SportsText.get(R.string.sports_from_your_guide) else null,
+                    if (teamsFollowed > 0) stringResource(R.string.iptv_sports_teams_followed_count, teamsFollowed) else null,
+                    if (hasListingChoice) stringResource(R.string.iptv_sports_schedule_plus_guide) else if (league.guideOnly) stringResource(R.string.iptv_sports_from_your_guide) else null,
                     // "inRegion" is really "shown on the Hub by default" (your region, or your
                     // own choice from the Leagues dialog) — the old wording implied a broadcast
                     // restriction that was never real, and games and scores are fetched for
                     // every league regardless of this.
-                    if (!inRegion) SportsText.get(R.string.sports_not_on_hub) else null
-                ).joinToString(" · ").ifBlank { if (league.kind == LeagueKind.EVENT) SportsText.get(R.string.sports_events) else SportsText.get(R.string.sports_teams) },
+                    if (!inRegion) stringResource(R.string.iptv_sports_not_on_hub) else null
+                ).joinToString(" · ").ifBlank { if (league.kind == LeagueKind.EVENT) stringResource(R.string.iptv_sports_events) else stringResource(R.string.iptv_sports_teams) },
                 color = SportsLook.Dim, size = 10.sp
             )
         }
@@ -639,7 +658,7 @@ private fun TeamTile(team: TeamInfo, followed: Boolean, showLeague: Boolean, mod
         modifier
             .fillMaxWidth()
             .height(62.dp)
-            .sportsFrame(focused, playing = followed && !focused, accent = Color(0xFFF5C400), radius = 12.dp)
+            .sportsFrame(focused, accent = NuvioTheme.colors.Secondary, radius = 12.dp, chosen = followed)
             .background(Brush.horizontalGradient(0f to c.copy(alpha = 0.92f), 0.75f to c.copy(alpha = 0.25f), 1f to c.copy(alpha = 0.05f)))
             .onFocusChanged { focused = it.isFocused }
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
@@ -666,7 +685,7 @@ private fun TeamTile(team: TeamInfo, followed: Boolean, showLeague: Boolean, mod
         }
         if (focused) {
             LiveText(
-                if (followed) SportsText.get(R.string.sports_following_ok_unfollow) else SportsText.get(R.string.sports_ok_to_follow),
+                if (followed) stringResource(R.string.iptv_sports_following_ok_unfollow) else stringResource(R.string.iptv_sports_ok_to_follow),
                 modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.White).padding(vertical = 1.dp),
                 color = SportsLook.Ink, size = 8.sp, weight = FontWeight.Black,
                 align = androidx.compose.ui.text.style.TextAlign.Center
@@ -703,14 +722,14 @@ private fun ArrangeDialog(follows: SportsFollows, viewModel: SportsViewModel, on
     }
     LaunchedEffect(Unit) { delay(90); keys.firstOrNull()?.let { runCatching { req("down#$it").requestFocus() } } }
     SportsDialog(onDismiss = onDismiss, width = 620.dp) {
-        LiveText(SportsText.get(R.string.sports_arrange_title), size = 18.sp, weight = FontWeight.Bold)
+        LiveText(stringResource(R.string.iptv_sports_arrange_my_sports), size = 18.sp, weight = FontWeight.Bold)
         LiveText(
-            SportsText.get(R.string.sports_arrange_hint),
+            stringResource(R.string.iptv_sports_arrange_hint),
             color = SportsLook.Dim, size = 12.sp, maxLines = 2
         )
         Spacer(Modifier.height(10.dp))
         if (keys.isEmpty()) {
-            LiveText(SportsText.get(R.string.sports_arrange_empty), color = SportsLook.Dim, size = 13.sp)
+            LiveText(stringResource(R.string.iptv_sports_arrange_empty), color = SportsLook.Dim, size = 13.sp)
         }
         LazyColumn(state = listState, modifier = Modifier.heightIn(max = 340.dp).keepFocusWhileHeld(horizontal = false), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             items(keys.size, key = { keys[it] }) { i ->
@@ -738,7 +757,7 @@ private fun ArrangeDialog(follows: SportsFollows, viewModel: SportsViewModel, on
             }
         }
         Spacer(Modifier.height(8.dp))
-        SportsMenuRow(SportsText.get(R.string.sports_done)) { onDismiss() }
+        SportsMenuRow(stringResource(R.string.iptv_settings_done)) { onDismiss() }
     }
 }
 

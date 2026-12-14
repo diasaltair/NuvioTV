@@ -76,6 +76,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.movableContentOf
@@ -122,6 +123,9 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -252,6 +256,7 @@ import dev.chrisbanes.haze.hazeSource
 import com.nuvio.tv.core.util.processLocale
 import java.util.Locale
 import javax.inject.Inject
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -535,6 +540,14 @@ open class MainActivity : ComponentActivity(), com.nuvio.tv.remote.RemoteInputOw
         installSplashScreen()
         super.onCreate(savedInstanceState)
         com.nuvio.tv.data.repository.ArcLiveScreens.track(this)
+        // Modern Interface: known before the first frame is composed, so nothing draws in the classic look first.
+        runCatching {
+            com.nuvio.tv.livetv.ui.ModernLook.detectAvailable(this)
+            com.nuvio.tv.livetv.modern.ModernPrefs.detectLowMemory(this)
+            val look = com.nuvio.tv.livetv.startup.StartPage.cachedLook(this, com.nuvio.tv.livetv.model.LiveTvSettings())
+            com.nuvio.tv.livetv.ui.ModernLook.applySwitch(look.modernInterface)
+            com.nuvio.tv.livetv.modern.ModernPrefs.apply(look)
+        }
         if (handOverToOpenScreen(savedInstanceState)) return
         hideSystemBarsOnHandheld()
         window?.decorView?.let { com.nuvio.tv.core.util.StartupLatencyTrace.coldOnFirstDraw(it, "first_frame") }
@@ -553,9 +566,18 @@ open class MainActivity : ComponentActivity(), com.nuvio.tv.remote.RemoteInputOw
         // Live TV fork: "Open the App On" kept where the first screen can read it instantly.
         lifecycleScope.launch {
             runCatching {
-                kotlinx.coroutines.flow.combine(liveTvPreferences.settings, sportsRepository.settings) { st, sp -> st to sp.showInSidebar }
-                    .collect { (st, sportsOn) ->
-                        com.nuvio.tv.livetv.startup.StartPage.save(this@MainActivity, com.nuvio.tv.livetv.startup.StartPage.routeFor(st, sportsOn))
+                // Kept per profile: refreshed whenever the setting or the profile in use changes,
+                // so the app always opens on that profile's own page.
+                kotlinx.coroutines.flow.combine(
+                    liveTvPreferences.settings, sportsRepository.settings, profileManager.activeProfileId
+                ) { st, sp, pid -> Triple(st, sp.showInSidebar, pid) }
+                    .collect { (st, sportsOn, pid) ->
+                        com.nuvio.tv.livetv.startup.StartPage.save(
+                            this@MainActivity,
+                            com.nuvio.tv.livetv.startup.StartPage.routeFor(st, sportsOn),
+                            pid
+                        )
+                        com.nuvio.tv.livetv.startup.StartPage.saveLook(this@MainActivity, st)
                     }
             }
         }
@@ -1260,7 +1282,9 @@ open class MainActivity : ComponentActivity(), com.nuvio.tv.remote.RemoteInputOw
 
                     // Live TV fork: "Open the App On": that page is the first screen, in place of
                     // Home (read once, so the first screen never changes underneath).
-                    val openOnRoute = remember { com.nuvio.tv.livetv.startup.StartPage.cachedRoute(this@MainActivity) }
+                    val openOnRoute = remember {
+                        com.nuvio.tv.livetv.startup.StartPage.cachedRoute(this@MainActivity, profileManager.activeProfileId.value)
+                    }
                     val startDestination = when {
                         needsExperienceSelection -> Screen.ExperienceModeSelection.route
                         // The fork has one layout, so the layout picker is bypassed.
@@ -1480,6 +1504,12 @@ open class MainActivity : ComponentActivity(), com.nuvio.tv.remote.RemoteInputOw
                         }
                     }
 
+                    val openedVpnFile by com.nuvio.tv.ui.screens.settings.VpnOpenedFile.pending.collectAsState()
+                    LaunchedEffect(navController, layoutChosen, openedVpnFile) {
+                        if (openedVpnFile == null || !layoutChosen) return@LaunchedEffect
+                        navController.navigate(Screen.Settings.route) { launchSingleTop = true }
+                    }
+
                     LaunchedEffect(navController, followsLaunchTargets, pendingDeepLink) {
                         val url = pendingDeepLink ?: return@LaunchedEffect
                         if (!followsLaunchTargets) return@LaunchedEffect
@@ -1609,35 +1639,61 @@ open class MainActivity : ComponentActivity(), com.nuvio.tv.remote.RemoteInputOw
                     val strNavCalendar = stringResource(R.string.nav_calendar)
                     val strNavScout = stringResource(R.string.scout_title)
                     // Live TV fork: its pages join Arc's menu (Live TV, Recordings, Sports, On Demand).
-                    val liveTvSettingsNow = remember { liveTvPreferences.settings }
-                        .collectAsState(initial = com.nuvio.tv.livetv.model.LiveTvSettings()).value
+                    val liveTvSettingsFlow = remember { liveTvPreferences.settings }
+                    val liveTvSettingsNow = liveTvSettingsFlow
+                        // The first frame already knows the Modern Interface switch (cached on the
+                        // last run), so the classic layout never flashes before the redesign.
+                        .collectAsState(initial = remember { com.nuvio.tv.livetv.startup.StartPage.cachedLook(this@MainActivity, com.nuvio.tv.livetv.model.LiveTvSettings()) })
+                        .value
+                    // Modern Interface (Settings → Live TV → Look): read by the guide and Sports hub.
+                    androidx.compose.runtime.SideEffect { com.nuvio.tv.livetv.ui.ModernLook.applySwitch(liveTvSettingsNow.modernInterface) }
+                    androidx.compose.runtime.SideEffect { com.nuvio.tv.livetv.modern.ModernPrefs.apply(liveTvSettingsNow) }
                     val liveTvInSidebar = liveTvSettingsNow.showInSidebar
                     val onDemandHasContent = remember { onDemandRepository.also { it.start() }.hasContent }
                         .collectAsState().value
                     val onDemandInSidebar = onDemandHasContent && liveTvSettingsNow.onDemandEnabled && liveTvSettingsNow.onDemandInSidebar
-                    val allRecordings = liveTvRecorder.recordings.collectAsState().value
-                    val recordingNow = allRecordings.any { it.status == com.nuvio.tv.livetv.record.RecordingStatus.RECORDING }
-                    val hasSchedules = liveTvRecordingScheduler.schedules.collectAsState().value.isNotEmpty()
-                    val hasSeries = liveTvRecordingScheduler.series.collectAsState().value.isNotEmpty()
-                    val recordingsInSidebar = liveTvSettingsNow.recordingsInSidebar && liveTvInSidebar &&
-                        (allRecordings.isNotEmpty() || hasSchedules || hasSeries)
+                    // Live TV fork: Recordings, in the menu once anything is recorded or set to record
+                    val allRecordings by liveTvRecorder.recordings.collectAsState()
+                    val schedules by liveTvRecordingScheduler.schedules.collectAsState()
+                    val seriesRules by liveTvRecordingScheduler.series.collectAsState()
+                    val recordingNow by remember {
+                        derivedStateOf {
+                            allRecordings.any { it.status == com.nuvio.tv.livetv.record.RecordingStatus.RECORDING }
+                        }
+                    }
+                    val showRecordings by remember {
+                        derivedStateOf { allRecordings.isNotEmpty() || schedules.isNotEmpty() || seriesRules.isNotEmpty() }
+                    }
+                    val recordingsInSidebar = liveTvSettingsNow.recordingsInSidebar && liveTvInSidebar && showRecordings
+                    val sideMenuHidden = liveTvSettingsNow.sideMenuHidden
+                    val hiddenPages = remember(sideMenuHidden) {
+                        com.nuvio.tv.livetv.calendar.SideMenuPages.hidden(sideMenuHidden)
+                    }
                     // Live TV fork: Downloads, in the menu once this profile has anything downloaded
                     // (or downloading), unless taken off it in Settings → Menu & Features.
                     val hasDownloads = com.nuvio.tv.livetv.ondemand.rememberHasDownloads()
                     val downloadsInSidebar = hasDownloads && com.nuvio.tv.livetv.calendar.SideMenuPages.DOWNLOADS !in
-                        com.nuvio.tv.livetv.calendar.SideMenuPages.hidden(liveTvSettingsNow.sideMenuHidden)
+                        hiddenPages
                     // Opened from the guide's ● button, Back goes back to the guide; from the menu it's a menu page.
                     val recordingsFromGuide = currentRoute == Screen.Recordings.route &&
                         navController.previousBackStackEntry?.destination?.route == Screen.LiveTv.route
-                    val sportsInSidebar = sportsRepository.settings.collectAsState().value.showInSidebar
-                    // Live TV fork: Settings → Menu & Features (order, pages taken off, thin line,
-                    // Home off once the app opens on another page). Lost in the Arc merge.
+                    // Live TV fork: the Sports page (on unless switched off in Settings → Menu & Features).
+                    val sportsSettings by sportsRepository.settings.collectAsState()
+                    val sportsInSidebar by remember { derivedStateOf { sportsSettings.showInSidebar } }
                     val sideMenuOrder = liveTvSettingsNow.sideMenuOrder
-                    val sideMenuHidden = liveTvSettingsNow.sideMenuHidden
                     val sideMenuLine = liveTvSettingsNow.sideMenuLine
+                    // Live TV fork: the Calendar shows in the menu once a show's bell is rung (or
+                    // when switched on in Settings → Menu & Features).
+                    val calendarFollows by calendarRepository.follows.collectAsState()
+                    val hasCalendarFollows by remember { derivedStateOf { calendarFollows.isNotEmpty() } }
+                    val calendarOff = com.nuvio.tv.livetv.calendar.SideMenuPages.CALENDAR in
+                        hiddenPages
+                    val calendarHasShows = calendarRepository.hasShows.collectAsState().value
+                    val calendarInSidebar = !calendarOff && (hasCalendarFollows || calendarHasShows || liveTvSettingsNow.calendarInMenu)
+                    // Live TV fork: Home can be taken off the menu once the app opens on another page.
                     val startRouteNow = com.nuvio.tv.livetv.startup.StartPage.routeFor(liveTvSettingsNow, sportsInSidebar)
                     val homeHidden = startRouteNow != null && com.nuvio.tv.livetv.calendar.SideMenuPages.HOME in
-                        com.nuvio.tv.livetv.calendar.SideMenuPages.hidden(sideMenuHidden)
+                        hiddenPages
                     androidx.compose.runtime.DisposableEffect(navController, homeHidden, startRouteNow) {
                         val main = android.os.Handler(android.os.Looper.getMainLooper())
                         val listener = androidx.navigation.NavController.OnDestinationChangedListener { controller, destination, _ ->
@@ -1656,10 +1712,40 @@ open class MainActivity : ComponentActivity(), com.nuvio.tv.remote.RemoteInputOw
                         navController.addOnDestinationChangedListener(listener)
                         onDispose { navController.removeOnDestinationChangedListener(listener) }
                     }
+                    // Live TV fork: the menu's order and the pages taken off it (Settings → Menu & Features).
+                    val sideMenuOrder = liveTvSettingsNow.sideMenuOrder
+                    val sideMenuLine = liveTvSettingsNow.sideMenuLine
                     // (The Live TV sub-list is gone: every page is in the one menu again. These stay
                     // so the menus' wiring is unchanged; nothing opens a sub-list any more.)
                     var liveTvGroupOpen by remember { mutableStateOf(false) }
                     var sidebarOpenNow by remember { mutableStateOf(false) }
+                    val rootRoutes = remember(discoverLocation, liveTvInSidebar, onDemandInSidebar, recordingsFromGuide) {
+                        buildSet {
+                            add(Screen.Home.route)
+                            if (!recordingsFromGuide) add(Screen.Recordings.route)
+                            if (liveTvInSidebar) add(Screen.LiveTv.route)
+                            // Live TV fork: On Demand is always a menu page (Back opens the menu
+                            // first, like every other page), even while its catalog is being
+                            // checked or updated; only its menu entry depends on having content.
+                            add(Screen.OnDemand.route)
+                            add(Screen.Sports.route)
+                            add(Screen.Calendar.route)
+                            add(Screen.DownloadsPage.route)
+                            add(Screen.Search.route)
+                            add(Screen.Library.route)
+                            add(Screen.Settings.route)
+                            if (discoverLocation == DiscoverLocation.IN_SIDEBAR) {
+                                add(Screen.Discover.route)
+                            }
+                        }
+                    }
+
+                    val strNavHome = stringResource(R.string.nav_home)
+                    val strNavDiscover = stringResource(R.string.nav_discover)
+                    val strNavSearch = stringResource(R.string.nav_search)
+                    val strNavLibrary = stringResource(R.string.nav_library)
+                    val strNavCalendar = stringResource(R.string.nav_calendar)
+                    val strNavSettings = stringResource(R.string.nav_settings)
                     val strNavDownloads = stringResource(R.string.iptv_od_downloads)
                     // Live TV fork: Home first and Settings at the bottom; the pages between in the
                     // order set in Settings → Menu & Features, with a thin line above Live TV's own pages.
@@ -1687,7 +1773,6 @@ open class MainActivity : ComponentActivity(), com.nuvio.tv.remote.RemoteInputOw
                         sideMenuLine
                     ) {
                         val pages = com.nuvio.tv.livetv.calendar.SideMenuPages
-                        val hiddenPages = pages.hidden(sideMenuHidden)
                         fun page(id: String): DrawerItem? = when (id) {
                             pages.HOME -> if (!homeHidden) DrawerItem(route = Screen.Home.route, label = strNavHome, icon = Icons.Default.Home) else null
                             pages.DISCOVER -> if (discoverLocation == DiscoverLocation.IN_SIDEBAR) {
@@ -1695,7 +1780,8 @@ open class MainActivity : ComponentActivity(), com.nuvio.tv.remote.RemoteInputOw
                             } else null
                             pages.SEARCH -> if (id !in hiddenPages) DrawerItem(route = Screen.Search.route, label = strNavSearch, iconRes = R.raw.sidebar_search) else null
                             pages.LIBRARY -> if (id !in hiddenPages) DrawerItem(route = Screen.Library.route, label = strNavLibrary, iconRes = R.raw.sidebar_library) else null
-                            pages.CALENDAR -> if (calendarInMenu && id !in hiddenPages) DrawerItem(route = Screen.Calendar.route, label = strNavCalendar, icon = Icons.Default.CalendarMonth) else null
+                            pages.CALENDAR -> if (calendarInSidebar && id !in hiddenPages) DrawerItem(route = Screen.Calendar.route, label = strNavCalendar, icon = Icons.Default.CalendarMonth) else null
+                            // Live TV's dot: something is recording (Recordings opens from the guide).
                             pages.LIVE_TV -> if (liveTvInSidebar) DrawerItem(route = Screen.LiveTv.route, label = com.nuvio.tv.livetv.sports.SportsText.get(R.string.sports_nav_live_tv), icon = Icons.Default.LiveTv, badge = recordingNow && !recordingsInSidebar) else null
                             pages.RECORDINGS -> if (recordingsInSidebar) DrawerItem(route = Screen.Recordings.route, label = com.nuvio.tv.livetv.sports.SportsText.get(R.string.sports_nav_recordings), icon = Icons.Default.RadioButtonChecked, badge = recordingNow) else null
                             pages.SPORTS -> if (sportsInSidebar) DrawerItem(route = Screen.Sports.route, label = com.nuvio.tv.livetv.sports.SportsText.get(R.string.sports_title), icon = Icons.Default.EmojiEvents) else null
@@ -2104,6 +2190,8 @@ open class MainActivity : ComponentActivity(), com.nuvio.tv.remote.RemoteInputOw
     }
 
     private fun captureDeepLinkIntent(intent: Intent?) {
+        // A VPN profile file opened from a file manager: Settings › VPN imports it.
+        if (com.nuvio.tv.ui.screens.settings.VpnOpenedFile.offer(this, intent)) return
         val url = intent?.dataString?.trim()?.takeIf(String::isNotBlank) ?: return
         pendingDeepLinkUrl.value = url
     }
@@ -2253,7 +2341,6 @@ open class MainActivity : ComponentActivity(), com.nuvio.tv.remote.RemoteInputOw
     }
 
     override fun onDestroy() {
-        com.nuvio.tv.remote.helper.AppButtons.detach(this)
         remoteInputRouter.close()
         super.onDestroy()
         PluginRuntimeHooks.onActivityDestroy(this)
@@ -3584,9 +3671,30 @@ private fun CollapsedSidebarPill(
         ))
     }
 
+    // Live TV fork: the redesigned Live TV / Sports top bars start after the pill, so they need its real edge.
+    val pillRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            // Hidden for full screen: keep the measurements, so the screen under it doesn't shift when it returns.
+            if (!com.nuvio.tv.livetv.ui.LiveTvFullscreen.active.value && !com.nuvio.tv.livetv.ui.LiveTvFullscreen.pending) {
+                com.nuvio.tv.livetv.mui.NavChrome.pillEndPx.intValue = 0
+                com.nuvio.tv.livetv.mui.NavChrome.pillBottomPx.intValue = 0
+                com.nuvio.tv.livetv.mui.NavChrome.pillCenterYPx.intValue = 0
+            }
+        }
+    }
     Row(
         modifier = modifier
             .focusProperties { canFocus = false }
+            .onGloballyPositioned { c ->
+                val b = c.boundsInRoot()
+                val rootW = c.findRootCoordinates().size.width
+                // Measured from the start edge (the left in LTR, the right in RTL).
+                com.nuvio.tv.livetv.mui.NavChrome.pillEndPx.intValue =
+                    (if (pillRtl) rootW - b.left else b.right).roundToInt()
+                com.nuvio.tv.livetv.mui.NavChrome.pillBottomPx.intValue = b.bottom.roundToInt()
+                com.nuvio.tv.livetv.mui.NavChrome.pillCenterYPx.intValue = ((b.top + b.bottom) / 2f).roundToInt()
+            }
             .clickable(onClick = onExpand)
             .semantics {
                 role = Role.Button

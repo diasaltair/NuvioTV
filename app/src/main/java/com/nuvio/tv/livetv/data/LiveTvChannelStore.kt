@@ -1,12 +1,14 @@
 package com.nuvio.tv.livetv.data
 
 import com.nuvio.tv.livetv.model.LiveChannel
+import com.nuvio.tv.livetv.ui.ChannelKeyLookup
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -53,6 +55,18 @@ class LiveTvChannelStore @Inject constructor(
         withPickedLogos(withLogos(named(channels, user, s), epgLogos, preferEpg), user.channelLogos)
     }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.Eagerly, emptyList())
 
+    private val channelKeys = ChannelKeyLookup<LiveChannel> { it.key }
+
+    init {
+        scope.launch { displayChannels.collectLatest { channelKeys.update(it) } }
+    }
+
+    internal fun displayedChannel(key: String, last: Boolean = false): LiveChannel? =
+        displayedChannel(key, displayChannels.value, last)
+
+    internal fun displayedChannel(key: String, channels: List<LiveChannel>, last: Boolean = false): LiveChannel? =
+        channelKeys.find(channels, key, last)
+
     /**
      * Each playlist's logo choice: "Prefer logos from playlist" keeps the playlist's own (the
      * guide's when it has none); "Prefer logos from EPG" uses the guide's (the playlist's when
@@ -82,7 +96,8 @@ class LiveTvChannelStore @Inject constructor(
         // Channel name editor: prefixes/suffixes removed from names you haven't renamed yourself.
         val terms = com.nuvio.tv.livetv.model.ChannelNameEditor.terms(s.nameRemovals)
         val cleaned = cleanedNames(channels, s.nameRemovals, terms)
-        if (user.channelNames.isEmpty() && user.channelNumbers.isEmpty() && user.groupNames.isEmpty() && terms.isEmpty()) channels
+        val auto = s.cleanChannelNames
+        if (user.channelNames.isEmpty() && user.channelNumbers.isEmpty() && user.groupNames.isEmpty() && terms.isEmpty() && !auto) channels
         else {
             // Renames and numbers are saved against the channel's key (playlist + tvg-id + name).
             // Providers often change channel names (event titles, "HD"/"ᴴᴰ" tags, status
@@ -91,8 +106,14 @@ class LiveTvChannelStore @Inject constructor(
             // Only saved entries whose exact channel no longer exists are carried over, so two
             // channels sharing a tvg-id (ESPN and ESPN HD) never pick up each other's rename.
             val currentKeys = channels.mapTo(HashSet()) { it.key }
-            val namesById = stableIndex(user.channelNames.filterKeys { it !in currentKeys })
-            val numbersById = stableIndex(user.channelNumbers.filterKeys { it !in currentKeys })
+            // A copy's own rename/number (saved under its spot tag) must never leak onto the
+            // original through this carry-over: copies get theirs when their group is built.
+            val namesById = stableIndex(user.channelNames.filterKeys {
+                it !in currentKeys && !com.nuvio.tv.livetv.model.ChannelPlacement.isPlacement(it)
+            })
+            val numbersById = stableIndex(user.channelNumbers.filterKeys {
+                it !in currentKeys && !com.nuvio.tv.livetv.model.ChannelPlacement.isPlacement(it)
+            })
             // Group names get the same cleaning when that's switched on. Worked out once per
             // distinct group name; a group you renamed yourself keeps your name.
             val cleanedGroups: Map<String, String> =
@@ -103,12 +124,15 @@ class LiveTvChannelStore @Inject constructor(
                 } else emptyMap()
             channels.map { c ->
                 val id = stableId(c.key)
-                c.copy(
-                    name = user.channelNames[c.key] ?: id?.let { namesById[it] }
-                        ?: cleaned[c.key] ?: c.name,
-                    number = user.channelNumbers[c.key] ?: id?.let { numbersById[it] } ?: c.number,
-                    group = user.groupNames[c.groupId] ?: cleanedGroups[c.group] ?: c.group
-                )
+                val name = user.channelNames[c.key] ?: id?.let { namesById[it] }
+                    ?: cleaned[c.key]?.let { if (auto) com.nuvio.tv.livetv.model.ChannelNameEditor.autoClean(it) else it }
+                    ?: (if (auto) com.nuvio.tv.livetv.model.ChannelNameEditor.autoClean(c.name) else c.name)
+                val number = user.channelNumbers[c.key] ?: id?.let { numbersById[it] } ?: c.number
+                val group = user.groupNames[c.groupId] ?: cleanedGroups[c.group] ?: c.group
+                // Only channels that actually change are copied: the rest stay the same objects as
+                // the playlist's list, so the app doesn't hold every channel twice.
+                if (name == c.name && number == c.number && group == c.group) c
+                else c.copy(name = name, number = number, group = group)
             }
         }
     }
@@ -205,7 +229,10 @@ class LiveTvChannelStore @Inject constructor(
     private fun withPickedLogos(channels: List<LiveChannel>, picked: Map<String, String>): List<LiveChannel> {
         if (picked.isEmpty()) return channels
         val current = channels.mapTo(HashSet()) { it.key }
-        val byId = stableIndex(picked.filterKeys { it !in current })
+        // As with renames: a logo picked for one copy spot stays on that spot.
+        val byId = stableIndex(picked.filterKeys {
+            it !in current && !com.nuvio.tv.livetv.model.ChannelPlacement.isPlacement(it)
+        })
         return channels.map { c ->
             val logo = picked[c.key] ?: stableId(c.key)?.let { byId[it] }
             if (logo == null || logo == c.logo) c

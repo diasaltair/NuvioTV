@@ -229,8 +229,7 @@ class ProfileSelectionViewModel @Inject constructor(
         viewModelScope.launch {
             _isCreating.value = true
             val result = try {
-                val local = avatarId?.takeIf(LocalProfileAvatars::isLocal)
-                val profile = profileManager.createProfile(
+                val profile = profileSyncService.createProfile(
                     name = name,
                     avatarColorHex = avatarColorHex,
                     avatarId = if (local != null) null else avatarId

@@ -128,6 +128,11 @@ internal fun PlaylistDownloadsScreen(
         }
         fun moveOrStop(ids: List<String>) { if (moving != null) confirmStopMove = true else if (ids.isNotEmpty()) moveIds = ids }
         var pickedTab by rememberSaveable { mutableStateOf(if (launch?.showKey != null) TAB_SERIES else null) }
+        // The Modern Interface (Settings > Live TV > Look): the approved Downloads board, with All / Movies / Series.
+        val modern = com.nuvio.tv.livetv.ui.ModernLook.on
+        val modernFirst = remember { FocusRequester() }
+        var modernTab by rememberSaveable { mutableStateOf(if (launch?.showKey != null) MUI_DL_SERIES else MUI_DL_ALL) }
+        var returnDownloadId by rememberSaveable { mutableStateOf<String?>(null) }
         val folderButton = remember { FocusRequester() }
         val tabReqs = remember { List(3) { FocusRequester() } }
         fun notify(message: String) = Toast.makeText(context, message, Toast.LENGTH_LONG).show()
@@ -159,7 +164,13 @@ internal fun PlaylistDownloadsScreen(
         fun play(entry: VodDownload) {
             scope.launch {
                 val play = downloads.playback(profile, entry.id)
-                if (play == null) { unavailable = true; selectedId = entry.id } else onPlay(play)
+                if (play == null) {
+                    unavailable = true
+                    selectedId = entry.id
+                } else {
+                    if (modern && openShow == null) returnDownloadId = entry.id
+                    onPlay(play)
+                }
             }
         }
         // OK: play what's saved, try a failed one again; anything else opens its options.
@@ -171,20 +182,34 @@ internal fun PlaylistDownloadsScreen(
             }
         }
 
+        ModernWrap(modern) {
         Column(
             Modifier
                 .fillMaxSize()
-                .background(colors.Background)
+                .background(if (modern) com.nuvio.tv.livetv.mui.Mui.Bg else colors.Background)
                 // While a show's folder is open the page underneath can't take the highlight.
                 .focusProperties { enter = { if (openShow != null) FocusRequester.Cancel else FocusRequester.Default } }
                 .focusGroup()
-                .padding(start = 56.dp, end = 48.dp, top = 32.dp)
+                .padding(start = if (modern) 40.dp else 56.dp, end = if (modern) 40.dp else 48.dp, top = if (modern) 26.dp else 32.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            if (modern) MuiDownloadsHeader(
+                tab = modernTab,
+                savingText = folder?.let { f ->
+                    free?.let { stringResource(R.string.iptv_od_saving_to_free, f.label, RecordingStorage.sizeLabel(context, it)) }
+                        ?: stringResource(R.string.iptv_od_saving_to, f.label)
+                },
+                folderChosen = folder != null,
+                canMoveAll = entries.any { it.status == VodDownloadStatus.COMPLETE },
+                tabReqs = tabReqs,
+                folderRequester = folderButton,
+                onTab = { modernTab = it },
+                onMoveAll = { moveOrStop(entries.filter { it.status == VodDownloadStatus.COMPLETE }.map { it.id }) },
+                onSettings = { pickFolder = true },
+            ) else Row(verticalAlignment = Alignment.CenterVertically) {
                 LiveText(stringResource(R.string.iptv_od_downloads), size = 30.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 folder?.let { f ->
                     LiveText(
-                        free?.let { stringResource(R.string.iptv_od_saving_to_free, f.label, RecordingStorage.sizeLabel(it)) }
+                        free?.let { stringResource(R.string.iptv_od_saving_to_free, f.label, RecordingStorage.sizeLabel(context, it)) }
                             ?: stringResource(R.string.iptv_od_saving_to, f.label),
                         size = 15.sp, color = colors.TextSecondary
                     )
@@ -220,7 +245,8 @@ internal fun PlaylistDownloadsScreen(
             if (now.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     now.take(2).forEach { entry ->
-                        DownloadingNowCard(entry, onCancel = { selectedId = entry.id; confirmRemoval = true }, onMenu = { showOptions(entry) })
+                        if (modern) MuiDownloadingNow(entry, onCancel = { selectedId = entry.id; confirmRemoval = true }, onMenu = { showOptions(entry) })
+                        else DownloadingNowCard(entry, onCancel = { selectedId = entry.id; confirmRemoval = true }, onMenu = { showOptions(entry) })
                     }
                     val more = now.size - 2 + waiting
                     if (more > 0) LiveText(stringResource(R.string.iptv_od_more_waiting, more), size = 13.sp, color = colors.TextSecondary)
@@ -229,7 +255,7 @@ internal fun PlaylistDownloadsScreen(
             }
 
             // ---- Movies · Series · Queue. Coming in from above or below lands on the tab you're on.
-            Row(
+            if (!modern) Row(
                 modifier = Modifier.focusProperties { enter = { tabReqs[tab] } }.focusGroup(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -241,7 +267,20 @@ internal fun PlaylistDownloadsScreen(
             Spacer(Modifier.height(18.dp))
 
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                when (tab) {
+                if (modern) MuiDownloadsTab(
+                    entries = entries,
+                    tab = modernTab,
+                    offline = offline,
+                    firstRequester = modernFirst,
+                    returnDownloadId = returnDownloadId,
+                    onFocusRestored = { returnDownloadId = null },
+                    onOk = { ok(it) },
+                    onOptions = { showOptions(it) },
+                    onOpenShow = { openShow = it },
+                    onMove = { moveOrStop(it) },
+                    onRemoveShow = { confirmShow = it },
+                    onRemoveOne = { unavailable = false; selectedId = it.id; confirmRemoval = true },
+                ) else when (tab) {
                     TAB_MOVIES -> if (movies.isEmpty()) EmptyNote(stringResource(R.string.iptv_od_no_movies)) else LazyVerticalGrid(
                         columns = GridCells.Fixed(POSTER_COLUMNS),
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -252,7 +291,7 @@ internal fun PlaylistDownloadsScreen(
                             DownloadPosterCard(
                                 poster = m.poster, title = m.shown().show,
                                 detail = if (m.id in offline) stringResource(R.string.iptv_od_not_connected, m.folderLabel)
-                                    else listOfNotNull(m.year?.toString(), RecordingStorage.sizeLabel(m.bytes)).joinToString(" · "),
+                                    else listOfNotNull(m.year?.toString(), RecordingStorage.sizeLabel(context, m.bytes)).joinToString(" · "),
                                 onClick = { play(m) }, onMenu = { showOptions(m) }
                             )
                         }
@@ -289,8 +328,11 @@ internal fun PlaylistDownloadsScreen(
             }
         }
 
+        }
+
         // ---- A show's folder, over the page.
         shows.firstOrNull { it.key == openShow }?.let { s ->
+            ModernWrap(modern) {
             DownloadShowPage(
                 show = s,
                 playlistName = playlistNames[s.playlist],
@@ -308,10 +350,11 @@ internal fun PlaylistDownloadsScreen(
                     } else openShow = null
                 }
             )
+            }
         }
         // The page takes the highlight on its tab: on opening, and back from a show's folder.
         LaunchedEffect(openShow, entries.isEmpty()) {
-            if (openShow == null && entries.isNotEmpty()) { kotlinx.coroutines.delay(80); runCatching { tabReqs[tab].requestFocus() } }
+            if (openShow == null && entries.isNotEmpty()) { kotlinx.coroutines.delay(80); runCatching { tabReqs[if (modern) modernTab else tab].requestFocus() } }
         }
         // Its last episode removed: back to the page.
         // (While the list is still being read, give it a moment: a folder opened from Home.)
@@ -410,7 +453,7 @@ internal fun PlaylistDownloadsScreen(
                     onDismiss = { moveIds = null },
                     title = stringResource(R.string.iptv_od_move_title),
                     subtitle = if (places?.isEmpty() == true) stringResource(R.string.iptv_od_move_none_here)
-                        else stringResource(R.string.iptv_od_move_subtitle, picked.size, RecordingStorage.sizeLabel(picked.sumOf { it.bytes }), from)
+                        else stringResource(R.string.iptv_od_move_subtitle, picked.size, RecordingStorage.sizeLabel(context, picked.sumOf { it.bytes }), from)
                 ) {
                     places.orEmpty().forEach { place ->
                         SettingsActionRow(place.label,
@@ -452,7 +495,7 @@ internal fun PlaylistDownloadsScreen(
                     ProgressLine(fraction, colors.Secondary, Modifier.fillMaxWidth())
                     LiveText(
                         if (m.stopping) stringResource(R.string.iptv_od_moving_stopping) + "…"
-                        else RecordingStorage.sizeLabel(m.bytes) + " / " + RecordingStorage.sizeLabel(m.total) + " · " + stringResource(R.string.iptv_od_moving_hint),
+                        else RecordingStorage.sizeLabel(context, m.bytes) + " / " + RecordingStorage.sizeLabel(context, m.total) + " · " + stringResource(R.string.iptv_od_moving_hint),
                         size = 12.sp, color = colors.TextTertiary
                     )
                 }
@@ -522,17 +565,20 @@ internal fun groupShows(shown: List<Pair<VodDownload, VodDownloadShown>>): List<
         .sortedByDescending { s -> s.episodes.maxOf { it.addedMs } }
 
 @Composable
-private fun VodDownload.downloadStatusLabel(): String = when (status) {
-    VodDownloadStatus.QUEUED -> stringResource(R.string.iptv_od_queued)
-    VodDownloadStatus.DOWNLOADING -> if (total > 0) {
-        stringResource(R.string.iptv_od_downloading_pct, percent())
-    } else stringResource(R.string.iptv_od_downloading_size, RecordingStorage.sizeLabel(bytes))
-    VodDownloadStatus.COMPLETE -> stringResource(R.string.iptv_od_saved_size, RecordingStorage.sizeLabel(bytes))
-    VodDownloadStatus.FAILED -> error ?: stringResource(R.string.iptv_od_download_failed)
+internal fun VodDownload.downloadStatusLabel(): String {
+    val context = LocalContext.current
+    return when (status) {
+        VodDownloadStatus.QUEUED -> stringResource(R.string.iptv_od_queued)
+        VodDownloadStatus.DOWNLOADING -> if (total > 0) {
+            stringResource(R.string.iptv_od_downloading_pct, percent())
+        } else stringResource(R.string.iptv_od_downloading_size, RecordingStorage.sizeLabel(context, bytes))
+        VodDownloadStatus.COMPLETE -> stringResource(R.string.iptv_od_saved_size, RecordingStorage.sizeLabel(context, bytes))
+        VodDownloadStatus.FAILED -> error ?: stringResource(R.string.iptv_od_download_failed)
+    }
 }
 
-private fun VodDownload.percent(): Int = if (total > 0) (bytes.toDouble() / total * 100).toInt().coerceIn(0, 100) else 0
-private fun VodDownload.fraction(): Float = if (total > 0) (bytes.toFloat() / total).coerceIn(0f, 1f) else 0f
+internal fun VodDownload.percent(): Int = if (total > 0) (bytes.toDouble() / total * 100).toInt().coerceIn(0, 100) else 0
+internal fun VodDownload.fraction(): Float = if (total > 0) (bytes.toFloat() / total).coerceIn(0f, 1f) else 0f
 
 // ---------------------------------------------------------------- pieces
 
@@ -544,14 +590,15 @@ private fun EmptyNote(text: String) {
 /** The download going now: what it is, how far along, and Cancel (like Recording now). */
 @Composable
 private fun DownloadingNowCard(entry: VodDownload, onCancel: () -> Unit, onMenu: () -> Unit) {
+    val context = LocalContext.current
     val colors = NuvioTheme.colors
     val shape = RoundedCornerShape(liveCorner())
     var focused by remember { mutableStateOf(false) }
     val (bg, ring) = cardColors(focused)
     val sh = entry.shown()
     val label = if (sh.series) listOfNotNull(sh.episodeName.ifBlank { null }, sh.show, sh.number()).joinToString(" · ") else sh.show
-    val progress = if (entry.total > 0) stringResource(R.string.iptv_od_progress, RecordingStorage.sizeLabel(entry.bytes), RecordingStorage.sizeLabel(entry.total), entry.percent())
-        else RecordingStorage.sizeLabel(entry.bytes)
+    val progress = if (entry.total > 0) stringResource(R.string.iptv_od_progress, RecordingStorage.sizeLabel(context, entry.bytes), RecordingStorage.sizeLabel(context, entry.total), entry.percent())
+        else RecordingStorage.sizeLabel(context, entry.bytes)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -711,6 +758,7 @@ private fun DownloadShowPage(
     onMoveAll: () -> Unit,
     onClose: () -> Unit
 ) {
+    val context = LocalContext.current
     androidx.activity.compose.BackHandler(onBack = onClose)
     val colors = NuvioTheme.colors
     val first = remember { FocusRequester() }
@@ -734,7 +782,7 @@ private fun DownloadShowPage(
             LiveText(
                 listOfNotNull(
                     show.countLabel(),
-                    show.savedBytes().takeIf { it > 0 }?.let { stringResource(R.string.iptv_od_saved_bytes, RecordingStorage.sizeLabel(it)) },
+                    show.savedBytes().takeIf { it > 0 }?.let { stringResource(R.string.iptv_od_saved_bytes, RecordingStorage.sizeLabel(context, it)) },
                     playlistName?.takeIf { it.isNotBlank() }
                 ).joinToString(" · "),
                 size = 14.sp, color = colors.TextSecondary, maxLines = 2
@@ -807,4 +855,10 @@ private fun EpisodeStill(picture: String?, title: String) {
                 align = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(6.dp))
         }
     }
+}
+
+/** The Modern Interface draws this page at the design's size (like the guide and Sports); the classic look is left alone. */
+@Composable
+private fun ModernWrap(on: Boolean, content: @Composable () -> Unit) {
+    if (on) com.nuvio.tv.livetv.mui.MuiTheme { com.nuvio.tv.livetv.mui.MuiScale(1280f) { content() } } else content()
 }

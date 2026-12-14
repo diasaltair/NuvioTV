@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -64,20 +63,10 @@ internal fun PlaybackSettingsSections(
     onShowControlLayoutEditor: (() -> Unit)? = null,
     returnToQualityRules: Boolean = false
 ) {
-    val sections = remember(playerSettings.usesExoPlayerEngine) { visiblePlaybackSections(playerSettings) }
-    var expandedSections by rememberSaveable {
-        mutableStateOf(
-            if (returnToQualityRules) listOf(PlaybackSection.STREAM_SELECTION.name) else emptyList()
-        )
-    }
-    val qualityRulesFocusRequester = initialFocusRequester.takeIf { returnToQualityRules }
-    val headerFocusRequester = initialFocusRequester.takeIf { !returnToQualityRules }
-    val listState = rememberLazyListState()
-    val jumpTarget = LocalSettingsJump.current?.target?.entry?.playback
-    LaunchedEffect(jumpTarget) {
-        if (jumpTarget != null && jumpTarget.name !in expandedSections) expandedSections = expandedSections + jumpTarget.name
-    }
-    SettingsJumpScroll(listState, SettingsCategory.PLAYBACK, sections.indexOf(jumpTarget))
+    val sections = visiblePlaybackSections(playerSettings)
+    val jump = LocalSettingsSearchJump.current
+    var expandedSections by rememberSaveable(jump?.destination?.section) { mutableStateOf(listOfNotNull(jump?.destination?.section)) }
+    val listState = rememberSettingsSearchListState()
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(

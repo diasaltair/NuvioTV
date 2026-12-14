@@ -356,7 +356,8 @@ class ProfileSettingsSyncService @Inject constructor(
     suspend fun copyProfileSetup(
         sourceProfileId: Int,
         targetProfileId: Int,
-        copyProviderCredentials: Boolean = false
+        copyProviderCredentials: Boolean = false,
+        matchOnly:Boolean = false
     ): Result<Unit> =
         withContext(Dispatchers.IO) {
             syncMutex.withLock {
@@ -364,6 +365,18 @@ class ProfileSettingsSyncService @Inject constructor(
                     require(sourceProfileId != targetProfileId)
                     require(profileManager.profiles.value.any { it.id == sourceProfileId })
                     require(profileManager.profiles.value.any { it.id == targetProfileId })
+
+                    if(matchOnly) {
+                        val account=authManager.currentUserId
+                        val source=exportSettingsBlob(sourceProfileId,respectDeviceSync=false)
+                        val local=exportSettingsBlob(targetProfileId,respectDeviceSync=false)
+                        check(account==authManager.currentUserId) { "The account changed during matching." }
+                        val features=com.nuvio.tv.settings.sharing.SharingTransfer.core(source.getValue("features").jsonObject,local.getValue("features").jsonObject,targetProfileId,sourceProfile=sourceProfileId,respectDeviceSync=false)
+                        applySettingsBlob(targetProfileId,features,buildSettingsSignature(features),sourceProfileId)
+                        com.nuvio.tv.settings.sharing.SharingPolicy.changed()
+                        if(authManager.isAuthenticated) pushProfileToRemote(targetProfileId,source,sourceProfileId)
+                        return@withLock Result.success(Unit)
+                    }
 
                     val targetFeatures = if (authManager.isAuthenticated) {
                         if (
@@ -472,9 +485,17 @@ class ProfileSettingsSyncService @Inject constructor(
 
     private suspend fun pushProfileToRemote(
         profileId: Int,
-        settingsJson: JsonObject? = null
+        settingsJson: JsonObject? = null,
+        matchSource:Int?=null
     ) {
-        val resolvedSettingsJson = settingsJson ?: exportSettingsBlob(profileId)
+        val policyRevision=com.nuvio.tv.settings.sharing.SharingPolicy.current.revision
+        val account=authManager.currentUserId
+        val local=settingsJson ?: exportSettingsBlob(profileId)
+        val previous=pullProfileFromRemote(profileId)
+        check(account==authManager.currentUserId && policyRevision==com.nuvio.tv.settings.sharing.SharingPolicy.current.revision) { "Sharing choices changed during sync." }
+        val resolvedSettingsJson=JsonObject((previous.orEmpty()+local).toMutableMap().apply {
+            put("features",com.nuvio.tv.settings.sharing.SharingTransfer.core(local["features"]?.jsonObject ?: JsonObject(emptyMap()),previous?.get("features")?.jsonObject ?: JsonObject(emptyMap()),profileId,true,sourceProfile=matchSource))
+        })
         val params = buildJsonObject {
             put("p_profile_id", profileId)
             put("p_settings_json", resolvedSettingsJson)
@@ -500,62 +521,13 @@ class ProfileSettingsSyncService @Inject constructor(
     private suspend fun applySettingsBlob(
         profileId: Int,
         featuresJson: JsonObject,
-        signature: String
+        signature: String,
+        matchSource:Int?=null
     ) {
         val isActiveProfile = profileManager.activeProfileId.value == profileId
-        if (!isActiveProfile) {
-            importSettingsBlob(profileId, featuresJson)
-            return
-        }
-        val localSignatureBefore = buildSettingsSignature(profileId)
-        skipNextPushSignature = signature
-        importSettingsBlob(profileId, featuresJson)
-        if (buildSettingsSignature(profileId) == localSignatureBefore) {
-            skipNextPushSignature = null
-        }
-    }
-
-    private fun currentUserIdOrNull(): String? = authManager.currentUserId?.takeIf { it.isNotEmpty() }
-
-    private fun localEditOwnerUserId(): String? {
-        currentUserIdOrNull()?.let { userId ->
-            syncStateStore.lastUserId = userId
-            return userId
-        }
-        // A session still being restored at startup belongs to the account that was signed in last.
-        if (authManager.authState.value is AuthState.Loading) return syncStateStore.restoringOwner()
-        syncStateStore.lastUserId = null
-        return null
-    }
-
-    private fun markLocalEdit(profileId: Int) {
-        syncStateStore.markPending(profileId, localEditOwnerUserId())
-    }
-
-    private suspend fun pushLocalEdit(profileId: Int) {
-        if (pushProfileSettingsToRemote(profileId).isSuccess) {
-            if (pushRetryProfileId == profileId) {
-                pushRetryJob?.cancel()
-                pushRetryJob = null
-            }
-        } else {
-            schedulePushRetry(profileId)
-        }
-    }
-
-    private fun schedulePushRetry(profileId: Int) {
-        pushRetryJob?.cancel()
-        pushRetryProfileId = profileId
-        pushRetryJob = scope.launch {
-            var attempt = 0
-            while (true) {
-                val delayMs = profileSettingsPushRetryDelayMs(attempt++) ?: break
-                delay(delayMs)
-                if (profileManager.activeProfileId.value != profileId) break
-                val pending = syncStateStore.pending(profileId)
-                if (!shouldPushPendingInsteadOfApplyingRemote(pending, currentUserIdOrNull())) break
-                if (pushProfileSettingsToRemote(profileId).isSuccess) break
-            }
+        importSettingsBlob(profileId, featuresJson,matchSource)
+        if (isActiveProfile) {
+            skipNextPushSignature = signature
         }
     }
 
@@ -598,13 +570,14 @@ class ProfileSettingsSyncService @Inject constructor(
         }
     }
 
-    private suspend fun exportSettingsBlob(profileId: Int): JsonObject {
+    private suspend fun exportSettingsBlob(profileId: Int,respectDeviceSync:Boolean=true): JsonObject {
+        val sharingStamp=com.nuvio.tv.settings.sharing.SharingTransactions.snapshot()
         val features = buildJsonObject {
             syncedFeatures.forEach { feature ->
                 val prefs = profileDataStoreFactory.get(profileId, feature).data.first()
                 val serialized = buildJsonObject {
                     prefs.asMap().forEach { (key, rawValue) ->
-                        if (shouldExcludePreferenceFromProfileSettingsSync(feature, key.name)) return@forEach
+                        if (shouldExcludePreferenceFromProfileSettingsSync(feature, key.name) || (respectDeviceSync && !com.nuvio.tv.settings.sharing.SharingTransfer.coreAllowed(feature,key.name,profileId))) return@forEach
                         val encoded = encodePreferenceValue(rawValue) ?: return@forEach
                         put(key.name, encoded)
                     }
@@ -613,25 +586,29 @@ class ProfileSettingsSyncService @Inject constructor(
             }
         }
 
+        com.nuvio.tv.settings.sharing.SharingTransactions.verify(sharingStamp)
         return buildJsonObject {
             put("version", 1)
             put("features", features)
         }
     }
 
-    private suspend fun importSettingsBlob(profileId: Int, featuresJson: JsonObject) {
+    private suspend fun importSettingsBlob(profileId:Int,featuresJson:JsonObject,matchSource:Int?=null) {
+        val sharingTransaction=com.nuvio.tv.settings.sharing.SharingTransactions.begin()
+        try {
+
         applyingRemoteBlob = true
         try {
             syncedFeatures.forEach { feature ->
                 val featureJson = featuresJson[feature]?.jsonObject ?: return@forEach
                 if (featureJson.isEmpty() && feature in featuresAddedLater) return@forEach
                 if (feature == PluginDataStore.FEATURE) {
-                    importPluginSettings(profileId, featureJson)
+                    if(com.nuvio.tv.settings.sharing.SharingTransfer.coreAllowed(feature,"group_streams_by_repository",profileId,matchSource,matchSource==null)) importPluginSettings(profileId, featureJson)
                     return@forEach
                 }
                 profileDataStoreFactory.get(profileId, feature).edit { mutablePrefs ->
-                    val preservedEntries = captureLocalOnlyPreferenceEntries(feature, mutablePrefs) +
-                        captureMissingPresentationChoices(feature, mutablePrefs, featureJson.keys)
+                    val policyEntries=mutablePrefs.asMap().filterKeys { !com.nuvio.tv.settings.sharing.SharingTransfer.coreAllowed(feature,it.name,profileId,matchSource,matchSource==null) }
+                    val preservedEntries = captureLocalOnlyPreferenceEntries(feature, mutablePrefs)
                     val priorDiscoverLocation = if (feature == "layout_settings") {
                         mutablePrefs[stringPreferencesKey("discover_location")]
                     } else null
@@ -645,6 +622,7 @@ class ProfileSettingsSyncService @Inject constructor(
                     val hasWellFormedNewDiscoverKey = feature == "layout_settings" &&
                         extractDiscoverLocationString(featureJson) != null
                     featureJson.forEach { (keyName, encodedValue) ->
+                        if (!com.nuvio.tv.settings.sharing.SharingTransfer.coreAllowed(feature,keyName,profileId,matchSource,matchSource==null)) return@forEach
                         if (shouldExcludePreferenceFromProfileSettingsSync(feature, keyName)) {
                             if (feature != "layout_settings" || keyName != "search_discover_enabled") return@forEach
                             if (!hasWellFormedNewDiscoverKey) {
@@ -675,6 +653,10 @@ class ProfileSettingsSyncService @Inject constructor(
                     }
 
                     restorePreferenceEntries(mutablePrefs, preservedEntries)
+                    policyEntries.forEach { (key,value) ->
+                        @Suppress("UNCHECKED_CAST")
+                        mutablePrefs[key as Preferences.Key<Any>]=value
+                    }
                     if (feature == "layout_settings" && priorDiscoverLocation != null) {
                         val discoverKey = stringPreferencesKey("discover_location")
                         if (mutablePrefs[discoverKey] == null) {
@@ -695,6 +677,8 @@ class ProfileSettingsSyncService @Inject constructor(
         } finally {
             applyingRemoteBlob = false
         }
+
+        } finally { com.nuvio.tv.settings.sharing.SharingTransactions.finish(sharingTransaction) }
     }
 
     private fun observeLocalSettingsChangesAndSync() {

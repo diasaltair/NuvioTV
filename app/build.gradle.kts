@@ -169,6 +169,16 @@ android {
         buildConfigField("String", "WETRAKR_CLIENT_ID", buildConfigString(resolveProperty(devProperties, localProperties, "WETRAKR_CLIENT_ID")))
         buildConfigField("String", "TMDB_API_KEY", "\"${localProperties.getProperty("TMDB_API_KEY", "")}\"")
         buildConfigField("String", "TVDB_API_KEY", "\"${localProperties.getProperty("TVDB_API_KEY", "")}\"")
+        // TheSportsDB (Sports event posters and fanart). A build secret (CI writes it to local.properties) or the
+        // THESPORTSDB_API_KEY environment variable; blank means the public demo key "123". Never put the key in the source.
+        buildConfigField(
+            "String", "THESPORTSDB_API_KEY",
+            buildConfigString(
+                resolveProperty(devProperties, localProperties, "THESPORTSDB_API_KEY")
+                    .ifBlank { System.getenv("THESPORTSDB_API_KEY")?.trim().orEmpty() }
+                    .ifBlank { "123" }
+            )
+        )
         buildConfigField("String", "TV_LOGIN_WEB_BASE_URL", "\"${localProperties.getProperty("TV_LOGIN_WEB_BASE_URL", "https://nuvio.tv/tv-login")}\"")
         buildConfigField("String", "DEVICE_LOGIN_WEB_BASE_URL", "\"${localProperties.getProperty("DEVICE_LOGIN_WEB_BASE_URL", "https://nuvio.tv/link")}\"")
         buildConfigField("boolean", "SCOUT_ENABLED", localProperties.getProperty("SCOUT_ENABLED", "false").toBoolean().toString())
@@ -695,7 +705,7 @@ dependencies {
     implementation("androidx.annotation:annotation-experimental:1.5.1")
     // Local nextlib-mediainfo fork (static FFmpeg; no libav*.so in final AAR)
     implementation(files("libs/nextlib-mediainfo-local.aar"))
-    implementation("io.github.abdallahmehiz:mpv-android-lib:0.2.2")
+    implementation("io.github.abdallahmehiz:mpv-android-lib:$dvrMpvVersion")
     implementation("dev.chrisbanes.haze:haze-android:1.7.2") {
         exclude(group = "org.jetbrains.compose.ui")
         exclude(group = "org.jetbrains.compose.foundation")

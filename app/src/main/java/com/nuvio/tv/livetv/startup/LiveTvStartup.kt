@@ -39,11 +39,20 @@ object LiveTvPreload {
         )
         // Matched profiles keep Nuvio's own settings the same (whether or not Live TV is used).
         runCatching { entry.profileMatchMirror().start() }
-        // Reading the saved channel list and guide is quick and only uses storage, so it starts
-        // almost straight away, as the app opens. Checking for updates (network, heavy) waits
-        // until the app has settled.
-        kotlinx.coroutines.delay(300)
         val prefs = entry.liveTvPreferences()
+        // Where you'd got to in recordings follows you between TVs and phones (account sync).
+        runCatching {
+            com.nuvio.tv.livetv.record.RecordingResume.startSync(
+                context.applicationContext, prefs.recordingWatched, prefs::editRecordingWatched
+            )
+        }
+        // Home (the first screen) is drawn first; the saved channel list and guide load a little
+        // after it, not during its loading: on a slow box that read took the processor and memory
+        // Home needed, and Home stuttered. Opening Live TV, Sports or a Home Live TV row loads them
+        // straight away (those screens ask for them themselves), so nothing waits on this. When
+        // the app opens on another page, Home is never drawn and this gives up after 30 s.
+        AppSettled.awaitDrawn(maxWaitMs = 30_000)
+        kotlinx.coroutines.delay(10_000)
         val settings = prefs.settings.first()
         val playlists = prefs.playlists.first()
         if (!settings.showInSidebar || playlists.none { it.liveEnabled }) return
@@ -88,9 +97,16 @@ object StartPage {
         Screen.Calendar.route, Screen.Library.route, Screen.Search.route
     )
 
-    /** The page to open on, or null for Home. */
-    fun cachedRoute(context: Context): String? = runCatching {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
+    // "Open the App On" is chosen per profile, so the copy is kept per profile too: the first
+    // profile keeps the original name, the others use "route_p<id>".
+    private fun keyFor(profileId: Int): String = if (profileId <= 1) KEY else "${KEY}_p$profileId"
+
+    /** The page to open on for [profileId], or null for Home. */
+    fun cachedRoute(context: Context, profileId: Int = 1): String? = runCatching {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        // A profile with no copy yet falls back to the one shared copy from before this was
+        // per-profile (it is refreshed for the profile in use as soon as the app runs).
+        prefs.getString(keyFor(profileId), null) ?: prefs.getString(KEY, null)
     }.getOrNull()?.takeIf { it in ROUTES }
 
     /** The page for a setting ([LiveTvSettings.openOn]); null for Home. Live TV only while it's in the menu. */
@@ -108,11 +124,57 @@ object StartPage {
         }
     }
 
-    fun save(context: Context, route: String?) {
+    /**
+     * The Modern Interface switch and its look settings, kept where the very first frame can read
+     * them before the settings file has loaded (otherwise the classic layout shows for a moment).
+     */
+    fun cachedLook(context: Context, base: com.nuvio.tv.livetv.model.LiveTvSettings): com.nuvio.tv.livetv.model.LiveTvSettings = runCatching {
+        val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!p.contains(LOOK_ON)) base else base.copy(
+            modernInterface = p.getBoolean(LOOK_ON, base.modernInterface),
+            modernMotion = p.getString(LOOK_MOTION, null) ?: base.modernMotion,
+            modernCardGradient = p.getBoolean(LOOK_GRADIENT, base.modernCardGradient),
+            modernFullBar = p.getString(LOOK_BAR, null) ?: base.modernFullBar,
+            modernFlags = p.getBoolean(LOOK_FLAGS, base.modernFlags),
+            modernSize = p.getString(LOOK_SIZE, null) ?: base.modernSize,
+        )
+    }.getOrDefault(base)
+
+    fun saveLook(context: Context, s: com.nuvio.tv.livetv.model.LiveTvSettings) {
         runCatching {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            if (prefs.getString(KEY, null) == route) return
-            prefs.edit().apply { if (route == null) remove(KEY) else putString(KEY, route) }.apply()
+            val same = prefs.contains(LOOK_ON) && prefs.getBoolean(LOOK_ON, false) == s.modernInterface &&
+                prefs.getString(LOOK_MOTION, null) == s.modernMotion && prefs.getBoolean(LOOK_GRADIENT, true) == s.modernCardGradient &&
+                prefs.getString(LOOK_BAR, null) == s.modernFullBar && prefs.getBoolean(LOOK_FLAGS, true) == s.modernFlags &&
+                prefs.getString(LOOK_SIZE, null) == s.modernSize
+            if (same) return
+            prefs.edit()
+                .putBoolean(LOOK_ON, s.modernInterface).putString(LOOK_MOTION, s.modernMotion)
+                .putBoolean(LOOK_GRADIENT, s.modernCardGradient).putString(LOOK_BAR, s.modernFullBar)
+                .putBoolean(LOOK_FLAGS, s.modernFlags).putString(LOOK_SIZE, s.modernSize).apply()
+        }
+    }
+
+    private const val LOOK_ON = "look_modern"
+    private const val LOOK_MOTION = "look_motion"
+    private const val LOOK_GRADIENT = "look_gradient"
+    private const val LOOK_BAR = "look_bar"
+    private const val LOOK_FLAGS = "look_flags"
+    private const val LOOK_SIZE = "look_size"
+
+    fun save(context: Context, route: String?, profileId: Int = 1) {
+        runCatching {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val key = keyFor(profileId)
+            if (prefs.getString(key, null) == route) return
+            prefs.edit().apply { if (route == null) remove(key) else putString(key, route) }.apply()
+        }
+    }
+
+    /** Takes out a deleted profile's copy. */
+    fun forget(context: Context, profileId: Int) {
+        runCatching {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(keyFor(profileId)).apply()
         }
     }
 }

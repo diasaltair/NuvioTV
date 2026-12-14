@@ -6,9 +6,9 @@ import com.nuvio.tv.livetv.model.LiveChannel
  * Keep ONE..FOUR first and in this order: code that wants "the layout with N panes" takes the
  * first entry with that count. The others are alternative arrangements with the same count.
  */
-enum class MultiviewLayout(val paneCount: Int) {
-    ONE(1), TWO(2), THREE(3), FOUR(4),
-    TWO_STACKED(2), THREE_WIDE_TOP(3), THREE_BIG_LEFT(3), FOUR_WIDE_TOP(4)
+enum class MultiviewLayout(val paneCount: Int, val hasLargePrimary: Boolean = false) {
+    ONE(1), TWO(2), THREE(3, true), FOUR(4),
+    TWO_STACKED(2), THREE_WIDE_TOP(3, true), THREE_BIG_LEFT(3, true), FOUR_WIDE_TOP(4, true)
 }
 
 /** Download-ahead targets share one budget, including empty/hidden slots. */
@@ -29,6 +29,8 @@ internal data class MultiviewPanePlayback(
     val error: String? = null,
     /** The stream dropped and is being reconnected; the last picture stays up meanwhile. */
     val isReconnecting: Boolean = false,
+    /** The stream carries HDR; false until its format is known, and for normal streams. */
+    val isHdr: Boolean = false,
 )
 
 /** Ports let lifecycle and sound arbitration be tested without codecs or an Android device. */
@@ -55,6 +57,8 @@ internal class MultiviewSessionCore(
     private val mayPlayChannel: (LiveChannel) -> Boolean = { true },
     /** A pane that couldn't even be set up: the reason goes to the report instead of being lost. */
     private val onSetupFailed: (Int, LiveChannel, Exception) -> Unit = { _, _, _ -> },
+    /** The setup-failure line shown in a pane, in the app's language when the caller has one. */
+    private val setupErrorText: () -> String = { "This TV couldn't start this stream. Try another channel." },
 ) {
     var layout: MultiviewLayout = initialLayout
         private set
@@ -117,6 +121,28 @@ internal class MultiviewSessionCore(
         reconcileAudioFocus()
         applyPlaybackAndSound()
         onChanged()
+    }
+
+    /** Move both stream owners together so swapping panes keeps their decoders and buffers. */
+    fun makePrimary(paneId: Int): Boolean {
+        if (released || !layout.hasLargePrimary || paneId !in 1 until layout.paneCount) return false
+        val channel = channels[paneId] ?: return false
+        if (!isChannelAllowed(channel)) return false
+        channels.swapWithPrimary(paneId)
+        players.swapWithPrimary(paneId)
+        setupErrors.swapWithPrimary(paneId)
+        if (focusedPane != 0 || !hasAudioFocus) focusPane(0)
+        else {
+            applyPlaybackAndSound()
+            onChanged()
+        }
+        return true
+    }
+
+    private fun <T> Array<T>.swapWithPrimary(paneId: Int) {
+        val selected = this[paneId]
+        this[paneId] = this[0]
+        this[0] = selected
     }
 
     /** Remove this slot, retaining every other player's stream, decoder and buffer ownership. */
@@ -289,7 +315,7 @@ internal class MultiviewSessionCore(
             setupErrors[paneId] = null
         } catch (failure: Exception) {
             releasePane(paneId)
-            setupErrors[paneId] = "This TV couldn't start this stream. Try another channel."
+            setupErrors[paneId] = setupErrorText()
             runCatching { onSetupFailed(paneId, channel, failure) }
         }
     }

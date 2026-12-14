@@ -397,40 +397,42 @@ private fun CatalogOrderCard(
                         stringResource(if (live.startingSoon) R.string.home_rows_pick_sports_all_hint else R.string.home_rows_type_sports),
                         live.limit
                     )
-                    com.nuvio.tv.livetv.home.HomeLiveRow.KIND_CHANNELS -> stringResource(
-                        R.string.home_rows_desc_channels, stringResource(R.string.home_rows_type_live), live.limit
-                    )
-                    com.nuvio.tv.livetv.home.HomeLiveRow.KIND_VOD -> stringResource(
-                        R.string.home_rows_desc_vod, stringResource(R.string.home_rows_type_vod), live.limit
-                    )
-                    else -> item.addonName
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = NuvioTheme.colors.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (hiddenEmpty && !item.isDisabled) {
-                        Text(
-                            text = stringResource(R.string.home_rows_hidden_empty),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = NuvioTheme.colors.TextTertiary,
-                            maxLines = 1
+                    Spacer(modifier = Modifier.height(NuvioTheme.spacing.xs))
+                    val subtitle = if (item.isPinnedToTop) {
+                        "${item.addonName} • ${stringResource(R.string.catalog_order_pinned_to_top)}"
+                    } else when (live?.kind) {
+                        com.nuvio.tv.livetv.home.HomeLiveRow.KIND_SPORTS -> stringResource(
+                            R.string.home_rows_desc_sports,
+                            stringResource(if (live.startingSoon) R.string.home_rows_pick_sports_all_hint else R.string.home_rows_type_sports),
+                            live.limit
                         )
+                        com.nuvio.tv.livetv.home.HomeLiveRow.KIND_CHANNELS -> stringResource(
+                            R.string.home_rows_desc_channels, stringResource(R.string.home_rows_type_live), live.limit
+                        )
+                        com.nuvio.tv.livetv.home.HomeLiveRow.KIND_VOD -> stringResource(
+                            R.string.home_rows_desc_vod, stringResource(R.string.home_rows_type_vod), live.limit
+                        )
+                        com.nuvio.tv.livetv.home.HomeLiveRow.KIND_DOWNLOADS -> stringResource(R.string.home_rows_pick_downloads_hint)
+                        com.nuvio.tv.livetv.home.HomeLiveRow.KIND_RECORDINGS -> stringResource(R.string.home_rows_pick_recordings_hint)
+                        else -> item.addonName
                     }
-                    if (item.isDisabled) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
                             text = stringResource(R.string.catalog_order_disabled_on_home),
                             style = MaterialTheme.typography.labelSmall,
                             color = NuvioTheme.colors.Error,
                             maxLines = 1
+                        )
+                    }
+                    if (hiddenEmpty && !item.isDisabled) {
+                        Spacer(modifier = Modifier.height(NuvioTheme.spacing.xs))
+                        Text(
+                            text = stringResource(R.string.home_rows_hidden_empty),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NuvioTheme.colors.TextTertiary
                         )
                     }
                 }

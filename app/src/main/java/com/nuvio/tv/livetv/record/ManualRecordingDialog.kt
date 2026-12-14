@@ -95,20 +95,26 @@ internal fun ManualRecordingDialog(
     var customName by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<String?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
+    val pickDayError = stringResource(R.string.iptv_manual_recording_pick_day_error)
+    val timePassedError = stringResource(R.string.iptv_manual_recording_time_passed_error)
+    val badTimeError = stringResource(R.string.iptv_manual_recording_bad_time_error)
     // Repeat: one of the presets, or days picked one by one (Custom).
     var repeat by remember { mutableIntStateOf(0) }
     var customDays by remember { mutableStateOf(setOf<Int>()) }
     var pickingDays by remember { mutableStateOf(false) }
     fun repeatDays(): Set<Int> = when (REPEATS[repeat]) {
-        "Every day" -> (1..7).toSet()
-        "Weekdays" -> setOf(2, 3, 4, 5, 6)
-        "Weekends" -> setOf(1, 7)
-        "Custom" -> customDays
+        R.string.iptv_manual_recording_repeat_every_day -> (1..7).toSet()
+        R.string.iptv_manual_recording_repeat_weekdays -> setOf(2, 3, 4, 5, 6)
+        R.string.iptv_manual_recording_repeat_weekends -> setOf(1, 7)
+        R.string.iptv_manual_recording_repeat_custom -> customDays
         else -> emptySet()
     }
+    @Composable
     fun repeatLabel(): String = when (REPEATS[repeat]) {
-        "Custom" -> if (customDays.isEmpty()) SportsText.get(R.string.livetv_m_pick_days) else RepeatRule.daysLabel(customDays)
-        else -> repeatName(REPEATS[repeat])
+        R.string.iptv_manual_recording_repeat_custom ->
+            if (customDays.isEmpty()) stringResource(R.string.iptv_manual_recording_pick_days)
+            else RepeatRule.daysLabel(androidx.compose.ui.platform.LocalContext.current, customDays)
+        else -> stringResource(REPEATS[repeat])
     }
 
     fun startMs(): Long = Calendar.getInstance().apply {
@@ -121,18 +127,22 @@ internal fun ManualRecordingDialog(
 
     val timeFmt = remember(use24h) { SimpleDateFormat(if (use24h) "HH:mm" else "h:mm a", Locale.getDefault()) }
     val dayFmt = remember { SimpleDateFormat("EEE d MMM", Locale.getDefault()) }
+    @Composable
     fun dayLabel(offset: Int): String = when (offset) {
-        0 -> SportsText.get(R.string.livetv_today)
-        1 -> SportsText.get(R.string.livetv_tomorrow)
+        0 -> stringResource(R.string.iptv_manual_recording_today)
+        1 -> stringResource(R.string.iptv_manual_recording_tomorrow)
         else -> dayFmt.format(Date(now + offset * 86_400_000L))
     }
+    @Composable
     fun lengthLabel(m: Int): String = when {
-        m < 60 -> SportsText.get(R.string.livetv_n_min, m)
-        m % 60 == 0 -> "${m / 60} h"
-        else -> SportsText.get(R.string.livetv_h_min, m / 60, m % 60)
+        m < 60 -> stringResource(R.string.iptv_manual_recording_length_min, m)
+        m % 60 == 0 -> stringResource(R.string.iptv_manual_recording_length_h, m / 60)
+        else -> stringResource(R.string.iptv_manual_recording_length_h_min, m / 60, m % 60)
     }
-    val defaultName = if (repeat == 0) "${channel.name} — ${SimpleDateFormat("EEE", Locale.getDefault()).format(Date(startMs()))} ${timeFmt.format(Date(startMs()))}"
-        else "${channel.name} — ${timeFmt.format(Date(startMs()))}"
+    val defaultName = if (repeat == 0) stringResource(
+            R.string.iptv_manual_recording_default_name_day, channel.name,
+            SimpleDateFormat("EEE", Locale.getDefault()).format(Date(startMs())), timeFmt.format(Date(startMs()))
+        ) else stringResource(R.string.iptv_manual_recording_default_name, channel.name, timeFmt.format(Date(startMs())))
     val name = customName?.takeIf { it.isNotBlank() } ?: defaultName
 
     val first = remember { FocusRequester() }
@@ -153,42 +163,49 @@ internal fun ManualRecordingDialog(
     }
 
     LiveDialog(onDismiss = onDismiss, width = 520.dp) {
-        LiveText(SportsText.get(R.string.livetv_m_schedule_title), size = 20.sp, weight = FontWeight.Bold)
-        LiveText(SportsText.get(R.string.livetv_m_lr_change), color = NuvioTheme.colors.TextSecondary, size = 13.sp)
+        LiveText(stringResource(R.string.iptv_manual_recording_title), size = 20.sp, weight = FontWeight.Bold)
+        LiveText(stringResource(R.string.iptv_manual_recording_hint), color = NuvioTheme.colors.TextSecondary, size = 13.sp)
         Spacer(Modifier.height(12.dp))
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            ValueRow(SportsText.get(R.string.livetv_m_si_channel), "${channel.number}  ${channel.name}", onChange = null, onClick = {})
             ValueRow(
-                SportsText.get(R.string.livetv_m_repeat), repeatLabel(),
+                stringResource(R.string.iptv_manual_recording_channel),
+                stringResource(R.string.iptv_manual_recording_channel_label, channel.number, channel.name),
+                onChange = null, onClick = {}
+            )
+            ValueRow(
+                stringResource(R.string.iptv_manual_recording_repeat), repeatLabel(),
                 onChange = { d -> repeat = Math.floorMod(repeat + d, REPEATS.size); problem = null },
                 onClick = {
-                    if (REPEATS[repeat] == "Custom") pickingDays = true
+                    if (REPEATS[repeat] == R.string.iptv_manual_recording_repeat_custom) pickingDays = true
                     else { repeat = (repeat + 1) % REPEATS.size; problem = null }
                 }
             )
             // Repeating: it starts on the next day picked, so there's no day to choose.
             if (repeat == 0) ValueRow(
-                SportsText.get(R.string.livetv_m_day), dayLabel(dayOffset),
+                stringResource(R.string.iptv_manual_recording_day), dayLabel(dayOffset),
                 modifier = Modifier.focusRequester(first),
                 onChange = { d -> dayOffset = (dayOffset + d).coerceIn(0, 7); problem = null },
                 onClick = { dayOffset = (dayOffset + 1) % 8; problem = null }
             )
             ValueRow(
-                SportsText.get(R.string.livetv_m_start_time), timeFmt.format(Date(startMs())),
+                stringResource(R.string.iptv_manual_recording_start_time), timeFmt.format(Date(startMs())),
                 onChange = { d -> minuteOfDay = Math.floorMod(minuteOfDay + d * 5, 24 * 60); problem = null },
                 onClick = { editing = "time" }
             )
             ValueRow(
-                SportsText.get(R.string.livetv_m_ri_length), lengthLabel(lengthMin),
+                stringResource(R.string.iptv_manual_recording_length), lengthLabel(lengthMin),
                 onChange = { d -> lengthMin = (lengthMin + d * 30).coerceIn(30, 8 * 60) },
                 onClick = { lengthMin = if (lengthMin >= 8 * 60) 30 else lengthMin + 30 }
             )
-            ValueRow(SportsText.get(R.string.livetv_m_name), name, onChange = null, onClick = { editing = "name" })
+            ValueRow(stringResource(R.string.iptv_manual_recording_name), name, onChange = null, onClick = { editing = "name" })
         }
         Spacer(Modifier.height(6.dp))
         LiveText(
-            SportsText.get(R.string.livetv_ends_at_note, timeFmt.format(Date(startMs() + lengthMin * 60_000L))) +
-                if (repeat != 0) SportsText.get(R.string.livetv_weekly_note) else "",
+            if (repeat != 0) stringResource(
+                R.string.iptv_manual_recording_ends_at_weekly, timeFmt.format(Date(startMs() + lengthMin * 60_000L))
+            ) else stringResource(
+                R.string.iptv_manual_recording_ends_at, timeFmt.format(Date(startMs() + lengthMin * 60_000L))
+            ),
             color = NuvioTheme.colors.TextSecondary, size = 13.sp, maxLines = 3
         )
         problem?.let {
@@ -200,7 +217,7 @@ internal fun ManualRecordingDialog(
             LiveFocusRow(onClick = {
                 val days = repeatDays()
                 if (repeat != 0) {
-                    if (days.isEmpty()) problem = SportsText.get(R.string.livetv_m_pick_one_day)
+                    if (days.isEmpty()) problem = pickDayError
                     else {
                         // The first airing: today's time if it's still to come, else the next day picked.
                         val start = nextAiring(System.currentTimeMillis(), minuteOfDay, days)
@@ -210,11 +227,11 @@ internal fun ManualRecordingDialog(
                     val start = startMs()
                     val stop = start + lengthMin * 60_000L
                     if (stop <= System.currentTimeMillis()) {
-                        problem = SportsText.get(R.string.livetv_m_time_passed)
+                        problem = timePassedError
                     } else onSchedule(name, start, stop, emptySet())
                 }
-            }) { f -> LiveText(SportsText.get(R.string.livetv_m_schedule), color = focusedTextColor(f)) }
-            LiveFocusRow(onClick = onDismiss) { f -> LiveText(SportsText.get(R.string.livetv_m_cancel), color = focusedTextColor(f)) }
+            }) { f -> LiveText(stringResource(R.string.iptv_manual_recording_schedule), color = focusedTextColor(f)) }
+            LiveFocusRow(onClick = onDismiss) { f -> LiveText(stringResource(R.string.action_cancel), color = focusedTextColor(f)) }
             LiveFocusRow(modifier = Modifier.focusRequester(keywordButton), onClick = { enteringKeyword = true }) { focused ->
                 LiveText(stringResource(R.string.iptv_keyword_recording_dialog_title), color = focusedTextColor(focused))
             }
@@ -233,22 +250,23 @@ internal fun ManualRecordingDialog(
 
     when (editing) {
         "time" -> TextInputDialog(
-            title = SportsText.get(R.string.livetv_m_start_time),
+            title = stringResource(R.string.iptv_manual_recording_start_time),
             initial = timeFmt.format(Date(startMs())),
-            hint = if (use24h) "20:30" else "8:30 PM",
-            confirmLabel = SportsText.get(R.string.livetv_m_set),
+            hint = if (use24h) stringResource(R.string.iptv_manual_recording_time_hint_24h)
+                else stringResource(R.string.iptv_manual_recording_time_hint_12h),
+            confirmLabel = stringResource(R.string.iptv_manual_recording_set),
             onDismiss = { editing = null },
             onConfirm = { text ->
                 parseTime(text)?.let { minuteOfDay = it; problem = null }
-                    ?: run { problem = SportsText.get(R.string.livetv_m_bad_time, text) }
+                    ?: run { problem = badTimeError.format(text) }
                 editing = null
             }
         )
         "name" -> TextInputDialog(
-            title = SportsText.get(R.string.livetv_m_rec_name),
+            title = stringResource(R.string.iptv_manual_recording_name_title),
             initial = customName ?: "",
             hint = defaultName,
-            confirmLabel = SportsText.get(R.string.livetv_m_set),
+            confirmLabel = stringResource(R.string.iptv_manual_recording_set),
             onDismiss = { editing = null },
             onConfirm = { text -> customName = text.trim().ifBlank { null }; editing = null }
         )
@@ -348,7 +366,13 @@ private fun KeywordRecordingDialog(
     LaunchedEffect(Unit) { delay(80); runCatching { field.requestFocus() } }
 }
 
-private val REPEATS = listOf("Never", "Every day", "Weekdays", "Weekends", "Custom")
+private val REPEATS = listOf(
+    R.string.iptv_manual_recording_repeat_never,
+    R.string.iptv_manual_recording_repeat_every_day,
+    R.string.iptv_manual_recording_repeat_weekdays,
+    R.string.iptv_manual_recording_repeat_weekends,
+    R.string.iptv_manual_recording_repeat_custom
+)
 
 /** [REPEATS] stay English (they're compared); this is what's shown. */
 private fun repeatName(key: String): String = when (key) {
@@ -379,8 +403,8 @@ private fun RepeatDaysPicker(selected: Set<Int>, onToggle: (Int) -> Unit, onDone
     val first = remember { FocusRequester() }
     val names = remember { java.text.DateFormatSymbols.getInstance().weekdays }
     LiveDialog(onDismiss = onDone, width = 420.dp) {
-        LiveText(SportsText.get(R.string.livetv_m_repeat_on), size = 20.sp, weight = FontWeight.Bold)
-        LiveText(SportsText.get(R.string.livetv_m_ok_ticks_day), color = NuvioTheme.colors.TextSecondary, size = 13.sp)
+        LiveText(stringResource(R.string.iptv_manual_recording_repeat_on), size = 20.sp, weight = FontWeight.Bold)
+        LiveText(stringResource(R.string.iptv_manual_recording_ok_ticks_day), color = NuvioTheme.colors.TextSecondary, size = 13.sp)
         Spacer(Modifier.height(12.dp))
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             // Monday first, Sunday last.
@@ -391,7 +415,7 @@ private fun RepeatDaysPicker(selected: Set<Int>, onToggle: (Int) -> Unit, onDone
                 ) { onToggle(d) }
             }
             Spacer(Modifier.height(6.dp))
-            MenuItem(SportsText.get(R.string.livetv_m_done), onClick = onDone)
+            MenuItem(stringResource(R.string.iptv_manual_recording_done), onClick = onDone)
         }
     }
     LaunchedEffect(Unit) { delay(60); runCatching { first.requestFocus() } }
@@ -461,21 +485,21 @@ internal fun ManualRecordingChannelPicker(
 ) {
     val first = remember { FocusRequester() }
     LiveDialog(onDismiss = onDismiss, width = 520.dp) {
-        LiveText(SportsText.get(R.string.livetv_m_new_recording), size = 20.sp, weight = FontWeight.Bold)
+        LiveText(stringResource(R.string.iptv_manual_recording_new_title), size = 20.sp, weight = FontWeight.Bold)
         LiveText(
-            SportsText.get(R.string.livetv_new_rec_hint),
+            stringResource(R.string.iptv_manual_recording_picker_description),
             color = NuvioTheme.colors.TextSecondary, size = 13.sp, maxLines = 3
         )
         Spacer(Modifier.height(12.dp))
         if (channels.isEmpty()) {
-            LiveText(SportsText.get(R.string.livetv_m_no_fav_recent), color = NuvioTheme.colors.TextSecondary)
+            LiveText(stringResource(R.string.iptv_manual_recording_picker_empty), color = NuvioTheme.colors.TextSecondary)
             Spacer(Modifier.height(8.dp))
-            MenuItem(SportsText.get(R.string.livetv_m_close), Modifier.focusRequester(first), onDismiss)
+            MenuItem(stringResource(R.string.action_close), Modifier.focusRequester(first), onDismiss)
         } else {
             LazyColumn(modifier = Modifier.heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(channels, key = { it.key }) { ch ->
                     MenuItem(
-                        "${ch.number}  ${ch.name}",
+                        stringResource(R.string.iptv_manual_recording_channel_label, ch.number, ch.name),
                         if (ch.key == channels.first().key) Modifier.focusRequester(first) else Modifier
                     ) { onPick(ch) }
                 }

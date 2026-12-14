@@ -4,7 +4,10 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.ExperimentalTvMaterial3Api
@@ -33,26 +36,14 @@ val OpenSansFamily = FontFamily(
     Font(R.font.opensans_variable, FontWeight.Bold)
 )
 
-val AtkinsonHyperlegibleNextFamily = FontFamily(
-    Font(R.font.atkinson_hyperlegible_next_variable, FontWeight.Normal),
-    Font(R.font.atkinson_hyperlegible_next_variable, FontWeight.Medium),
-    Font(R.font.atkinson_hyperlegible_next_variable, FontWeight.SemiBold),
-    Font(R.font.atkinson_hyperlegible_next_variable, FontWeight.Bold),
-    Font(R.font.atkinson_hyperlegible_next_italic, FontWeight.Normal, FontStyle.Italic),
-    Font(R.font.atkinson_hyperlegible_next_italic, FontWeight.Medium, FontStyle.Italic),
-    Font(R.font.atkinson_hyperlegible_next_italic, FontWeight.SemiBold, FontStyle.Italic),
-    Font(R.font.atkinson_hyperlegible_next_italic, FontWeight.Bold, FontStyle.Italic)
-)
-
-val SourceSans3Family = FontFamily(
-    Font(R.font.source_sans3_variable, FontWeight.Normal),
-    Font(R.font.source_sans3_variable, FontWeight.Medium),
-    Font(R.font.source_sans3_variable, FontWeight.SemiBold),
-    Font(R.font.source_sans3_variable, FontWeight.Bold),
-    Font(R.font.source_sans3_italic, FontWeight.Normal, FontStyle.Italic),
-    Font(R.font.source_sans3_italic, FontWeight.Medium, FontStyle.Italic),
-    Font(R.font.source_sans3_italic, FontWeight.SemiBold, FontStyle.Italic),
-    Font(R.font.source_sans3_italic, FontWeight.Bold, FontStyle.Italic)
+/**
+ * The ONE place that draws a real bold. The app's families above keep their original look (every weight draws at the
+ * file's regular value, as before). This family asks the variable file for its own bold axis value, and only
+ * MuiText(strong = true) uses it: the selected pill, section headings and match titles. Nothing else turns bold.
+ */
+@OptIn(ExperimentalTextApi::class)
+val MuiStrongFamily = FontFamily(
+    Font(R.font.dm_sans_variable, FontWeight.Bold, variationSettings = FontVariation.Settings(FontWeight.Bold, FontStyle.Normal)),
 )
 
 fun getFontFamily(appFont: AppFont): FontFamily = when (appFont) {

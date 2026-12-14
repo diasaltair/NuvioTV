@@ -1,9 +1,9 @@
 package com.nuvio.tv.livetv.sports
 
-import com.nuvio.tv.R
-
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.nuvio.tv.R
 import com.nuvio.tv.livetv.data.LiveTvPreferences
 import com.nuvio.tv.livetv.data.LiveTvRepository
 import com.nuvio.tv.livetv.model.EpgProgram
@@ -11,9 +11,11 @@ import com.nuvio.tv.livetv.model.BackupOrder
 import com.nuvio.tv.livetv.model.LiveChannel
 import com.nuvio.tv.livetv.player.LiveTvPlaybackController
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -28,11 +30,13 @@ import javax.inject.Inject
 
 @HiltViewModel
 class SportsViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     val repo: SportsRepository,
     private val playback: LiveTvPlaybackController,
     private val livePrefs: LiveTvPreferences,
     liveRepo: LiveTvRepository,
     private val recordings: com.nuvio.tv.livetv.record.LiveTvRecordingScheduler,
+    private val recorder: com.nuvio.tv.livetv.record.LiveTvRecorder,
     private val watchSelection: SportsWatchSelection,
     private val profiles: com.nuvio.tv.core.profile.ProfileManager,
     probeHost: SportsProbeHost,
@@ -60,6 +64,32 @@ class SportsViewModel @Inject constructor(
         return channelKey
     }
 
+    /** The last watched channel (Live TV's), read when the page closes. */
+    private val lastWatchedKey: StateFlow<String?> = livePrefs.userState.map { it.lastChannelKey }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** The page is closing (Settings, another page): remember the live channel in its window. */
+    internal fun rememberWindowOnLeave() {
+        val channelKey = playback.state.value.takeIf { it.catchupTitle == null }?.channelKey
+        previewReturn.prepareOnLeave(
+            profiles.activeProfileId.value, channelKey, SportsLaunch.pickedGame(channelKey), lastWatchedKey.value
+        )
+    }
+
+    /**
+     * A channel remembered when the page closed starts again only as Live TV's preview does
+     * ("Resume last channel in preview"), in the same app run, while its game isn't over and
+     * when nothing else was watched in the meantime.
+     */
+    internal suspend fun mayResumeAfterLeaving(request: SportsPreviewReturn.Request): Boolean {
+        if (!request.leftPage) return true
+        if (request.appOpen != com.nuvio.tv.livetv.ui.LiveTvAppOpens.count) return false
+        if (!livePrefs.currentSettings().resumeLastInPreview) return false
+        if (request.eventId != null && eventById(request.eventId)?.state == GameState.POST) return false
+        return livePrefs.userState.first().lastChannelKey == request.lastWatched
+    }
+
     val settings = repo.settings
     internal val liveSettings = livePrefs.settings
     internal val playlists = livePrefs.playlists
@@ -82,7 +112,7 @@ class SportsViewModel @Inject constructor(
         repo.known, repo.listingContext, _now.map { it / 60_000L }.distinctUntilChanged()
     ) { known, context, _ -> SportsEventListings.withContext(known, context, System.currentTimeMillis()) }
         .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, repo.known.value)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), emptyList())
     val listingSourceLeagues = repo.listingSourceLeagues
     fun eventById(eventId: String): SportsEvent? = repo.eventById(eventId)
     val matches = repo.matches
@@ -113,14 +143,22 @@ class SportsViewModel @Inject constructor(
         watchSelection.select(q)
     }
 
-    /** The page's lists, rebuilt in the background when games, channels, follows or the minute change. */
-    internal val pageData: StateFlow<SportsPageData?> = kotlinx.coroutines.flow.combine(
-        kotlinx.coroutines.flow.combine(pageQuery.filterNotNull(), events, known, matches) { q, ev, kn, m -> PageInputs(q, ev, kn, m) },
-        kotlinx.coroutines.flow.combine(follows, settings, hasChannels, _now.map { it / 60_000L }.distinctUntilChanged()) { f, s, h, _ -> Triple(f, s, h) }
-    ) { a, b -> a to b }
-        .prepareSportsPages { (a, b) -> SportsPageLists.build(repo, a.q, a.events, a.known, a.matches, b.first, b.second, b.third, System.currentTimeMillis()) }
-        // Only while the page is on screen.
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    internal val profile = profiles.activeProfileId
+    private val rowSnapshot = SportsRowSnapshot(context.cacheDir) { context.getString(com.nuvio.tv.R.string.iptv_sports_live_upcoming) }
+
+    internal val pageData: StateFlow<SportsPageSet?> = kotlinx.coroutines.flow.combine(
+        kotlinx.coroutines.flow.combine(pageQuery.filterNotNull(), events, known, matches) { q, ev, kn, m ->
+            PageInputs(q, ev, kn, m)
+        },
+        kotlinx.coroutines.flow.combine(follows, settings, hasChannels) { f, s, h -> Triple(f, s, h) },
+        profile,
+        _now.map { it / 60_000L }.distinctUntilChanged()
+    ) { a, b, id, _ ->
+        SportsPageInputs(a.q, a.events, a.known, a.matches, b.first, b.second, b.third, id, System.currentTimeMillis())
+    }.prepareHubPages(rowSnapshot) { input, query, rows ->
+        SportsPageLists.build(repo, query, input.events, input.known, input.matches, input.follows,
+            input.settings, input.hasChannels, input.now, rows)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), null)
 
     private class PageInputs(val q: SportsPageQuery, val events: List<SportsEvent>, val known: List<SportsEvent>, val matches: Map<String, List<ChannelMatch>>)
 
@@ -146,6 +184,47 @@ class SportsViewModel @Inject constructor(
     fun watch(m: ChannelMatch) {
         previewReturn.cancel()
         playAfterChecks(m, rememberWatched = false)
+    }
+
+    internal suspend fun startAutoplay(event: SportsEvent, match: ChannelMatch): Boolean {
+        previewReturn.cancel()
+        cancelPendingPlayback()
+        val request = playbackRequest
+        val allowed = channelProbeHost.playbackGuard(match.channel)
+        channelProbeHost.stopAndJoin()
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if (request != playbackRequest || !allowed() || eventById(event.id)?.state == GameState.POST) return false
+        SportsLaunch.openedFromSports(event.id)
+        SportsLaunch.pickGame(event.id, match.channel.key)
+        playback.play(match.channel)
+        return true
+    }
+
+    internal suspend fun autoplaySource(
+        event: SportsEvent, matches: List<ChannelMatch>, mode: SportsAutoplayMode, limit: Int,
+    ): ChannelMatch? {
+        val sort = repo.channelOrder.value
+        val ranked = SportsAutoplay.candidates(matches, sort)
+        val saved = repo.lastGameChannel(event.id) ?: repo.savedGameChannel(event.id)
+        // The player's station copies need not appear in the game's ranked matches.
+        // Resolve the saved key against today's playlist, then apply the normal playback guard.
+        val previous = saved?.let { key ->
+            ranked.firstOrNull { it.channel.key == key }
+                ?: if (event.state == GameState.LIVE && repo.isGameBackup(event.id, key)) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        repo.channelsForPicker().firstOrNull { it.key == key }?.let(::asMatch)
+                    }
+                } else null
+        }?.takeIf { channelProbeHost.playbackGuard(it.channel)() }
+        val candidates = if (previous == null) ranked else listOf(previous) + (ranked - previous)
+        if (candidates.isEmpty()) return null
+        if (mode != SportsAutoplayMode.CHECK) return candidates.firstOrNull { channelProbeHost.playbackGuard(it.channel)() }
+        // Keep the playback guard tied to the current profile, even if the check page has closed.
+        val checks = channelProbeHost.checkForAutoplay(event.id, candidates.take(SportsAutoplay.checkCount(limit)).map { it.channel })
+        if (previous != null && SportsAutoplay.pick(listOf(previous), checks, sort) {
+                channelProbeHost.playbackGuard(it.channel)()
+            } != null) return previous
+        return SportsAutoplay.pick(candidates, checks, sort) { channelProbeHost.playbackGuard(it.channel)() }
     }
 
     private fun cancelPendingPlayback() {
@@ -187,10 +266,10 @@ class SportsViewModel @Inject constructor(
         videoJob = viewModelScope.launch {
             channelProbeHost.stopAndJoin()
             if (request != playbackRequest || !stillAllowed()) return@launch
-            com.nuvio.tv.livetv.record.LiveTvNotice.show(SportsText.get(R.string.sports_opening_video))
+            com.nuvio.tv.livetv.record.LiveTvNotice.show(context.getString(R.string.iptv_sports_opening_video))
             val ch = runCatching { repo.playableVideo(m.channel) }.getOrNull()
             if (ch == null) {
-                com.nuvio.tv.livetv.record.LiveTvNotice.show(SportsText.get(R.string.sports_video_failed))
+                com.nuvio.tv.livetv.record.LiveTvNotice.show(context.getString(R.string.iptv_sports_video_cant_play))
                 return@launch
             }
             if (request != playbackRequest || !stillAllowed()) return@launch
@@ -231,6 +310,13 @@ class SportsViewModel @Inject constructor(
     /** The page has no spot for the video window (see LiveTvPlaybackController.setPictureHidden). */
     fun setPictureHidden(hidden: Boolean) = playback.setPictureHidden(hidden)
 
+    /** Stops what the Sports video window plays (the new look's Now playing › Stop). */
+    fun stopWindow() {
+        cancelPendingPlayback()
+        channelProbeHost.stop()
+        playback.stop()
+    }
+
     /** Plays the channel in the Sports page's window (no full screen), remembered as last watched. */
     fun playHere(m: ChannelMatch) {
         previewReturn.cancel()
@@ -265,7 +351,7 @@ class SportsViewModel @Inject constructor(
     }
 
     /** League Networks: a channel straight from its tile (not tied to a game). */
-    private fun asMatch(ch: LiveChannel) = ChannelMatch(ch, 150, "League network", null, null, false)
+    private fun asMatch(ch: LiveChannel) = ChannelMatch(ch, 150, MatchReason.LeagueNetwork, null, null, false)
 
     /** Plays the channel in the Sports page's window. */
     fun playChannelHere(ch: LiveChannel) = playHere(asMatch(ch))
@@ -294,9 +380,23 @@ class SportsViewModel @Inject constructor(
             startMs = ev.startMs - extraEarly,
             stopMs = ev.startMs + minutes * 60_000L,
             title = ev.title,
-            description = listOfNotNull(league?.name, ev.subtitle).joinToString(" · ").ifBlank { null }
+            description = listOfNotNull(league?.name, displaySubtitle(context, ev)).joinToString(" · ").ifBlank { null }
         )
         return recordings.add(m.channel, program)
+    }
+
+    /** Your recordings (the game page lists a finished game's own recording). */
+    internal val recorded get() = recorder.recordings
+
+    /** The recording made of [ev] (same title, started around its kick-off), that can be played. */
+    internal fun recordingFor(ev: SportsEvent, list: List<com.nuvio.tv.livetv.record.LiveTvRecording>): com.nuvio.tv.livetv.record.LiveTvRecording? {
+        val key = SportsRecordings.titleKey(ev.title)
+        return list.filter { rec ->
+            rec.status != com.nuvio.tv.livetv.record.RecordingStatus.FAILED &&
+                SportsRecordings.titleKey(rec.title) == key &&
+                (if (rec.programStartMs > 0) rec.programStartMs else rec.startedAtMs) in (ev.startMs - 30 * 60_000L)..(ev.startMs + 90 * 60_000L) &&
+                recorder.playlistFile(rec).isFile
+        }.maxByOrNull { it.durationSec }
     }
 
     fun cancelRecording(ev: SportsEvent) {

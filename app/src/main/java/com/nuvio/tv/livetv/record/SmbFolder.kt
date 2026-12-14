@@ -1,9 +1,6 @@
 package com.nuvio.tv.livetv.record
 
-import com.nuvio.tv.R
-
-import com.nuvio.tv.livetv.sports.SportsText
-
+import android.content.Context
 import com.hierynomus.msdtyp.AccessMask
 import com.hierynomus.mserref.NtStatus
 import com.hierynomus.msfscc.FileAttributes
@@ -18,6 +15,7 @@ import com.hierynomus.smbj.auth.NtlmAuthenticator
 import com.hierynomus.smbj.connection.Connection
 import com.hierynomus.smbj.session.Session
 import com.hierynomus.smbj.share.DiskShare
+import com.nuvio.tv.R
 import java.io.Closeable
 import java.io.File
 import java.io.OutputStream
@@ -37,14 +35,24 @@ data class NetworkFolderConfig(
     val username: String = "",
     val password: String = "",
     val domain: String = "",
+    val awayHost: String = "",
+    val useAway: Boolean = false,
 ) {
+    val awaySelected: Boolean get() = useAway && awayHost.isNotBlank()
+    val activeHost: String get() = if (awaySelected) awayHost else host
+
     /** How it's shown: \\192.168.1.20\Recordings\TV */
+    // Recording metadata and the cache use the Home address as the stable share identity.
     val label: String get() = "\\\\" + host + "\\" + share + (if (path.isEmpty()) "" else "\\" + path.replace('/', '\\'))
 
     /** What's typed in the Address box. */
     val address: String get() = label
 
+    val activeLabel: String get() = if (awaySelected) copy(host = awayHost).label else label
+
     companion object {
+        fun isValidAwayHost(value: String): Boolean = value.none { it.isWhitespace() || it in "/\\@?#" }
+
         /**
          * Reads an address typed any common way: \\host\share\folder, //host/share/folder,
          * smb://host/share/folder or host/share/folder. Null when there's no shared folder name.
@@ -78,7 +86,7 @@ class SmbFolder(val config: NetworkFolderConfig) : Closeable {
     private fun share(): DiskShare = synchronized(lock) {
         disk?.takeIf { it.isConnected }?.let { return it }
         dropLocked()
-        val (host, port) = hostAndPort(config.host)
+        val (host, port) = hostAndPort(config.activeHost)
         val c = if (port != null) client.connect(host, port) else client.connect(host)
         connection = c
         val auth = if (config.username.isBlank()) AuthenticationContext.guest()
@@ -86,7 +94,10 @@ class SmbFolder(val config: NetworkFolderConfig) : Closeable {
         val s = c.authenticate(auth)
         session = s
         val d = s.connectShare(config.share) as? DiskShare
-            ?: throw NetworkFolderException("\"${config.share}\" on ${config.host} isn't a shared folder")
+            ?: throw NetworkFolderException(
+                "\"${config.share}\" on ${config.activeHost} isn't a shared folder",
+                R.string.iptv_network_share_not_found, listOf(config.share, config.activeHost)
+            )
         disk = d
         d
     }
@@ -231,6 +242,24 @@ class SmbFolder(val config: NetworkFolderConfig) : Closeable {
         ).use { f -> f.rename(p(to), replaceExisting) }
     }
 
+    /** Opens a file once for sequential or random reads. The caller closes the handle. */
+    internal fun openForRead(rel: String) = call { d ->
+        d.openFile(
+            p(rel), EnumSet.of(AccessMask.GENERIC_READ), EnumSet.noneOf(FileAttributes::class.java),
+            SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN,
+            EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE)
+        )
+    }
+
+    /** Opens an existing staging file, or creates a new one exclusively. */
+    internal fun openForWrite(rel: String, create: Boolean) = call { d ->
+        d.openFile(
+            p(rel), EnumSet.of(AccessMask.GENERIC_WRITE), EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
+            SMB2ShareAccess.ALL, if (create) SMB2CreateDisposition.FILE_CREATE else SMB2CreateDisposition.FILE_OPEN,
+            EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE)
+        )
+    }
+
     /** True if the file [rel] is there. */
     fun fileExists(rel: String): Boolean = call { d -> fileThere(d, p(rel)) }
 
@@ -344,7 +373,10 @@ class SmbFolder(val config: NetworkFolderConfig) : Closeable {
         writeBytes(name, bytes)
         val got = size(name)
         runCatching { delete(name) }
-        if (got != bytes.size.toLong()) throw NetworkFolderException("A test file couldn't be saved there in full")
+        if (got != bytes.size.toLong()) throw NetworkFolderException(
+            "A test file couldn't be saved there in full",
+            R.string.iptv_network_test_save_failed
+        )
         return space()
     }
 
@@ -425,38 +457,44 @@ class SmbFolder(val config: NetworkFolderConfig) : Closeable {
             return h to null
         }
 
-        /** A problem with the network folder, in plain words for the screen. */
-        fun describe(e: Throwable, config: NetworkFolderConfig): String {
-            val host = config.host
+        /** A problem with the network folder, in plain words for the screen, in the user's language. */
+        fun describe(context: Context, e: Throwable, config: NetworkFolderConfig): String {
+            val host = config.activeHost
             var t: Throwable? = e
             while (t != null) {
                 when (t) {
-                    is NetworkFolderException -> return t.message ?: "The network folder didn't work"
+                    is NetworkFolderException -> return t.resId?.let { context.getString(it, *t.formatArgs.toTypedArray()) }
+                        ?: t.message ?: context.getString(R.string.iptv_network_failed_no_detail)
                     is SMBApiException -> return when (t.status) {
-                        NtStatus.STATUS_LOGON_FAILURE -> "Wrong username or password for $host"
-                        NtStatus.STATUS_ACCOUNT_DISABLED -> "That account is turned off on $host"
-                        NtStatus.STATUS_PASSWORD_EXPIRED -> "That account's password has expired on $host"
-                        NtStatus.STATUS_BAD_NETWORK_NAME -> "There's no shared folder called \"${config.share}\" on $host"
-                        NtStatus.STATUS_ACCESS_DENIED -> "That folder can't be saved to. Share it with Read/Write for this user"
-                        NtStatus.STATUS_OBJECT_PATH_NOT_FOUND, NtStatus.STATUS_OBJECT_NAME_NOT_FOUND -> "That folder isn't there and couldn't be made"
-                        NtStatus.STATUS_DISK_FULL -> "The network folder is full"
-                        NtStatus.STATUS_NOT_SUPPORTED -> "$host doesn't allow this. Make sure SMB 2 or 3 file sharing is turned on"
-                        else -> "$host said no (${t.status})"
+                        NtStatus.STATUS_LOGON_FAILURE -> context.getString(R.string.iptv_network_auth_failed, host)
+                        NtStatus.STATUS_ACCOUNT_DISABLED -> context.getString(R.string.iptv_network_account_disabled, host)
+                        NtStatus.STATUS_PASSWORD_EXPIRED -> context.getString(R.string.iptv_network_password_expired, host)
+                        NtStatus.STATUS_BAD_NETWORK_NAME -> context.getString(R.string.iptv_network_no_share, config.share, host)
+                        NtStatus.STATUS_ACCESS_DENIED -> context.getString(R.string.iptv_network_access_denied)
+                        NtStatus.STATUS_OBJECT_PATH_NOT_FOUND, NtStatus.STATUS_OBJECT_NAME_NOT_FOUND -> context.getString(R.string.iptv_network_folder_not_found)
+                        NtStatus.STATUS_DISK_FULL -> context.getString(R.string.iptv_network_disk_full)
+                        NtStatus.STATUS_NOT_SUPPORTED -> context.getString(R.string.iptv_network_smb_unsupported, host)
+                        else -> context.getString(R.string.iptv_network_said_no, host, t.status.toString())
                     }
-                    is java.net.UnknownHostException -> return "Couldn't find \"$host\". Try the computer's IP address instead (like 192.168.1.20)"
+                    is java.net.UnknownHostException -> return context.getString(R.string.iptv_network_host_not_found, host)
                     is java.net.ConnectException, is java.net.NoRouteToHostException ->
-                        return "Couldn't reach $host. Check it's turned on, on the same network, and that file sharing is on"
+                        return context.getString(R.string.iptv_network_unreachable, host)
                     is java.net.SocketTimeoutException, is java.util.concurrent.TimeoutException ->
-                        return "$host didn't answer in time. Check it's awake and on the same network"
+                        return context.getString(R.string.iptv_network_timeout, host)
                 }
                 t = t.cause
             }
             val msg = e.message.orEmpty()
             if (msg.contains("negotiat", ignoreCase = true) || msg.contains("dialect", ignoreCase = true))
-                return "$host only offers old file sharing (SMB 1). Turn on SMB 2 or 3 on it"
-            return SportsText.get(R.string.livetv_m_net_failed, msg.ifBlank { e.javaClass.simpleName })
+                return context.getString(R.string.iptv_network_smb1_only, host)
+            return context.getString(R.string.iptv_network_failed, msg.ifBlank { e.javaClass.simpleName })
         }
     }
 }
 
-class NetworkFolderException(message: String) : java.io.IOException(message)
+/** A problem with the network folder. [resId] (with [formatArgs]) says it in the user's language, resolved by [SmbFolder.describe]; [message] stays the English wording, for the report. */
+class NetworkFolderException(
+    message: String,
+    val resId: Int? = null,
+    val formatArgs: List<String> = emptyList()
+) : java.io.IOException(message)

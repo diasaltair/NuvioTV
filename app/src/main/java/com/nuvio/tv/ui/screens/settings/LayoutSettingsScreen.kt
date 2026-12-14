@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,12 +63,13 @@ fun LayoutSettingsContent(
     val streamBadgeUiState by viewModel.streamBadgeUiState.collectAsStateWithLifecycle()
     val customPosterQrState by viewModel.customPosterQrState.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val focusedPosterHasOptions = uiState.focusedPosterHasOptions()
-    val sections = remember(essentialMode, focusedPosterHasOptions) {
-        visibleLayoutSections(essentialMode = essentialMode, focusedPosterHasOptions = focusedPosterHasOptions)
-    }
-    var expandedSections by rememberSaveable(essentialMode) {
-        mutableStateOf(if (essentialMode) listOf(LayoutSection.HOME_LAYOUT.name) else emptyList())
+    val sections = visibleLayoutSections(
+        essentialMode = essentialMode,
+        focusedPosterHasOptions = uiState.focusedPosterHasOptions()
+    )
+    val jump = LocalSettingsSearchJump.current
+    var expandedSections by rememberSaveable(essentialMode, jump?.destination?.section) {
+        mutableStateOf(listOfNotNull(jump?.destination?.section ?: LayoutSection.HOME_LAYOUT.name.takeIf { essentialMode }))
     }
     val customPosterQrFocusRequester = remember { FocusRequester() }
     val streamBadgeQrFocusRequester = remember { FocusRequester() }
@@ -96,25 +96,7 @@ fun LayoutSettingsContent(
                 .weight(1f)
         ) {
             SettingsGroupCard(modifier = Modifier.fillMaxSize()) {
-                val listState = rememberLazyListState()
-                val jumpTarget = LocalSettingsJump.current?.target?.entry?.layout
-                LaunchedEffect(jumpTarget) {
-                    if (jumpTarget != null && jumpTarget.name !in expandedSections) expandedSections = expandedSections + jumpTarget.name
-                }
-                // The section list and Home rows depend on the saved layout, so they wait for it; until then a
-                // holder keeps the entry focus and hands it to the first section.
-                var entryPending by remember { mutableStateOf(false) }
-                LaunchedEffect(uiState.structureLoaded) {
-                    if (!uiState.structureLoaded || !entryPending) return@LaunchedEffect
-                    entryPending = false
-                    repeat(LAYOUT_ENTRY_FOCUS_FRAMES) {
-                        withFrameNanos { }
-                        if (runCatching { initialFocusRequester?.requestFocus() == true }.getOrDefault(false)) return@LaunchedEffect
-                    }
-                }
-                if (uiState.structureLoaded) {
-                    SettingsJumpScroll(listState, SettingsCategory.LAYOUT, sections.indexOf(jumpTarget))
-                }
+                val listState = rememberSettingsSearchListState()
                 Box(modifier = Modifier.fillMaxSize()) {
                     LazyColumn(
                         state = listState,

@@ -721,6 +721,18 @@ private suspend fun HomeViewModel.fetchExternalMetaOutcome(item: MetaPreview): E
         ExternalMetaOutcome.Failed
     }
 
+private fun HomeViewModel.prefetchDetailMeta(item: MetaPreview) {
+    if (!backgroundMetaPrefetchedIds.add(item.id)) return
+    // Live TV fork: On Demand / saved cards ask with their matched title's id (none: no request).
+    val lookupId = addonLookupId(item.id) ?: return
+    viewModelScope.launch(Dispatchers.IO) {
+        metaRepository.getMetaFromAllAddons(
+            type = item.apiType,
+            id = lookupId
+        ).first { it !is NetworkResult.Loading }
+    }
+}
+
 internal fun HomeViewModel.onItemFocusPipeline(item: MetaPreview) {
     if (startupGracePeriodActive) {
         deferredEnrichItem = item
@@ -780,13 +792,8 @@ internal fun HomeViewModel.onItemFocusPipeline(item: MetaPreview) {
                 addEnrichedPreview(item.id, enriched)
             }
             if (_enrichingItemId.value == item.id) setEnrichingItemId(null)
-            if (pendingTmdbEnrichItemId != item.id || tmdbEnrichFocusJob?.isActive != true) {
-                pendingTmdbEnrichItemId = item.id
-                tmdbEnrichFocusJob = viewModelScope.launch(Dispatchers.IO) {
-                    delay(HomeViewModel.EXTERNAL_META_PREFETCH_FOCUS_DEBOUNCE_MS)
-                    prefetchFocusedDetails(item, focusSettledAtMs)
-                }
-            }
+            // Still prefetch full meta in background for instant detail screen.
+            prefetchDetailMeta(item)
             return
         }
     }
@@ -819,7 +826,7 @@ internal fun HomeViewModel.onItemFocusPipeline(item: MetaPreview) {
             if (!externalEnrichmentOutstanding(item.id)) {
                 if (_enrichingItemId.value == item.id) setEnrichingItemId(null)
                 // Still prefetch full meta in background for instant detail screen.
-                prefetchFocusedDetails(item, focusSettledAtMs)
+                prefetchDetailMeta(item)
                 return@launch
             }
         }
@@ -1005,44 +1012,9 @@ internal fun HomeViewModel.preloadAdjacentItemPipeline(
             prefetchedExternalMetaIds.add(item.id)
         }
 
-        if (externalMeta != null) {
-            updateCatalogItemWithMeta(item.id, externalMeta)
-        }
-        if (tmdbEnrichment != null) {
-            updateCatalogItemWithTmdb(item.id, tmdbEnrichment)
-        }
-
-        if (tmdbEnrichment == null && externalMeta == null) {
-            addEnrichedPreview(item.id, item)
-        }
-
-        val preview = _enrichedPreviews.value[item.id] ?: findCatalogItemById(item.id) ?: item
-        artworkWarmup.await()
-        if (preview.backdropUrl != initialPreview.backdropUrl || preview.logo != initialPreview.logo) prefetchHeroArtwork(preview, warmDecode)
-
-        // Background prefetch for detail screen cache.
-        delay(DetailsPrefetchRest.remainingMs(launchedAtMs, android.os.SystemClock.elapsedRealtime()))
-        prefetchDetailsMeta(item)
-
-    }
-}
-
-/** Warm the same source order Details uses. Repository TTL and shared requests own
- * reuse; a session-long attempted-id marker must not suppress retries or expired data.
- * Runs in the caller's bounded focus/neighbour job, not a detached ViewModel job.
- */
-private suspend fun HomeViewModel.prefetchFocusedDetails(item: MetaPreview, settledAtMs: Long) {
-    try {
-    if (_uiState.value.homeLayout == HomeLayout.MODERN && currentTmdbSettings.enabled &&
-        currentTmdbSettings.modernHomeEnabled && currentTmdbSettings.useDetails &&
-        (_enrichedPreviews.value[item.id] ?: item).ageRating.isNullOrBlank()) {
-        val id = tmdbService.ensureTmdbId(item.id, item.apiType)
-        if (id != null) {
-            val rating = tmdbMetadataService.fetchHomeAgeRating(id, item.type, currentTmdbSettings.language)
-            if (rating != null) {
-                updateIndexedCatalogItem(item.id) { it.copy(ageRating = rating) }
-                val preview = findCatalogItemById(item.id) ?: _enrichedPreviews.value[item.id]
-                preview?.let { addEnrichedPreview(item.id, it.copy(ageRating = rating)) }
+        } finally {
+            if (pendingAdjacentPrefetchItemId == item.id) {
+                pendingAdjacentPrefetchItemId = null
             }
         }
     }

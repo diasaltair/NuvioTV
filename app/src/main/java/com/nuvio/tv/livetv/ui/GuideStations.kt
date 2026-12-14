@@ -1,6 +1,7 @@
 package com.nuvio.tv.livetv.ui
 
 import com.nuvio.tv.livetv.model.BackupOrder
+import com.nuvio.tv.livetv.model.ChannelPlacement
 import com.nuvio.tv.livetv.model.LiveChannel
 import com.nuvio.tv.livetv.model.LiveTvSettings
 
@@ -12,7 +13,7 @@ class GuideStations private constructor(
 ) {
     fun station(key: String) = stationByFeed[key] ?: key
 
-    internal fun backups(key: String): List<LiveChannel>? = feedsByStation[station(key)]
+    internal fun backups(key: String): List<LiveChannel>? = feedsByStation[station(ChannelPlacement.baseKeyOf(key))]
 
     /** Choose only from this group's eligible feeds. The station stays at its first row position. */
     internal fun rows(channels: List<LiveChannel>): GuideStationRows {
@@ -37,17 +38,21 @@ class GuideStations private constructor(
         private val eventSlot = Regex("""(?:stream|event|match|ppv|live)(?:\s*\d+)?""")
 
         internal fun build(channels: List<LiveChannel>, settings: LiveTvSettings, playlists: List<String>): GuideStations {
+            val matchers = ChannelNameMatchers()
+            val identities = GuideStationIdentities(matchers)
             val byName = LinkedHashMap<String, MutableList<Pair<LiveChannel, GuideStationIdentity>>>()
             for (ch in channels) {
-                val identity = GuideStationIdentity.from(ch) ?: continue
-                if (!eventSlot.matches(identity.name)) byName.getOrPut(identity.name) { ArrayList() }.add(ch to identity)
+                val identity = identities.from(ch) ?: continue
+                if (!matchers.forText(eventSlot, identity.name).matches()) {
+                    byName.getOrPut(identity.name) { ArrayList() }.add(ch to identity)
+                }
             }
             val stationByFeed = HashMap<String, String>()
             val siblings = HashMap<String, List<LiveChannel>>()
             for ((name, candidates) in byName) {
                 if (candidates.size < 2) continue
                 val countries = candidates.mapNotNull { it.second.region }.distinct()
-                val needsGuideId = ambiguousName.matches(name)
+                val needsGuideId = matchers.forText(ambiguousName, name).matches()
                 val sets = candidates.groupBy(
                     keySelector = { (ch, identity) ->
                         val localId = if (needsGuideId) identity.guideId.ifBlank { ch.key } else ""

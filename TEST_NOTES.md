@@ -8,23 +8,30 @@ headings as changes land on dev. Typing in the box uses the box instead and leav
 -->
 
 ## Live TV
-- Pause on streaming (HLS) channels: if the channel stops sending video while you're paused, it now stops trying after about 30 s (a minute and a half on portal channels), and when play reaches the end of what was saved it goes back to live with a message, instead of sitting there loading forever
-- Pause on streaming (HLS) channels saves the quality you were watching instead of always the top one, so it keeps up on slower internet
-- Rewinding all the way back to the oldest part of the pause buffer no longer stutters or stops as old parts are cleared
-- Catch-up no longer gets stuck loading slowly on some providers until the app's data is cleared: one failed replay no longer switches a provider to its slower kind of link for good, and the app keeps trying the faster kind. Each playlist's menu in Settings has a new Catch-up format option (Automatic / Always HLS / Always TS), and switching Prefer HLS for Catch-Up on makes every playlist try HLS again
+- Modern guide: holding Left through earlier catch-up shows now steps back at a steady pace instead of flying to the oldest show.
+- Modern guide: holding Left on a catch-up channel now keeps going back past the start of the day, also when you're looking at an earlier day, as far as the channel's catch-up goes.
+- Modern guide: favourite channels have their star after the name again.
+- Modern guide: "Browse by channel name" (Settings › Live TV) now works: Up/Down move through channel names, Right goes into the shows, Left or Back comes back to the name.
+- Modern guide info panel: the tags sit beside the show name, so descriptions get an extra line.
+- Modern guide: holding OK on a later show now offers Record series and Record new episodes for that show; Channel options opened from a show's menu are about that show, not the one on now.
+- Modern guide: Back while looking at later, earlier or another day's shows goes back to what's on now on that channel; Back again opens the groups.
+- Modern Channels tab: playing a channel from one of your own groups or Favorites no longer blanks the Now / Next and Past shows panel under the video.
+- Modern Channels tab and Past shows: "(New)" in show names now shows as a NEW tag, like the full guide.
+- Modern Past shows: holding OK on a show now moves the highlight into its menu (Watch from the start, Record, Find in Nuvio).
+- Modern Live TV page (Guide and Channels) is now drawn at the same size as On Demand, Recordings, Downloads and Calendar, so its top buttons are no longer bigger. The date and the left/right day arrows are gone from the top of the Modern guide. The guide's rows now always show whole, never cut off at the top or bottom while you scroll up and down.
+- Modern guide: the catch-up mark on a channel's name card now sits inside the card instead of touching its right edge.
+- Modern guide and Sports game page: the pink outline on the highlighted show, and on the first button (Remind me) and tab, is no longer clipped at the edges.
 
 ## Rewind Anytime
 
 ## Recordings
-- Catch-up saves that fail because the drive is full, was removed or can't be written to now show why straight away, instead of disappearing and quietly trying again every half hour
-- Recording optimization: the "Conversion cancelled; original kept" message no longer pops up when a recording is deleted (by you or by the keep-newest / auto-delete rules) with compression off, and finished compression messages show once instead of every time Recordings is opened
-- Recordings row on Home: the top of the screen shows the show's full details (backdrop, logo, description, genres, rating); a recorded show's folder card now shows the show's description
+- Modern Recordings: the Recorded tab's right side is now a details card with a big backdrop, logo, year, rating, runtime and description (from TMDB). Series get Play next / Series options / Backup Channels / Move All / Delete All above the episodes; films get Play / Play from beginning / Move To / Delete. Show rows show the channel logo beside the line under the title.
+- Modern Recordings Series tab: the highlighted series or repeat shows a backdrop card with Recorded episodes / Series options / Stop, tiles for what it records, channel, extra time and backup channels, and a Coming up list.
+- Modern Downloads: a downloaded series now has the same backdrop details card as a movie, with Play / Move To / Remove All above its episodes.
+- Modern Recordings: while something is recording, Up from the list now lands on the Recording now strip's Watch / Stop instead of jumping over it to the tabs.
+
 
 ## Sports
-- Score bar, game card, Game button and goal pop-ups now work on streams from sports add-ons (HighFly, Pengu…) and on channels with no guide when they're opened from a game; a guide-less channel opened from the guide also shows its game when Sports lists it under only one live game
 
 ## Other
-- Downloads: Move To (hold OK on a saved movie or episode) and Move All in a show's folder move downloads to another folder, USB stick or drive, with progress and Stop Moving; checks space and FAT32's 4 GB file limit first; downloads on a stick that isn't plugged in show "Not connected"
-- Downloaded row on Home: the top of the screen now shows the movie or show's backdrop, logo, description and details like other rows
-- Opening a show's folder from the Downloaded or Recordings row on Home: Back from the folder goes straight back to Home
-- Downloads: shows downloaded from add-on sources now use the show's poster on their folder card (not a squeezed episode picture); downloads you already have fix themselves
+- Modern look with a Background colour picked (Live TV display › Background): the page is now nearly black with a soft glow of that colour in the top-left and bottom-right corners, and the boxes are darker with a slight tint of the colour instead of plain grey. Onyx stays black; Match theme is unchanged.

@@ -595,6 +595,7 @@ fun StreamScreen(
                     isLoading = uiState.isLoading,
                     resumeText = resumeText,
                     error = uiState.error,
+                    sourceNotice = uiState.sourceNotice,
                     streams = uiState.filteredStreams,
                     partyFingerprint = viewModel.partyFingerprint,
                     availableAddons = uiState.availableAddons,
@@ -923,6 +924,7 @@ private fun RightStreamSection(
     isLoading: Boolean,
     resumeText: String?,
     error: String?,
+    sourceNotice: Int? = null,
     streams: List<Stream>,
     partyFingerprint: com.nuvio.tv.core.party.PartyFingerprint? = null,
     availableAddons: List<String>,
@@ -1121,8 +1123,61 @@ private fun RightStreamSection(
                             onRetry = onRetry
                         )
                     }
-                    streams.isEmpty() -> {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                }
+
+                // Addon filter chips
+                Box(modifier = Modifier.height(NuvioTheme.spacing.huge)) {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = downloadMode || sourceChips.isNotEmpty() || (!isLoading && availableAddons.isNotEmpty()),
+                        enter = fadeIn(animationSpec = tween(300)),
+                        exit = fadeOut(animationSpec = tween(300))
+                    ) {
+                        AddonFilterChips(
+                            addons = availableAddons,
+                            sourceChips = sourceChips,
+                            selectedAddon = selectedAddonFilter,
+                            isStillFetching = sourceChips.any { it.status == SourceChipStatus.LOADING },
+                            onRefresh = {
+                                userMovedFromFirstResult = false
+                                firstResultFocusAssigned = false
+                                onRefresh()
+                            },
+                            onAddonSelected = { onAddonFilterSelected(it) },
+                            externalFocusRequesters = chipFocusRequesters,
+                            externalOrderedNames = orderedAddonNames,
+                            chipListState = chipListState,
+                            debugTag = "StreamScreen"
+                        )
+                    }
+                }
+
+                if (sourceNotice != null) {
+                    Text(
+                        text = stringResource(sourceNotice),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NuvioTheme.extendedColors.textSecondary,
+                        modifier = Modifier.padding(horizontal = NuvioTheme.spacing.xs, vertical = NuvioTheme.spacing.xs)
+                    )
+                }
+
+                // Streams / loading / error / empty
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    when {
+                        sharedStream == null && isLoading -> {
+                            LoadingState(showAddonLogo = showAddonLogo)
+                        }
+                        sharedStream == null && error != null -> {
+                            ErrorState(
+                                message = error,
+                                onRetry = onRetry
+                            )
+                        }
+                        sharedStream == null && streams.isEmpty() -> {
                             EmptyState(downloadMode)
                             if (pluginFooter != null) {
                                 Box(modifier = Modifier.widthIn(max = 640.dp).padding(horizontal = NuvioTheme.spacing.lg)) {

@@ -2,8 +2,7 @@
 
 package com.nuvio.tv.livetv.sports
 
-import com.nuvio.tv.R
-
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -74,25 +73,25 @@ internal fun guideColor(kind: GuideKind, accent: Color): Color = when (kind) {
  * now, from the guide (null: nothing listed). [m]'s own programme is the listing the game was
  * matched to, when there is one.
  */
-internal fun guideLine(ev: SportsEvent, m: ChannelMatch, onNow: EpgProgram?, now: Long, use24h: Boolean): GuideLine {
+internal fun guideLine(context: Context, ev: SportsEvent, m: ChannelMatch, onNow: EpgProgram?, now: Long, use24h: Boolean): GuideLine {
     val p = m.program
     val nowTitle = onNow?.title?.takeIf { it.isNotBlank() }
     fun differs(a: EpgProgram?, b: EpgProgram?) = a == null || b == null || a.startMs != b.startMs || a.title != b.title
     return when {
-        p != null && now >= p.startMs && now < p.stopMs -> GuideLine(GuideKind.NOW, SportsText.get(R.string.sports_showing_now), p.title.takeIf { it.isNotBlank() })
+        p != null && now >= p.startMs && now < p.stopMs -> GuideLine(GuideKind.NOW, context.getString(com.nuvio.tv.R.string.iptv_sports_guide_showing_now), p.title.takeIf { it.isNotBlank() })
         p != null && p.startMs > now -> {
             val at = formatClock(p.startMs, use24h)
             val onNowTitle = nowTitle?.takeIf { differs(onNow, p) }
             // The game has started but this channel's listing is later: something else is on now.
-            if (ev.state == GameState.LIVE && onNowTitle != null) GuideLine(GuideKind.OTHER, SportsText.get(R.string.sports_other_on_now), SportsText.get(R.string.sports_on_now_listed_at, onNowTitle, at))
-            else GuideLine(GuideKind.LATER, SportsText.get(R.string.sports_shows_at, at), onNowTitle?.let { SportsText.get(R.string.sports_on_now, it) })
+            if (ev.state == GameState.LIVE && onNowTitle != null) GuideLine(GuideKind.OTHER, context.getString(com.nuvio.tv.R.string.iptv_sports_guide_something_else_now), context.getString(com.nuvio.tv.R.string.iptv_sports_guide_on_now_listed_at, onNowTitle, at))
+            else GuideLine(GuideKind.LATER, context.getString(com.nuvio.tv.R.string.iptv_sports_guide_shows_at, at), onNowTitle?.let { context.getString(com.nuvio.tv.R.string.iptv_sports_guide_on_now, it) })
         }
-        p != null -> GuideLine(GuideKind.ENDED, SportsText.get(R.string.sports_listing_ended), nowTitle?.let { SportsText.get(R.string.sports_on_now, it) })
+        p != null -> GuideLine(GuideKind.ENDED, context.getString(com.nuvio.tv.R.string.iptv_sports_guide_listing_ended), nowTitle?.let { context.getString(com.nuvio.tv.R.string.iptv_sports_guide_on_now, it) })
         nowTitle != null -> GuideLine(
             if (ev.state == GameState.LIVE) GuideKind.OTHER else GuideKind.UNKNOWN,
-            SportsText.get(R.string.sports_not_in_guide), SportsText.get(R.string.sports_on_now, nowTitle)
+            context.getString(com.nuvio.tv.R.string.iptv_sports_guide_not_in_guide), context.getString(com.nuvio.tv.R.string.iptv_sports_guide_on_now, nowTitle)
         )
-        else -> GuideLine(GuideKind.UNKNOWN, SportsText.get(R.string.sports_no_guide), null)
+        else -> GuideLine(GuideKind.UNKNOWN, context.getString(com.nuvio.tv.R.string.iptv_sports_network_no_guide_info), null)
     }
 }
 
@@ -159,6 +158,7 @@ internal fun GamesStrip(
 @Composable
 private fun StripCard(ev: SportsEvent, open: Boolean, hideScores: Boolean, use24h: Boolean, modifier: Modifier, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
     val accent = NuvioTheme.colors.Secondary
     val league = SportsCatalog.league(ev.leagueId)
     val sport = league?.sport ?: Sport.OTHER
@@ -187,7 +187,7 @@ private fun StripCard(ev: SportsEvent, open: Boolean, hideScores: Boolean, use24
         Row(verticalAlignment = Alignment.CenterVertically) {
             LiveText(league?.name ?: "", color = SportsLook.Dim, size = 9.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
             val live = ev.state == GameState.LIVE
-            val status = cornerStatus(ev, use24h, hideScores)
+            val status = cornerStatus(context, ev, use24h, hideScores)
             LiveText(
                 if (live) "● $status" else status,
                 color = if (live) SportsLook.Live else Color(0xFFC9CCD6), size = 9.sp, weight = FontWeight.Black
@@ -227,7 +227,7 @@ internal fun GameTabButton(text: String, selected: Boolean, modifier: Modifier =
             .clip(shape)
             .background(
                 when {
-                    selected -> Color.White
+                    selected -> NuvioTheme.colors.Secondary
                     focused -> SportsLook.CardRaised
                     else -> SportsLook.Card
                 }
@@ -237,7 +237,7 @@ internal fun GameTabButton(text: String, selected: Boolean, modifier: Modifier =
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onSelect() }
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
-        color = if (selected) SportsLook.Ink else Color.White,
+        color = if (selected) NuvioTheme.colors.OnSecondary else Color.White,
         size = 12.sp, weight = FontWeight.ExtraBold
     )
 }
@@ -263,6 +263,7 @@ internal fun GameChannelsDialog(
 ) {
     val ev = game.event
     val league = SportsCatalog.league(ev.leagueId)
+    val context = androidx.compose.ui.platform.LocalContext.current
     val sides = ev.ordered(league?.sport ?: Sport.OTHER)
     val first = remember { FocusRequester() }
     // One row per channel: its other copies (HD, SD) folded in, as on the game page.
@@ -290,12 +291,12 @@ internal fun GameChannelsDialog(
             size = 18.sp, weight = FontWeight.Bold
         )
         LiveText(
-            listOfNotNull(league?.name, cornerStatus(ev, use24h, hideScores = true), SportsText.get(R.string.sports_choose_channel_lower)).joinToString("  ·  "),
+            listOfNotNull(league?.name, cornerStatus(context, ev, use24h, hideScores = true), androidx.compose.ui.res.stringResource(com.nuvio.tv.R.string.iptv_sports_choose_channel)).joinToString("  ·  "),
             color = SportsLook.Dim, size = 12.sp
         )
         Spacer(Modifier.height(10.dp))
         if (rows.isEmpty()) {
-            LiveText(SportsText.get(R.string.sports_none_show_game), color = SportsLook.Dim, size = 13.sp)
+            LiveText(androidx.compose.ui.res.stringResource(com.nuvio.tv.R.string.iptv_sports_no_channels_show_game), color = SportsLook.Dim, size = 13.sp)
             return@SportsDialog
         }
         androidx.compose.foundation.lazy.LazyColumn(
@@ -319,7 +320,7 @@ internal fun GameChannelsDialog(
                         LiveText("${sec.channels.size}", color = SportsLook.Dim, size = 10.sp)
                     }
                 }
-                val guide = if (m.channel.sourceId == SportsAddonSource.SOURCE_ID) null else guideLine(ev, m, onNow(m.channel.key), now, use24h)
+                val guide = if (m.channel.sourceId == SportsAddonSource.SOURCE_ID) null else guideLine(context, ev, m, onNow(m.channel.key), now, use24h)
                 Row(
                     Modifier.fillMaxWidth().sportsFrame(false, accent = NuvioTheme.colors.Secondary, radius = 12.dp)
                         .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -334,13 +335,13 @@ internal fun GameChannelsDialog(
                             }
                         }
                         if (guide != null) GuideLineText(guide, modifier = Modifier.padding(top = 2.dp))
-                        else if (m.channel.sourceId == SportsAddonSource.SOURCE_ID) LiveText(SportsText.get(R.string.sports_addon_stream, m.channel.sourceName), color = SportsLook.Dim, size = 10.sp)
-                        else if (!m.sure) LiveText(SportsText.get(R.string.sports_might_show), color = SportsLook.Dim, size = 10.sp)
+                        else if (m.channel.sourceId == SportsAddonSource.SOURCE_ID) LiveText(androidx.compose.ui.res.stringResource(com.nuvio.tv.R.string.iptv_sports_addon_stream_source, m.channel.sourceName), color = SportsLook.Dim, size = 10.sp)
+                        else if (!m.sure) LiveText(androidx.compose.ui.res.stringResource(com.nuvio.tv.R.string.iptv_sports_might_be_showing), color = SportsLook.Dim, size = 10.sp)
                     }
                     Spacer(Modifier.width(8.dp))
-                    SportsAction(SportsText.get(R.string.sports_watch), modifier = if (i == 0) Modifier.focusRequester(first) else Modifier) { onWatch(m) }
+                    SportsAction("▶  " + androidx.compose.ui.res.stringResource(com.nuvio.tv.R.string.iptv_rec_watch), modifier = if (i == 0) Modifier.focusRequester(first) else Modifier) { onWatch(m) }
                     Spacer(Modifier.width(6.dp))
-                    SportsAction(SportsText.get(R.string.sports_multiview_btn)) { onMultiview(m) }
+                    SportsAction("▦  " + androidx.compose.ui.res.stringResource(com.nuvio.tv.R.string.iptv_sports_multiview)) { onMultiview(m) }
                 }
                 }
             }

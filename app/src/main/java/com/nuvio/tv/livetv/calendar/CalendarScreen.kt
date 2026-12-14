@@ -1,5 +1,6 @@
 package com.nuvio.tv.livetv.calendar
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
@@ -70,18 +71,22 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nuvio.tv.R
 import com.nuvio.tv.livetv.record.LiveTvNotice
 import com.nuvio.tv.livetv.sports.SportsLook
 import com.nuvio.tv.livetv.sports.bandColor
 import com.nuvio.tv.livetv.ui.LIVE_RED
 import com.nuvio.tv.livetv.ui.LiveFocusRow
 import com.nuvio.tv.livetv.ui.LiveTag
+import com.nuvio.tv.livetv.ui.ModernLook
 import com.nuvio.tv.livetv.ui.LiveText
 import com.nuvio.tv.livetv.ui.focusedTextColor
 import com.nuvio.tv.livetv.ui.formatClock
@@ -120,7 +125,7 @@ private val LocalAtHome = staticCompositionLocalOf<() -> Unit> { {} }
 
 /** Marks the card Back returns to. */
 @Composable
-private fun Modifier.homeMark(): Modifier {
+internal fun Modifier.homeMark(): Modifier {
     val mark = LocalAtHome.current
     return this.onFocusChanged { if (it.isFocused) mark() }
 }
@@ -134,7 +139,7 @@ private val LocalCardFocus = staticCompositionLocalOf<CardFocus?> { null }
 
 /** Marks a card (or a day in the month) by [key], so the highlight can come back to it. */
 @Composable
-private fun Modifier.cardFocus(key: String): Modifier {
+internal fun Modifier.cardFocus(key: String): Modifier {
     val cf = LocalCardFocus.current ?: return this
     return this.focusRequester(cf.requester(key)).onFocusChanged { if (it.isFocused) cf.onFocused(key) }
 }
@@ -143,7 +148,7 @@ private fun Modifier.cardFocus(key: String): Modifier {
  * Focus can't leave this row ([right]) or column ([down]) that way: at the end of a row, Right
  * stays put instead of jumping to a card in another row (or up to the buttons).
  */
-private fun Modifier.keepFocusIn(right: Boolean = false, down: Boolean = false): Modifier =
+internal fun Modifier.keepFocusIn(right: Boolean = false, down: Boolean = false): Modifier =
     this.focusProperties {
         onExit = {
             val d = requestedFocusDirection
@@ -177,10 +182,12 @@ fun CalendarScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val airing by viewModel.airing.collectAsStateWithLifecycle()
     val follows by viewModel.follows.collectAsStateWithLifecycle()
+    val following by viewModel.following.collectAsStateWithLifecycle()
     val hidden by viewModel.hidden.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val use24h by viewModel.use24h.collectAsStateWithLifecycle()
     val now by viewModel.now.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     // Anything Live TV changes (recordings, plans, reminders, picks) redraws the badges and menus.
     viewModel.schedules.collectAsStateWithLifecycle().value
     viewModel.channelPicks.collectAsStateWithLifecycle().value
@@ -214,7 +221,7 @@ fun CalendarScreen(
     val restoreKey = remember { lastCard }
     var options by remember { mutableStateOf<CalendarEntry?>(null) }
     var liveCard by remember { mutableStateOf<CalendarEntry?>(null) }
-    var followOptions by remember { mutableStateOf<CalendarFollow?>(null) }
+    var followOptions by remember { mutableStateOf<CalendarFollowing?>(null) }
     var picker by remember { mutableStateOf<Pair<CalendarEntry, Boolean>?>(null) }
     var channelFor by remember { mutableStateOf<CalendarEntry?>(null) }
     val firstItem = remember { FocusRequester() }
@@ -266,9 +273,9 @@ fun CalendarScreen(
         mine.firstOrNull { whenOf(it) > now }?.let { return it }
         if (!f.isAiring) mine.lastOrNull { whenOf(it) <= now }?.let { return it }
         val note = when {
-            f.isAiring -> "On ${f.channelName ?: "TV"} · ${dayWord(java.time.Instant.ofEpochMilli(f.startMs).atZone(ZoneId.systemDefault()).toLocalDate(), today)} ${formatClock(f.startMs, use24h)}"
-            f.type == "movie" -> "Waiting to come out"
-            else -> "Nothing announced yet"
+            f.isAiring -> context.getString(R.string.iptv_calendar_on_channel, f.channelName ?: "TV", dayWord(context, java.time.Instant.ofEpochMilli(f.startMs).atZone(ZoneId.systemDefault()).toLocalDate(), today), formatClock(f.startMs, use24h))
+            f.type == "movie" -> context.getString(R.string.iptv_calendar_waiting_to_come_out)
+            else -> context.getString(R.string.iptv_calendar_nothing_announced_yet)
         }
         return CalendarEntry(
             key = "follow|" + f.id, kind = if (f.type == "movie") CalendarKind.MOVIE else CalendarKind.EPISODE,
@@ -277,7 +284,7 @@ fun CalendarScreen(
         )
     }
     fun isPlainFollow(e: CalendarEntry) = e.key.startsWith("follow|")
-    val followRows = if (tab == CalTab.FOLLOWING) follows.distinctBy { it.id }.map { it to followEntry(it) } else emptyList()
+    val followRows = if (tab == CalTab.FOLLOWING) following.map { it.follow to followEntry(it.follow) } else emptyList()
     // The entry shown big at the top: the one highlighted, else the next thing coming.
     val hero = if (tab == CalTab.FOLLOWING) (followRows.firstOrNull { "follow|" + it.first.id == heroKey } ?: followRows.firstOrNull())?.second
         else pool.firstOrNull { it.key == heroKey } ?: pool.firstOrNull()
@@ -347,7 +354,7 @@ fun CalendarScreen(
         return (list.drop(i + 1) + list.take(i).reversed()).firstOrNull { it.contentId != e.contentId }?.key
     }
     fun playRecording(e: CalendarEntry, id: String) {
-        val (url, title) = viewModel.recordingToPlay(id) ?: run { LiveTvNotice.show("That recording isn't there any more"); return }
+        val (url, title) = viewModel.recordingToPlay(id) ?: run { LiveTvNotice.show(context.getString(R.string.iptv_calendar_recording_gone)); return }
         onPlayRecording(url, title, e.poster, id)
     }
     fun handlers(e: CalendarEntry, close: () -> Unit): LiveMenuHandlers {
@@ -359,7 +366,7 @@ fun CalendarScreen(
                 close()
                 val replay = channels(e).firstOrNull { it.catchup && it.startMs <= now }
                 if (replay != null && viewModel.watchFromStart(e, replay)) onOpenLive()
-                else LiveTvNotice.show("This channel can't replay it from the start")
+                else LiveTvNotice.show(context.getString(R.string.iptv_calendar_no_replay_from_start))
             },
             record = { close(); act(e, record = true) },
             series = { close(); viewModel.toggleSeries(e) },
@@ -373,18 +380,185 @@ fun CalendarScreen(
         )
     }
     fun liveList(e: CalendarEntry, close: () -> Unit): List<MenuAction> = liveActions(
-        e, viewModel.status(e), channels(e), viewModel.repo.bestHit(e), now, use24h,
+        context, e, viewModel.status(e), channels(e), viewModel.repo.bestHit(e), now, use24h,
         viewModel.repo.canWaitForGuide(e), handlers(e, close)
     )
 
     Box(Modifier.fillMaxSize().guideBackdrop(settings.guideBackdrop).onFocusChanged { screenFocused = it.hasFocus }) {
+        if (ModernLook.on) {
+            var gear by remember { mutableStateOf(false) }
+            var dayDrawer by remember { mutableStateOf<Pair<LocalDate, List<CalendarEntry>>?>(null) }
+            val statusOf: (CalendarEntry) -> CalendarLiveStatus = { viewModel.status(it) }
+            val openIt: (CalendarEntry) -> Unit = ::open
+            @Composable fun rowFor(e: CalendarEntry): MuiCalRow = muiRow(e, statusOf(e), use24h, onOpen = { openIt(e) }, onLong = { options = e })
+            val mine = tab == CalTab.UPCOMING || tab == CalTab.RECENT
+            val clock = formatClock(now, use24h)
+            val note = when {
+                state.loading -> state.progress?.let { (a, b) -> stringResource(R.string.iptv_calendar_looking_up_progress, a, b) } ?: stringResource(R.string.iptv_calendar_looking_up)
+                tab == CalTab.FOLLOWING -> stringResource(R.string.iptv_calendar_followed_count, following.size, following.count { it.bell })
+                else -> null
+            }
+            fun toggleKind(k: CalKind) { kind = if (kind == k) CalKind.ALL else k }
+            val filters = when (tab) {
+                CalTab.UPCOMING, CalTab.RECENT -> buildList {
+                    add(MuiCalFilter(stringResource(R.string.trakt_stat_shows), kind == CalKind.SHOWS) { toggleKind(CalKind.SHOWS) })
+                    add(MuiCalFilter(stringResource(R.string.type_movies), kind == CalKind.MOVIES) { toggleKind(CalKind.MOVIES) })
+                    add(MuiCalFilter(stringResource(R.string.mui_live_tv), kind == CalKind.ON_TV) { toggleKind(CalKind.ON_TV) })
+                    if (kind == CalKind.SPORTS || all.any { it.kind == CalendarKind.GAME }) add(MuiCalFilter(stringResource(R.string.iptv_player_games), kind == CalKind.SPORTS) { toggleKind(CalKind.SPORTS) })
+                }
+                CalTab.AIRING -> listOf(
+                    MuiCalFilter(stringResource(R.string.iptv_calendar_prime_time), airFilter == AirFilter.PRIME) { airFilter = if (airFilter == AirFilter.PRIME) AirFilter.ALL else AirFilter.PRIME },
+                    MuiCalFilter(stringResource(R.string.collections_editor_emoji_category_streaming), airFilter == AirFilter.STREAMING) { airFilter = if (airFilter == AirFilter.STREAMING) AirFilter.ALL else AirFilter.STREAMING },
+                    MuiCalFilter(stringResource(R.string.iptv_calendar_following), airFilter == AirFilter.FOLLOWING) { airFilter = if (airFilter == AirFilter.FOLLOWING) AirFilter.ALL else AirFilter.FOLLOWING },
+                )
+                else -> emptyList()
+            }
+            val tabItems = listOfNotNull(
+                MuiCalTabItem(stringResource(R.string.calendar_upcoming), tab == CalTab.UPCOMING, if (tab == CalTab.UPCOMING) tabFocus else null) { tab = CalTab.UPCOMING; heroKey = null },
+                MuiCalTabItem(stringResource(R.string.iptv_calendar_recently_aired), tab == CalTab.RECENT, if (tab == CalTab.RECENT) tabFocus else null) { tab = CalTab.RECENT; heroKey = null }
+                    .takeIf { !grid },
+                MuiCalTabItem(stringResource(R.string.iptv_calendar_airing_today), tab == CalTab.AIRING, if (tab == CalTab.AIRING) tabFocus else null) { tab = CalTab.AIRING; heroKey = null },
+                MuiCalTabItem(stringResource(R.string.iptv_calendar_following), tab == CalTab.FOLLOWING, if (tab == CalTab.FOLLOWING) tabFocus else null) { tab = CalTab.FOLLOWING },
+                MuiCalTabItem(stringResource(R.string.trakt_unaired_hidden), tab == CalTab.HIDDEN, if (tab == CalTab.HIDDEN) tabFocus else null) { tab = CalTab.HIDDEN }
+                    .takeIf { hidden.isNotEmpty() || tab == CalTab.HIDDEN },
+            )
+            com.nuvio.tv.livetv.mui.MuiTheme { com.nuvio.tv.livetv.mui.MuiScale(1280f) {
+                MuiCalendarChrome(
+                    viewsShown = mine, view = view,
+                    onView = { v -> viewModel.setView(v); heroKey = null; if (v != "LIST") tab = CalTab.UPCOMING },
+                    filters = filters, tabs = tabItems, clock = clock, note = note,
+                    onSettings = { gear = true }, viewFocus = viewFocus,
+                ) {
+                    Box(
+                        Modifier.fillMaxSize().onFocusChanged { inContent = it.hasFocus }
+                            .onPreviewKeyEvent { k ->
+                                if (k.type == KeyEventType.KeyDown) {
+                                    when (k.nativeKeyEvent.keyCode) {
+                                        android.view.KeyEvent.KEYCODE_DPAD_DOWN, android.view.KeyEvent.KEYCODE_DPAD_UP,
+                                        android.view.KeyEvent.KEYCODE_DPAD_LEFT, android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> atHome = false
+                                    }
+                                }
+                                false
+                            }
+                    ) { CompositionLocalProvider(LocalAtHome provides { atHome = true }, LocalCardFocus provides cardFocuses) {
+                        when (tab) {
+                            CalTab.UPCOMING, CalTab.RECENT -> when {
+                                view == "MONTH" -> MuiMonth(filtered, use24h, firstItem, resetKey, restoreKey, statusOf) { d, l -> dayDrawer = d to l }
+                                view == "WEEK" -> MuiWeek(filtered, use24h, firstItem, resetKey, restoreKey, statusOf, ::open) { options = it }
+                                pool.isEmpty() && state.problem != null && state.entries.isEmpty() -> MuiCalEmpty(
+                                    stringResource(R.string.iptv_calendar_check_connection), stringResource(R.string.iptv_calendar_load_failed),
+                                    stringResource(R.string.action_retry), firstItem
+                                ) { viewModel.refresh() }
+                                pool.isEmpty() -> {
+                                    val text = when {
+                                        state.loading && state.entries.isEmpty() -> stringResource(R.string.iptv_calendar_looking_up)
+                                        state.showCount == 0 -> stringResource(R.string.iptv_calendar_empty_nothing_yet)
+                                        kind == CalKind.ON_TV -> stringResource(R.string.iptv_calendar_empty_none_in_guide)
+                                        tab == CalTab.UPCOMING -> stringResource(R.string.iptv_calendar_empty_nothing_coming)
+                                        settings.calendarHideWatched -> stringResource(R.string.iptv_calendar_all_caught_up)
+                                        else -> stringResource(R.string.iptv_calendar_empty_nothing_aired)
+                                    }
+                                    if ((state.loading && state.entries.isEmpty()) || tab == CalTab.RECENT) MuiCalEmpty(text)
+                                    else MuiCalEmpty(text, null, stringResource(R.string.iptv_calendar_see_airing_today), firstItem) { tab = CalTab.AIRING; heroKey = null }
+                                }
+                                else -> MuiAgenda(pool, tab == CalTab.RECENT, use24h, firstItem, resetKey, restoreKey, statusOf, ::open) { options = it }
+                            }
+                            CalTab.AIRING -> when {
+                                airing.problem != null && airing.entries.isEmpty() -> MuiCalEmpty(
+                                    airing.problem!!, stringResource(R.string.iptv_calendar_load_today_failed),
+                                    stringResource(R.string.action_retry), firstItem
+                                ) { viewModel.loadAiring(force = true) }
+                                airing.entries.isEmpty() ->
+                                    if (airing.loading) MuiCalEmpty(stringResource(R.string.iptv_calendar_getting_today))
+                                    else MuiCalEmpty(stringResource(R.string.iptv_calendar_no_new_today), null, stringResource(R.string.cd_refresh), firstItem) { viewModel.loadAiring(force = true) }
+                                airingShown.isEmpty() -> MuiCalEmpty(stringResource(R.string.iptv_calendar_nothing_with_filter))
+                                else -> MuiCalList(
+                                    listOf(MuiCalSection(null, airingShown.distinctBy { it.key }.map { rowFor(it) })),
+                                    firstItem, resetKey, restoreKey
+                                )
+                            }
+                            CalTab.FOLLOWING -> {
+                                if (following.isEmpty()) MuiCalEmpty(
+                                    stringResource(R.string.iptv_calendar_following_empty_note),
+                                    if (state.loading) stringResource(R.string.iptv_calendar_looking_up) else stringResource(R.string.iptv_calendar_nothing_followed),
+                                    stringResource(R.string.iptv_calendar_see_airing_today), firstItem
+                                ) { tab = CalTab.AIRING; heroKey = null }
+                                else MuiCalList(
+                                    listOf(MuiCalSection(null, following.map { fw ->
+                                        val f = fw.follow
+                                        val fe = followEntry(f)
+                                        val plain = isPlainFollow(fe)
+                                        val base = if (plain) null else statusOf(fe)
+                                        MuiCalRow(
+                                            key = "follow|" + f.id, time = null, poster = f.poster, title = f.name,
+                                            subtitle = if (plain) fe.note else entryLine(fe, use24h),
+                                            tag = if (f.type == "movie") stringResource(R.string.type_movie).uppercase() else stringResource(R.string.iptv_fix_match_show).uppercase(),
+                                            badge = when {
+                                                base != null && (base.recording || base.series) -> stringResource(R.string.iptv_gear_recording)
+                                                fw.bell -> stringResource(R.string.iptv_guide_reminder_set)
+                                                else -> null
+                                            },
+                                            badgeRed = base != null && (base.recording || base.series),
+                                            onOpen = {
+                                                if (f.id.startsWith("tvmaze:")) followOptions = fw
+                                                else if (!f.isAiring) onOpenDetail(f.id, f.type, f.addonBaseUrl, null, null)
+                                                else f.imdbId?.let { onOpenDetail(it, "movie", null, null, null) }
+                                            },
+                                            onLong = { followOptions = fw },
+                                        )
+                                    })),
+                                    firstItem, resetKey, restoreKey
+                                )
+                            }
+                            CalTab.HIDDEN -> {
+                                if (hidden.isEmpty()) MuiCalEmpty(stringResource(R.string.iptv_calendar_no_hidden_shows))
+                                else MuiCalList(
+                                    listOf(MuiCalSection(null, hidden.distinctBy { it.id }.map { h ->
+                                        MuiCalRow(
+                                            key = "hidden|" + h.id, time = null, poster = null, title = h.name.ifBlank { h.id },
+                                            subtitle = stringResource(R.string.iptv_calendar_show_again_hint), tag = null,
+                                            onOpen = { viewModel.unhide(h); focusAfterRemoving(null) }, onLong = {},
+                                        )
+                                    })),
+                                    firstItem, resetKey, restoreKey
+                                )
+                            }
+                        }
+                    } }
+                }
+                if (gear) {
+                    val closeGear = { gear = false }
+                    com.nuvio.tv.livetv.mui.MuiMenu(
+                        title = stringResource(R.string.mui_cal_settings),
+                        items = listOf(
+                            com.nuvio.tv.livetv.mui.MuiItem(stringResource(R.string.iptv_settings_opens_in), header = true),
+                            com.nuvio.tv.livetv.mui.MuiItem(stringResource(R.string.iptv_settings_live_tv_options), selected = settings.calendarOkAction != "PAGE") { viewModel.setOkAction("LIVE") },
+                            com.nuvio.tv.livetv.mui.MuiItem(stringResource(R.string.iptv_calendar_show_page), selected = settings.calendarOkAction == "PAGE") { viewModel.setOkAction("PAGE") },
+                            com.nuvio.tv.livetv.mui.MuiItem(stringResource(R.string.iptv_calendar_unwatched_only), selected = settings.calendarHideWatched) { viewModel.setHideWatched(!settings.calendarHideWatched); heroKey = null },
+                            com.nuvio.tv.livetv.mui.MuiItem(stringResource(R.string.iptv_calendar_news_talk_shows), selected = !settings.calendarSkipNewsTalk) { viewModel.setSkipNewsTalk(!settings.calendarSkipNewsTalk) },
+                        ),
+                        onClose = closeGear,
+                    )
+                }
+                dayDrawer?.let { (d, list) ->
+                    com.nuvio.tv.livetv.mui.MuiMenu(
+                        title = dayWord(context, d, today),
+                        subtitle = d.format(DateTimeFormatter.ofPattern("EEEE d MMMM")),
+                        items = list.map { e ->
+                            com.nuvio.tv.livetv.mui.MuiItem(e.title, hint = entryLine(e, use24h)) { dayDrawer = null; openIt(e) }
+                        },
+                        onClose = { dayDrawer = null },
+                    )
+                }
+            } }
+        } else {
         val showHero = when (tab) {
             CalTab.UPCOMING, CalTab.RECENT -> !grid
             CalTab.AIRING -> true
-            CalTab.FOLLOWING -> follows.isNotEmpty()
+            CalTab.FOLLOWING -> following.isNotEmpty()
             else -> false
         }
-        if (showHero) HeroBackdrop(hero)
+        if (showHero) HeroBackdrop(hero, use24h)
         Column(Modifier.fillMaxSize()) {
             // ---------------------------------------------------------------- the big picture
             if (showHero) {
@@ -400,16 +574,16 @@ fun CalendarScreen(
                 Spacer(Modifier.height(24.dp))
                 Row(Modifier.padding(start = 64.dp, end = 40.dp), verticalAlignment = Alignment.CenterVertically) {
                     LiveText(
-                        when (tab) { CalTab.FOLLOWING -> "Following"; CalTab.HIDDEN -> "Hidden shows"; else -> "Calendar" },
+                        when (tab) { CalTab.FOLLOWING -> stringResource(R.string.iptv_calendar_following); CalTab.HIDDEN -> stringResource(R.string.iptv_calendar_hidden_shows); else -> stringResource(R.string.calendar_title) },
                         size = 28.sp, weight = FontWeight.ExtraBold
                     )
                     Spacer(Modifier.width(14.dp))
                     LiveText(
                         when {
-                            tab == CalTab.FOLLOWING -> "${follows.distinctBy { it.id }.size} with the bell on"
-                            tab == CalTab.HIDDEN -> "Left off your Calendar"
-                            state.loading -> state.progress?.let { (a, b) -> "Looking up your shows… $a of $b" } ?: "Looking up your shows…"
-                            else -> "Times in your time zone"
+                            tab == CalTab.FOLLOWING -> stringResource(R.string.iptv_calendar_followed_count, following.size, following.count { it.bell })
+                            tab == CalTab.HIDDEN -> stringResource(R.string.iptv_calendar_left_off)
+                            state.loading -> state.progress?.let { (a, b) -> stringResource(R.string.iptv_calendar_looking_up_progress, a, b) } ?: stringResource(R.string.iptv_calendar_looking_up)
+                            else -> stringResource(R.string.iptv_calendar_times_in_zone)
                         },
                         size = 13.sp, color = NuvioTheme.colors.TextSecondary
                     )
@@ -425,14 +599,14 @@ fun CalendarScreen(
                 fun tabMod(on: Boolean) = if (on) Modifier.focusRequester(tabFocus) else Modifier
                 if (grid) {
                     val mine = tab == CalTab.UPCOMING || tab == CalTab.RECENT
-                    TabPill("My calendar", mine, tabMod(mine)) { tab = CalTab.UPCOMING }
+                    TabPill(stringResource(R.string.iptv_calendar_my_calendar), mine, tabMod(mine)) { tab = CalTab.UPCOMING }
                 } else {
-                    TabPill("Upcoming", tab == CalTab.UPCOMING, tabMod(tab == CalTab.UPCOMING)) { tab = CalTab.UPCOMING; heroKey = null }
-                    TabPill("Recently aired", tab == CalTab.RECENT, tabMod(tab == CalTab.RECENT)) { tab = CalTab.RECENT; heroKey = null }
+                    TabPill(stringResource(R.string.calendar_upcoming), tab == CalTab.UPCOMING, tabMod(tab == CalTab.UPCOMING)) { tab = CalTab.UPCOMING; heroKey = null }
+                    TabPill(stringResource(R.string.iptv_calendar_recently_aired), tab == CalTab.RECENT, tabMod(tab == CalTab.RECENT)) { tab = CalTab.RECENT; heroKey = null }
                 }
-                TabPill("Airing today", tab == CalTab.AIRING, tabMod(tab == CalTab.AIRING)) { tab = CalTab.AIRING; heroKey = null }
-                TabPill("Following", tab == CalTab.FOLLOWING, tabMod(tab == CalTab.FOLLOWING)) { tab = CalTab.FOLLOWING }
-                if (hidden.isNotEmpty() || tab == CalTab.HIDDEN) TabPill("Hidden", tab == CalTab.HIDDEN, tabMod(tab == CalTab.HIDDEN)) { tab = CalTab.HIDDEN }
+                TabPill(stringResource(R.string.iptv_calendar_airing_today), tab == CalTab.AIRING, tabMod(tab == CalTab.AIRING)) { tab = CalTab.AIRING; heroKey = null }
+                TabPill(stringResource(R.string.iptv_calendar_following), tab == CalTab.FOLLOWING, tabMod(tab == CalTab.FOLLOWING)) { tab = CalTab.FOLLOWING }
+                if (hidden.isNotEmpty() || tab == CalTab.HIDDEN) TabPill(stringResource(R.string.trakt_unaired_hidden), tab == CalTab.HIDDEN, tabMod(tab == CalTab.HIDDEN)) { tab = CalTab.HIDDEN }
                 Spacer(Modifier.weight(1f))
                 val hasFilters = tab == CalTab.UPCOMING || tab == CalTab.RECENT || tab == CalTab.AIRING
                 // Down from the buttons on the right: the end of the filter row under them (not
@@ -440,7 +614,7 @@ fun CalendarScreen(
                 val downToFilters = if (hasFilters) Modifier.focusProperties { down = filterEnd } else Modifier
                 if (tab == CalTab.UPCOMING || tab == CalTab.RECENT) {
                     Segmented(
-                        listOf("LIST" to "List", "WEEK" to "Week", "MONTH" to "Month"), view,
+                        listOf("LIST" to stringResource(R.string.calendar_view_agenda), "WEEK" to stringResource(R.string.iptv_calendar_view_week), "MONTH" to stringResource(R.string.calendar_view_month)), view,
                         selectedModifier = Modifier.focusRequester(viewFocus),
                         modifier = downToFilters
                     ) { v ->
@@ -470,24 +644,24 @@ fun CalendarScreen(
                     when (tab) {
                         CalTab.UPCOMING, CalTab.RECENT -> {
                             val switchShown = tab == CalTab.RECENT && !grid
-                            Pill("All", kind == CalKind.ALL, quiet = true) { kind = CalKind.ALL; heroKey = null }
-                            Pill("Shows", kind == CalKind.SHOWS, quiet = true) { kind = CalKind.SHOWS; heroKey = null }
-                            Pill("Movies", kind == CalKind.MOVIES, quiet = true) { kind = CalKind.MOVIES; heroKey = null }
-                            if (kind == CalKind.SPORTS || all.any { it.kind == CalendarKind.GAME }) Pill("Sports", kind == CalKind.SPORTS, quiet = true) { kind = CalKind.SPORTS; heroKey = null }
-                            Pill("On my TV", kind == CalKind.ON_TV, if (switchShown) Modifier else endMod, quiet = true) { kind = CalKind.ON_TV; heroKey = null }
+                            Pill(stringResource(R.string.stream_filter_all), kind == CalKind.ALL, quiet = true) { kind = CalKind.ALL; heroKey = null }
+                            Pill(stringResource(R.string.trakt_stat_shows), kind == CalKind.SHOWS, quiet = true) { kind = CalKind.SHOWS; heroKey = null }
+                            Pill(stringResource(R.string.type_movies), kind == CalKind.MOVIES, quiet = true) { kind = CalKind.MOVIES; heroKey = null }
+                            if (kind == CalKind.SPORTS || all.any { it.kind == CalendarKind.GAME }) Pill(stringResource(R.string.home_rows_type_sports), kind == CalKind.SPORTS, quiet = true) { kind = CalKind.SPORTS; heroKey = null }
+                            Pill(stringResource(R.string.iptv_calendar_on_my_tv), kind == CalKind.ON_TV, if (switchShown) Modifier else endMod, quiet = true) { kind = CalKind.ON_TV; heroKey = null }
                             if (switchShown) {
                                 Divider()
-                                SwitchPill("Unwatched only", settings.calendarHideWatched, endMod) { viewModel.setHideWatched(!settings.calendarHideWatched); heroKey = null }
+                                SwitchPill(stringResource(R.string.iptv_calendar_unwatched_only), settings.calendarHideWatched, endMod) { viewModel.setHideWatched(!settings.calendarHideWatched); heroKey = null }
                             }
                         }
                         CalTab.AIRING -> {
-                            Pill("All", airFilter == AirFilter.ALL, quiet = true) { airFilter = AirFilter.ALL; heroKey = null }
-                            Pill("Prime time", airFilter == AirFilter.PRIME, quiet = true) { airFilter = AirFilter.PRIME; heroKey = null }
-                            Pill("Streaming", airFilter == AirFilter.STREAMING, quiet = true) { airFilter = AirFilter.STREAMING; heroKey = null }
-                            Pill("Following", airFilter == AirFilter.FOLLOWING, quiet = true) { airFilter = AirFilter.FOLLOWING; heroKey = null }
+                            Pill(stringResource(R.string.stream_filter_all), airFilter == AirFilter.ALL, quiet = true) { airFilter = AirFilter.ALL; heroKey = null }
+                            Pill(stringResource(R.string.iptv_calendar_prime_time), airFilter == AirFilter.PRIME, quiet = true) { airFilter = AirFilter.PRIME; heroKey = null }
+                            Pill(stringResource(R.string.collections_editor_emoji_category_streaming), airFilter == AirFilter.STREAMING, quiet = true) { airFilter = AirFilter.STREAMING; heroKey = null }
+                            Pill(stringResource(R.string.iptv_calendar_following), airFilter == AirFilter.FOLLOWING, quiet = true) { airFilter = AirFilter.FOLLOWING; heroKey = null }
                             Divider()
                             // A switch, not a filter: news and talk shows in the list, or left out.
-                            SwitchPill("News & talk shows", !settings.calendarSkipNewsTalk, endMod) { viewModel.setSkipNewsTalk(!settings.calendarSkipNewsTalk) }
+                            SwitchPill(stringResource(R.string.iptv_calendar_news_talk_shows), !settings.calendarSkipNewsTalk, endMod) { viewModel.setSkipNewsTalk(!settings.calendarSkipNewsTalk) }
                         }
                         else -> Unit
                     }
@@ -523,22 +697,22 @@ fun CalendarScreen(
                             status = status, onOpen = ::open, onOptions = { options = it }
                         )
                         pool.isEmpty() && state.problem != null && state.entries.isEmpty() -> EmptyNote(
-                            text = "Check your connection and try again.",
-                            headline = "Couldn't load the calendar",
-                            action = "Retry", actionFocus = firstItem, onAction = { viewModel.refresh() }
+                            text = stringResource(R.string.iptv_calendar_check_connection),
+                            headline = stringResource(R.string.iptv_calendar_load_failed),
+                            action = stringResource(R.string.action_retry), actionFocus = firstItem, onAction = { viewModel.refresh() }
                         )
                         pool.isEmpty() -> {
                             val text = when {
-                                state.loading && state.entries.isEmpty() -> "Looking up your shows…"
-                                state.showCount == 0 -> "Nothing here yet. Shows you watch, your Library and shows you ring the bell on show up here with their new episodes."
-                                kind == CalKind.ON_TV -> "None of your shows are in your Live TV guide right now. Your guide usually covers the next few days."
-                                tab == CalTab.UPCOMING -> "Nothing coming up in the next four months."
-                                settings.calendarHideWatched -> "You're all caught up."
-                                else -> "Nothing aired in the last month."
+                                state.loading && state.entries.isEmpty() -> stringResource(R.string.iptv_calendar_looking_up)
+                                state.showCount == 0 -> stringResource(R.string.iptv_calendar_empty_nothing_yet)
+                                kind == CalKind.ON_TV -> stringResource(R.string.iptv_calendar_empty_none_in_guide)
+                                tab == CalTab.UPCOMING -> stringResource(R.string.iptv_calendar_empty_nothing_coming)
+                                settings.calendarHideWatched -> stringResource(R.string.iptv_calendar_all_caught_up)
+                                else -> stringResource(R.string.iptv_calendar_empty_nothing_aired)
                             }
                             val loadingNow = state.loading && state.entries.isEmpty()
                             if (loadingNow || tab == CalTab.RECENT) EmptyNote(text)
-                            else EmptyNote(text, action = "See what's airing today", actionFocus = firstItem, onAction = { tab = CalTab.AIRING; heroKey = null })
+                            else EmptyNote(text, action = stringResource(R.string.iptv_calendar_see_airing_today), actionFocus = firstItem, onAction = { tab = CalTab.AIRING; heroKey = null })
                         }
                         else -> DayRows(
                             entries = pool,
@@ -550,13 +724,13 @@ fun CalendarScreen(
                     }
                     CalTab.AIRING -> when {
                         airing.problem != null && airing.entries.isEmpty() -> EmptyNote(
-                            text = airing.problem!!, headline = "Couldn't load today's shows",
-                            action = "Retry", actionFocus = firstItem, onAction = { viewModel.loadAiring(force = true) }
+                            text = airing.problem!!, headline = stringResource(R.string.iptv_calendar_load_today_failed),
+                            action = stringResource(R.string.action_retry), actionFocus = firstItem, onAction = { viewModel.loadAiring(force = true) }
                         )
                         airing.entries.isEmpty() ->
-                            if (airing.loading) EmptyNote("Getting today's shows…")
-                            else EmptyNote("No new episodes found for today.", action = "Refresh", actionFocus = firstItem, onAction = { viewModel.loadAiring(force = true) })
-                        airingShown.isEmpty() -> EmptyNote("Nothing here with this filter.")
+                            if (airing.loading) EmptyNote(stringResource(R.string.iptv_calendar_getting_today))
+                            else EmptyNote(stringResource(R.string.iptv_calendar_no_new_today), action = stringResource(R.string.cd_refresh), actionFocus = firstItem, onAction = { viewModel.loadAiring(force = true) })
+                        airingShown.isEmpty() -> EmptyNote(stringResource(R.string.iptv_calendar_nothing_with_filter))
                         else -> PosterGrid(
                             entries = airingShown, use24h = use24h, firstFocus = firstItem, reset = resetKey,
                             isFollowed = ::isFollowed, status = status,
@@ -564,19 +738,20 @@ fun CalendarScreen(
                         )
                     }
                     CalTab.FOLLOWING -> {
-                        if (follows.isEmpty()) EmptyNote(
-                            "Ring the bell on a show's page, in Live TV or in Search (hold OK) to follow it.",
-                            headline = "No bells rung yet",
-                            action = "See what's airing today", actionFocus = firstItem, onAction = { tab = CalTab.AIRING; heroKey = null }
+                        if (following.isEmpty()) EmptyNote(
+                            stringResource(R.string.iptv_calendar_following_empty_note),
+                            headline = if (state.loading) stringResource(R.string.iptv_calendar_looking_up) else stringResource(R.string.iptv_calendar_nothing_followed),
+                            action = stringResource(R.string.iptv_calendar_see_airing_today), actionFocus = firstItem, onAction = { tab = CalTab.AIRING; heroKey = null }
                         )
                         else FollowingGrid(
-                            follows = follows.distinctBy { it.id }, entries = all, now = now, use24h = use24h, firstFocus = firstItem, reset = resetKey,
+                            following = following, entries = all, now = now, use24h = use24h, firstFocus = firstItem, reset = resetKey,
                             seriesOn = { f -> viewModel.plans.value.any { it.kind == CalendarPlan.SERIES && (it.contentId == f.id || it.contentId == f.imdbId) } },
                             statusOf = { f -> followEntry(f).takeIf { !isPlainFollow(it) }?.let { e -> viewModel.status(e) } },
                             onFocus = { f -> heroKey = "follow|" + f.id },
-                            onOpen = { f ->
+                            onOpen = { fw ->
+                                val f = fw.follow
                                 // No page for a show TVmaze alone knows: its options instead.
-                                if (f.id.startsWith("tvmaze:")) followOptions = f
+                                if (f.id.startsWith("tvmaze:")) followOptions = fw
                                 else if (!f.isAiring) onOpenDetail(f.id, f.type, f.addonBaseUrl, null, null)
                                 else f.imdbId?.let { onOpenDetail(it, "movie", null, null, null) }
                             },
@@ -584,7 +759,7 @@ fun CalendarScreen(
                         )
                     }
                     CalTab.HIDDEN -> {
-                        if (hidden.isEmpty()) EmptyNote("No hidden shows.")
+                        if (hidden.isEmpty()) EmptyNote(stringResource(R.string.iptv_calendar_no_hidden_shows))
                         else LazyColumn(
                             Modifier.padding(start = 64.dp, end = 40.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -597,13 +772,14 @@ fun CalendarScreen(
                                     onClick = { viewModel.unhide(h); focusAfterRemoving(null) }
                                 ) { focused ->
                                     LiveText(h.name.ifBlank { h.id }, size = 17.sp, weight = FontWeight.SemiBold, color = focusedTextColor(focused), modifier = Modifier.weight(1f))
-                                    LiveText("OK: show it on the Calendar again", size = 12.sp, color = focusedTextColor(focused).copy(alpha = 0.7f))
+                                    LiveText(stringResource(R.string.iptv_calendar_show_again_hint), size = 12.sp, color = focusedTextColor(focused).copy(alpha = 0.7f))
                                 }
                             }
                         }
                     }
                 }
             } }
+        }
         }
 
         // Opening the Calendar: back on the card you were on (coming back from a game, a show page
@@ -634,8 +810,8 @@ fun CalendarScreen(
                 subtitle = entryLine(e, use24h),
                 status = viewModel.status(e),
                 actions = liveList(e, close) + listOfNotNull(MenuAction(
-                    if (e.kind == CalendarKind.MOVIE) "Open movie page" else "Show page",
-                    if (e.kind == CalendarKind.EPISODE) "Episodes, and your sources to watch on demand" else null
+                    if (e.kind == CalendarKind.MOVIE) stringResource(R.string.iptv_calendar_open_movie_page) else stringResource(R.string.iptv_calendar_show_page),
+                    if (e.kind == CalendarKind.EPISODE) stringResource(R.string.iptv_calendar_episodes_sources_note) else null
                 ) { close(); page(e) }.takeIf { hasPage(e) }),
                 onDismiss = close
             )
@@ -648,32 +824,32 @@ fun CalendarScreen(
             val followed = isFollowed(e)
             val extra = buildList {
                 if (e.kind == CalendarKind.GAME) {
-                    add(MenuAction("Open in Sports") { close(); page(e) })
+                    add(MenuAction(stringResource(R.string.iptv_calendar_open_in_sports)) { close(); page(e) })
                     return@buildList
                 }
                 if (e.kind == CalendarKind.EPISODE && e.videoId != null && whenOf(e) <= now) {
-                    add(MenuAction("Find sources for this episode") { close(); onFindSources(e) })
+                    add(MenuAction(stringResource(R.string.iptv_calendar_find_sources)) { close(); onFindSources(e) })
                 }
                 if ((e.contentId.startsWith("tt") || e.kind == CalendarKind.EPISODE) && hasPage(e)) {
                     add(MenuAction(
                         when {
-                            e.kind == CalendarKind.MOVIE -> "Open movie page"
-                            e.episode != null && !fromAiringToday -> "Open show page at this episode"
-                            else -> "Open show page"
+                            e.kind == CalendarKind.MOVIE -> stringResource(R.string.iptv_calendar_open_movie_page)
+                            e.episode != null && !fromAiringToday -> stringResource(R.string.iptv_calendar_open_show_at_episode)
+                            else -> stringResource(R.string.iptv_calendar_open_show_page)
                         }
                     ) { close(); page(e) })
                 }
                 if (e.kind == CalendarKind.EPISODE) {
-                    add(MenuAction(if (followed) "Turn off the bell" else "Ring the bell",
-                        if (followed) null else "Follow it: its new episodes on Home and here") { close(); viewModel.toggleFollow(e) })
+                    add(MenuAction(if (followed) stringResource(R.string.iptv_calendar_bell_off) else stringResource(R.string.iptv_calendar_bell_on),
+                        if (followed) null else stringResource(R.string.iptv_calendar_follow_note)) { close(); viewModel.toggleFollow(e) })
                 }
                 when {
-                    airingFollow -> add(MenuAction("Take it off your Calendar") { val n = neighbourOf(e); close(); viewModel.toggleFollow(e); focusAfterRemoving(n) })
+                    airingFollow -> add(MenuAction(stringResource(R.string.iptv_calendar_take_off)) { val n = neighbourOf(e); close(); viewModel.toggleFollow(e); focusAfterRemoving(n) })
                     // Airing Today lists every show on today: nothing there is yours to take off.
                     fromAiringToday -> Unit
-                    e.kind == CalendarKind.MOVIE && followed -> add(MenuAction("Turn off the bell") { val n = neighbourOf(e); close(); viewModel.toggleFollow(e); focusAfterRemoving(n) })
-                    else -> add(MenuAction("Hide this ${if (e.kind == CalendarKind.MOVIE) "movie" else "show"} from the Calendar",
-                        "It comes back from Hidden") { val n = neighbourOf(e); close(); viewModel.hide(e); focusAfterRemoving(n) })
+                    e.kind == CalendarKind.MOVIE && followed -> add(MenuAction(stringResource(R.string.iptv_calendar_bell_off)) { val n = neighbourOf(e); close(); viewModel.toggleFollow(e); focusAfterRemoving(n) })
+                    else -> add(MenuAction(if (e.kind == CalendarKind.MOVIE) stringResource(R.string.iptv_calendar_hide_movie) else stringResource(R.string.iptv_calendar_hide_show),
+                        stringResource(R.string.iptv_calendar_comes_back_from_hidden)) { val n = neighbourOf(e); close(); viewModel.hide(e); focusAfterRemoving(n) })
                 }
             }
             CalendarMenu(
@@ -685,23 +861,40 @@ fun CalendarScreen(
                 onDismiss = close
             )
         }
-        followOptions?.let { f ->
+        followOptions?.let { fw ->
+            val f = fw.follow
             val close = { followOptions = null }
             val fe = followEntry(f).takeIf { !isPlainFollow(it) }
             CalendarMenu(
                 kicker = null, title = f.name, subtitle = fe?.let { entryLine(it, use24h) }, status = fe?.let { viewModel.status(it) },
                 actions = buildList {
                     if (fe != null) addAll(liveList(fe, close))
-                    if ((!f.isAiring || f.imdbId != null) && !f.id.startsWith("tvmaze:")) add(MenuAction("Open ${if (f.type == "series") "show" else "movie"} page") {
+                    if ((!f.isAiring || f.imdbId != null) && !f.id.startsWith("tvmaze:")) add(MenuAction(if (f.type == "series") stringResource(R.string.iptv_calendar_open_show_page) else stringResource(R.string.iptv_calendar_open_movie_page)) {
                         close()
                         if (f.isAiring) onOpenDetail(f.imdbId!!, "movie", null, null, null) else onOpenDetail(f.id, f.type, f.addonBaseUrl, null, null)
                     })
-                    add(MenuAction(if (f.isAiring) "Take it off your Calendar" else "Turn off the bell") {
-                        val list = follows.distinctBy { it.id }
-                        val i = list.indexOfFirst { it.id == f.id }
-                        val n = (list.getOrNull(i + 1) ?: list.getOrNull(i - 1))?.let { "follow|" + it.id }
-                        close(); viewModel.toggleFollow(f); focusAfterRemoving(n)
-                    })
+                    val list = following
+                    val i = list.indexOfFirst { it.follow.id == f.id }
+                    val n = (list.getOrNull(i + 1) ?: list.getOrNull(i - 1))?.let { "follow|" + it.follow.id }
+                    if (fw.bell) {
+                        // Still followed for you (you're watching it, it's in your Library): it stays.
+                        val left = fw.reasons - CalendarReason.BELL
+                        val stays = !f.isAiring && left.isNotEmpty()
+                        val because = when {
+                            CalendarReason.WATCHING in left -> stringResource(R.string.iptv_calendar_reason_watching)
+                            CalendarReason.LIBRARY in left -> stringResource(R.string.iptv_calendar_reason_library)
+                            else -> stringResource(R.string.iptv_calendar_reason_lists)
+                        }
+                        add(MenuAction(if (f.isAiring) stringResource(R.string.iptv_calendar_take_off) else stringResource(R.string.iptv_calendar_bell_off),
+                            if (stays) stringResource(R.string.iptv_calendar_stays_on_calendar, because) else null) {
+                            close(); viewModel.toggleFollow(f); if (!stays) focusAfterRemoving(n)
+                        })
+                    } else {
+                        add(MenuAction(stringResource(R.string.iptv_calendar_bell_on), stringResource(R.string.iptv_calendar_bell_home_note)) { close(); viewModel.toggleFollow(f) })
+                        add(MenuAction(stringResource(R.string.iptv_calendar_take_off), stringResource(R.string.iptv_calendar_comes_back_from_hidden)) {
+                            close(); viewModel.hide(f); focusAfterRemoving(n)
+                        })
+                    }
                 },
                 onDismiss = close
             )
@@ -749,10 +942,11 @@ fun CalendarScreen(
 }
 
 /** "S2 · E5 · Tonight 10:00 PM · FX". */
+@Composable
 private fun entryLine(e: CalendarEntry, use24h: Boolean): String = listOfNotNull(
     e.episodeCode,
     e.league,
-    dayWord(e.day, LocalDate.now()) + (e.airMs?.takeIf { !e.streaming }?.let { " " + formatClock(it, use24h) } ?: ""),
+    dayWord(LocalContext.current, e.day, LocalDate.now()) + (e.airMs?.takeIf { !e.streaming }?.let { " " + formatClock(it, use24h) } ?: ""),
     e.guide?.channelName ?: e.network
 ).joinToString(" · ")
 
@@ -764,7 +958,7 @@ private fun entryLine(e: CalendarEntry, use24h: Boolean): String = listOfNotNull
  * Nuvio's Home). Never a poster: those cut off heads when stretched wide.
  */
 @Composable
-private fun HeroBackdrop(e: CalendarEntry?) {
+private fun HeroBackdrop(e: CalendarEntry?, use24h: Boolean) {
     val art = when {
         e == null || e.kind == CalendarKind.GAME -> null
         e.spoiler -> e.background
@@ -794,7 +988,7 @@ private fun HeroBackdrop(e: CalendarEntry?) {
                 }
         ) {
             if (e != null && e.kind == CalendarKind.GAME && e.teams.size == 2) {
-                GameArt(e, big = true, modifier = Modifier.fillMaxSize())
+                GameArt(e, use24h, big = true, modifier = Modifier.fillMaxSize())
             } else {
                 Crossfade(targetState = art, animationSpec = tween(350), label = "calendarHero") { url ->
                     if (url != null) {
@@ -822,8 +1016,8 @@ private fun Hero(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         if (e == null) {
-            LiveText("Calendar", size = 30.sp, weight = FontWeight.ExtraBold)
-            LiveText(if (loading) "Looking up your shows…" else "Nothing to show here yet", size = 15.sp, color = NuvioTheme.colors.TextSecondary)
+            LiveText(stringResource(R.string.calendar_title), size = 30.sp, weight = FontWeight.ExtraBold)
+            LiveText(if (loading) stringResource(R.string.iptv_calendar_looking_up) else stringResource(R.string.iptv_calendar_nothing_to_show), size = 15.sp, color = NuvioTheme.colors.TextSecondary)
             return@Column
         }
         val today = LocalDate.now()
@@ -832,30 +1026,30 @@ private fun Hero(
         // A followed show with nothing announced: its name and a line about it (no date, no tags).
         val plain = e.key.startsWith("follow|")
         if (!plain) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (onNow) LiveTag("ON NOW", LIVE_RED, Color.White)
+            if (onNow) LiveTag(stringResource(R.string.iptv_calendar_on_now).uppercase(), LIVE_RED, Color.White)
             e.tags.take(2).forEach { TagChip(it) }
             LiveTag(soonText(e, now, today).uppercase(), Color.White.copy(alpha = 0.16f), Color.White)
-            if (e.watched) LiveTag("✓ WATCHED", Color.White.copy(alpha = 0.16f), Color.White)
+            if (e.watched) LiveTag(stringResource(R.string.iptv_calendar_watched_badge), Color.White.copy(alpha = 0.16f), Color.White)
             LiveBadges(st)
         }
         LiveText(e.title.uppercase(), size = 28.sp, weight = FontWeight.ExtraBold, shadow = true, modifier = Modifier.width(560.dp))
         val line = if (plain) e.note.orEmpty() else when (e.kind) {
             CalendarKind.GAME -> listOfNotNull(e.league, e.note, e.score).joinToString(" · ")
-            CalendarKind.MOVIE -> e.note ?: if (CalendarTag.AT_HOME in e.tags) "Out to watch at home" else ""
+            CalendarKind.MOVIE -> e.note ?: if (CalendarTag.AT_HOME in e.tags) stringResource(R.string.iptv_calendar_out_at_home) else ""
             else -> listOfNotNull(
                 e.episodeCode,
                 seasonDrop(e),
-                if (e.spoiler) "title hidden: you're not there yet" else e.episodeTitle
+                if (e.spoiler) stringResource(R.string.iptv_calendar_title_hidden) else e.episodeTitle
             ).joinToString(" · ")
         }
         if (line.isNotBlank()) LiveText(line, size = 16.sp, weight = FontWeight.SemiBold, shadow = true, modifier = Modifier.width(560.dp))
-        val whenText = dayWord(e.day, today) + when {
+        val whenText = dayWord(LocalContext.current, e.day, today) + when {
             airMs != null && !e.streaming -> " " + formatClock(airMs, use24h)
-            e.streaming && e.kind == CalendarKind.EPISODE -> " · streaming"
+            e.streaming && e.kind == CalendarKind.EPISODE -> " · " + stringResource(R.string.iptv_calendar_streaming)
             else -> ""
         }
         if (!plain) LiveText(
-            listOfNotNull(whenText, e.guide?.channelName ?: e.network, e.runtimeMin?.let { "$it min" }).joinToString(" · "),
+            listOfNotNull(whenText, e.guide?.channelName ?: e.network, e.runtimeMin?.let { stringResource(R.string.iptv_calendar_minutes, it) }).joinToString(" · "),
             size = 13.sp, color = NuvioTheme.colors.TextSecondary, shadow = true
         )
         val about = e.description?.takeIf { !e.spoiler && it.isNotBlank() }
@@ -865,10 +1059,15 @@ private fun Hero(
     }
 }
 
-// -------------------------------------------------------------------- rows of cards, by day
+// -------------------------------------------------------------------- the agenda: rows of cards, by day
 
-private data class DayRow(val day: LocalDate, val games: Boolean, val list: List<CalendarEntry>, val firstOfDay: Boolean)
+/** One day of the agenda: its date on the left, everything that day in one row. */
+private data class DayRow(val day: LocalDate, val list: List<CalendarEntry>)
 
+/**
+ * The agenda (Nuvio's Calendar layout): a row per day, the date down the left side (today in
+ * the theme's accent) and that day's episodes, movies and games across.
+ */
 @Composable
 private fun DayRows(
     entries: List<CalendarEntry>,
@@ -895,23 +1094,16 @@ private fun DayRows(
         delay(80)
         runCatching { firstFocus.requestFocus() }
     }
-    // Each day: its shows and movies in one row, its games in a row of their own under it.
     val rows = remember(entries, newestFirst) {
-        val byDay = entries.distinctBy { it.key }.groupBy { it.day }.toList()
+        entries.distinctBy { it.key }.groupBy { it.day }.toList()
             .let { if (newestFirst) it.sortedByDescending { d -> d.first } else it.sortedBy { d -> d.first } }
-        byDay.flatMap { (day, list) ->
-            val (games, rest) = list.partition { it.kind == CalendarKind.GAME }
-            listOfNotNull(
-                rest.takeIf { it.isNotEmpty() }?.let { DayRow(day, false, it, true) },
-                games.takeIf { it.isNotEmpty() }?.let { DayRow(day, true, it, rest.isEmpty()) }
-            )
-        }
+            .map { (day, list) -> DayRow(day, list) }
     }
     // Coming back: the card's row on screen and scrolled across to it, so it can take the highlight.
     val restoreAt = remember {
         restore?.let { k ->
             rows.withIndex().firstNotNullOfOrNull { (ri, r) ->
-                r.list.indexOfFirst { it.key == k }.takeIf { it >= 0 }?.let { ci -> Triple(ri, r.day.toString() + if (r.games) "g" else "s", ci) }
+                r.list.indexOfFirst { it.key == k }.takeIf { it >= 0 }?.let { ci -> Triple(ri, r.day.toString(), ci) }
             }
         }
     }
@@ -929,7 +1121,7 @@ private fun DayRows(
         if (!held) onFocus(e)
     }
     LazyColumn(
-        state = listState, contentPadding = PaddingValues(bottom = 60.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
+        state = listState, contentPadding = PaddingValues(bottom = 60.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.onPreviewKeyEvent { k ->
             val code = k.nativeKeyEvent.keyCode
             // A fresh press of any key means nothing is held (the release may have gone elsewhere).
@@ -950,28 +1142,17 @@ private fun DayRows(
             }
         }
     ) {
-        itemsIndexed(rows, key = { _, r -> r.day.toString() + if (r.games) "g" else "s" }) { rowIndex, r ->
-            Column {
-                Row(Modifier.padding(start = 64.dp, bottom = 6.dp), verticalAlignment = Alignment.Bottom) {
-                    if (r.firstOfDay) {
-                        LiveText(dayWord(r.day, today), size = 17.sp, weight = FontWeight.Bold)
-                        Spacer(Modifier.width(8.dp))
-                        LiveText(r.day.format(DateTimeFormatter.ofPattern("EEE MMM d")), size = 13.sp, color = NuvioTheme.colors.TextSecondary)
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    LiveText(
-                        if (r.games) "Games · ${r.list.size}" else "· ${r.list.size}",
-                        size = 13.sp, weight = if (r.games) FontWeight.SemiBold else FontWeight.Normal, color = NuvioTheme.colors.TextSecondary
-                    )
-                }
-                val rowKey = r.day.toString() + if (r.games) "g" else "s"
+        itemsIndexed(rows, key = { _, r -> r.day.toString() }) { rowIndex, r ->
+            val rowKey = r.day.toString()
+            Row(verticalAlignment = Alignment.Top) {
+                DateBadge(r.day, today, Modifier.padding(start = 44.dp, top = 22.dp).width(64.dp))
                 LazyRow(
                     // Right at the end of a row stays there (no jumping to a card in the next row).
-                    modifier = Modifier.keepFocusIn(right = true),
+                    modifier = Modifier.weight(1f).keepFocusIn(right = true),
                     state = rowStates.getOrPut(rowKey) {
                         LazyListState(restoreAt?.takeIf { it.second == rowKey }?.let { (it.third - 1).coerceAtLeast(0) } ?: 0)
                     },
-                    contentPadding = PaddingValues(start = 64.dp, end = 40.dp, top = 6.dp, bottom = 6.dp),
+                    contentPadding = PaddingValues(start = 14.dp, end = 40.dp, top = 6.dp, bottom = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     itemsIndexed(r.list, key = { _, e -> e.key }) { i, e ->
@@ -984,6 +1165,30 @@ private fun DayRows(
                 }
             }
         }
+    }
+}
+
+/** The agenda's date down the left: weekday (or TODAY), the day, the month; today in the theme's accent. */
+@Composable
+private fun DateBadge(day: LocalDate, today: LocalDate, modifier: Modifier = Modifier) {
+    val accent = NuvioTheme.focusRing.solidColor
+    val isToday = day == today
+    val locale = java.util.Locale.getDefault()
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        LiveText(
+            if (isToday) stringResource(R.string.calendar_today).uppercase(locale) else day.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, locale).uppercase(locale),
+            size = 11.sp, weight = FontWeight.SemiBold,
+            color = if (isToday) accent else NuvioTheme.colors.TextSecondary
+        )
+        LiveText(
+            day.dayOfMonth.toString(), size = 28.sp, weight = FontWeight.Bold,
+            color = if (isToday) accent else NuvioTheme.colors.TextPrimary
+        )
+        LiveText(
+            day.month.getDisplayName(java.time.format.TextStyle.SHORT, locale).uppercase(locale) +
+                if (day.year != today.year) " " + day.year else "",
+            size = 11.sp, weight = FontWeight.Medium, color = NuvioTheme.colors.TextSecondary
+        )
     }
 }
 
@@ -1047,7 +1252,7 @@ private fun WideCard(
                 }
                 Box(Modifier.align(Alignment.TopEnd).padding(7.dp)) {
                     when {
-                        onNow -> LiveTag("LIVE", LIVE_RED, Color.White)
+                        onNow -> LiveTag(stringResource(R.string.home_hero_live), LIVE_RED, Color.White)
                         e.watched -> LiveTag("✓", Color.Black.copy(alpha = 0.78f), Color.White)
                         e.tags.isNotEmpty() -> TagChip(e.tags.first())
                         else -> Unit
@@ -1075,7 +1280,7 @@ private fun WideCard(
                     // A race session or a tournament day ("Qualifying", "Day 2 of 4") says which, in place of the league.
                     if (compactCaption) listOfNotNull(e.teams.takeIf { it.size == 2 }?.joinToString(" vs ") { it.abbr ?: it.name }, e.note ?: e.league).joinToString(" · ")
                     else listOfNotNull(e.note ?: e.league, e.guide?.channelName ?: e.network).joinToString(" · ")
-                CalendarKind.MOVIE -> e.note ?: "Movie"
+                CalendarKind.MOVIE -> e.note ?: stringResource(R.string.type_movie)
                 else -> listOfNotNull(e.episodeCode, seasonDrop(e), if (e.spoiler) null else e.episodeTitle).joinToString(" · ")
             },
             size = 12.sp, weight = FontWeight.Medium,
@@ -1086,10 +1291,13 @@ private fun WideCard(
 }
 
 /** "8 episodes" for a season (or part of one) that comes out at once. */
+@Composable
 private fun seasonDrop(e: CalendarEntry): String? {
     val first = e.episode ?: return null
     val last = e.lastEpisode?.takeIf { it > first } ?: return null
-    return "${last - first + 1} episodes" + if (first == 1) " (whole season)" else ""
+    val count = last - first + 1
+    return if (first == 1) stringResource(R.string.iptv_calendar_episodes_whole_season, count)
+    else stringResource(R.string.iptv_calendar_episodes_count, count)
 }
 
 // -------------------------------------------------------------------- games
@@ -1103,7 +1311,7 @@ private fun seasonDrop(e: CalendarEntry): String? {
  * cells and the big picture behind the hero), so the middle says so itself.
  */
 @Composable
-private fun GameArt(e: CalendarEntry, big: Boolean, modifier: Modifier, standalone: Boolean = big) {
+private fun GameArt(e: CalendarEntry, use24h: Boolean, big: Boolean, modifier: Modifier, standalone: Boolean = big) {
     val a = e.teams.getOrNull(0)
     val b = e.teams.getOrNull(1)
     val theme = NuvioTheme.colors
@@ -1159,15 +1367,15 @@ private fun GameArt(e: CalendarEntry, big: Boolean, modifier: Modifier, standalo
                     LiveText(text, size = (base * factor).sp, weight = FontWeight.ExtraBold, color = Color.White, maxLines = 1, shadow = true)
                 }
                 standalone -> LiveText(
-                    e.airMs?.let { formatClock(it, false) } ?: "vs",
+                    e.airMs?.let { formatClock(it, use24h) } ?: stringResource(R.string.iptv_calendar_vs),
                     size = if (big) 34.sp else if (compact) 12.sp else 16.sp, weight = FontWeight.ExtraBold,
                     color = Color.White, maxLines = 1, shadow = true
                 )
-                else -> LiveText("vs", size = if (compact) 11.sp else 14.sp, weight = FontWeight.Bold, color = Color.White.copy(alpha = 0.9f), shadow = true)
+                else -> LiveText(stringResource(R.string.iptv_calendar_vs), size = if (compact) 11.sp else 14.sp, weight = FontWeight.Bold, color = Color.White.copy(alpha = 0.9f), shadow = true)
             }
             when {
-                e.live && standalone -> LiveTag("LIVE", LIVE_RED, Color.White)
-                finished && !compact -> LiveText("FINAL", size = if (big) 14.sp else 10.sp, weight = FontWeight.Bold, color = Color.White.copy(alpha = 0.85f), shadow = true)
+                e.live && standalone -> LiveTag(stringResource(R.string.home_hero_live), LIVE_RED, Color.White)
+                finished && !compact -> LiveText(stringResource(R.string.iptv_calendar_final), size = if (big) 14.sp else 10.sp, weight = FontWeight.Bold, color = Color.White.copy(alpha = 0.85f), shadow = true)
                 else -> Unit
             }
         }
@@ -1198,11 +1406,11 @@ private fun GameHubCard(e: CalendarEntry, use24h: Boolean, live: Boolean, st: Ca
                 LiveText(e.league ?: "", color = Color(0xFFB4B9C6), size = 9.sp, weight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 if (st != CalendarLiveStatus()) { LiveBadges(st, compact = true); Spacer(Modifier.width(4.dp)) }
                 when {
-                    live -> LiveText("● LIVE", modifier = Modifier.clip(shape).background(SportsLook.Live).padding(horizontal = 5.dp, vertical = 1.dp), color = Color.White, size = 8.sp, weight = FontWeight.Black)
-                    finished -> LiveText("FINAL", modifier = Modifier.clip(shape).background(Color.White.copy(alpha = 0.12f)).padding(horizontal = 5.dp, vertical = 1.dp), color = Color.White, size = 8.sp, weight = FontWeight.Black)
+                    live -> LiveText(stringResource(R.string.iptv_calendar_live_badge), modifier = Modifier.clip(shape).background(SportsLook.Live).padding(horizontal = 5.dp, vertical = 1.dp), color = Color.White, size = 8.sp, weight = FontWeight.Black)
+                    finished -> LiveText(stringResource(R.string.iptv_calendar_final), modifier = Modifier.clip(shape).background(Color.White.copy(alpha = 0.12f)).padding(horizontal = 5.dp, vertical = 1.dp), color = Color.White, size = 8.sp, weight = FontWeight.Black)
                     e.day == LocalDate.now() -> {
                         val ring = NuvioTheme.colors.Secondary
-                        LiveText("TODAY", modifier = Modifier.clip(shape).background(ring.copy(alpha = 0.16f)).border(1.dp, ring.copy(alpha = 0.6f), shape).padding(horizontal = 5.dp, vertical = 1.dp), color = Color.White, size = 8.sp, weight = FontWeight.Black)
+                        LiveText(stringResource(R.string.calendar_today).uppercase(), modifier = Modifier.clip(shape).background(ring.copy(alpha = 0.16f)).border(1.dp, ring.copy(alpha = 0.6f), shape).padding(horizontal = 5.dp, vertical = 1.dp), color = Color.White, size = 8.sp, weight = FontWeight.Black)
                     }
                     else -> Unit
                 }
@@ -1236,7 +1444,7 @@ private fun GameHubCard(e: CalendarEntry, use24h: Boolean, live: Boolean, st: Ca
                 }
             }
             Row(Modifier.fillMaxWidth().weight(1f).padding(start = 8.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                LiveText(if (live) "On now" else cardTime(e, use24h), color = Color.White, size = 9.sp, weight = FontWeight.Black, modifier = Modifier.weight(1f))
+                LiveText(if (live) stringResource(R.string.iptv_calendar_on_now) else cardTime(e, use24h), color = Color.White, size = 9.sp, weight = FontWeight.Black, modifier = Modifier.weight(1f))
                 (e.guide?.channelName ?: e.network)?.let {
                     LiveText(
                         it, modifier = Modifier.widthIn(max = 72.dp).clip(shape).background(Color.White.copy(alpha = 0.1f)).padding(horizontal = 5.dp, vertical = 1.dp),
@@ -1296,15 +1504,17 @@ private fun WeekView(
     onOptions: (CalendarEntry) -> Unit
 ) {
     val today = LocalDate.now()
-    val thisWeek = today.minusDays((today.dayOfWeek.value % 7).toLong())
-    fun weekOf(day: LocalDate) = day.minusDays((day.dayOfWeek.value % 7).toLong())
+    // Weeks start on the day they do where you are (Sunday in the US), like Nuvio's month.
+    val firstDow = remember { java.time.temporal.WeekFields.of(java.util.Locale.getDefault()).firstDayOfWeek }
+    fun weekOf(day: LocalDate) = day.with(java.time.temporal.TemporalAdjusters.previousOrSame(firstDow))
+    val thisWeek = weekOf(today)
     val restored = remember { restore?.let { k -> entries.firstOrNull { it.key == k } } }
     // The week you were looking at stays when you go to a game or a show and come back.
     var start by rememberSaveable { mutableStateOf(restored?.let { weekOf(it.day) } ?: thisWeek) }
     val byDay = rememberCalendarWeekDays(entries, start)
     val columnStates = remember {
         List(7) { d ->
-            val at = restored?.takeIf { weekOf(it.day) == start && (it.day.dayOfWeek.value % 7) == d }
+            val at = restored?.takeIf { weekOf(it.day) == start && ChronoUnit.DAYS.between(start, it.day).toInt() == d }
                 ?.let { r -> byDay[r.day].orEmpty().indexOfFirst { it.key == r.key } }
             LazyListState((at ?: 0).coerceAtLeast(0))
         }
@@ -1327,19 +1537,19 @@ private fun WeekView(
             )
             Spacer(Modifier.width(10.dp))
             LiveText(
-                when (start) { thisWeek -> "This week"; thisWeek.plusWeeks(1) -> "Next week"; thisWeek.minusWeeks(1) -> "Last week"; else -> "" },
+                when (start) { thisWeek -> stringResource(R.string.iptv_calendar_this_week); thisWeek.plusWeeks(1) -> stringResource(R.string.iptv_calendar_next_week); thisWeek.minusWeeks(1) -> stringResource(R.string.iptv_calendar_last_week); else -> "" },
                 size = 13.sp, color = NuvioTheme.colors.TextSecondary
             )
             Spacer(Modifier.weight(1f))
-            Pill("‹ Week", false, Modifier.focusRequester(prevWeekFocus)) { start = start.minusWeeks(1) }
+            Pill(stringResource(R.string.iptv_calendar_week_prev_button), false, Modifier.focusRequester(prevWeekFocus)) { start = start.minusWeeks(1) }
             Spacer(Modifier.width(6.dp))
             if (start != thisWeek) {
                 // This button goes away once you're on this week: the highlight moves to ‹ Week
                 // first instead of being lost.
-                Pill("This week", false) { runCatching { prevWeekFocus.requestFocus() }; start = thisWeek }
+                Pill(stringResource(R.string.iptv_calendar_this_week), false) { runCatching { prevWeekFocus.requestFocus() }; start = thisWeek }
                 Spacer(Modifier.width(6.dp))
             }
-            Pill("Week ›", false) { start = start.plusWeeks(1) }
+            Pill(stringResource(R.string.iptv_calendar_week_next_button), false) { start = start.plusWeeks(1) }
         }
         Spacer(Modifier.height(8.dp))
         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1404,14 +1614,14 @@ private fun DetailBar(e: CalendarEntry?, st: CalendarLiveStatus?, use24h: Boolea
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         if (e == null) {
-            LiveText("Highlight something to see its details here", size = 14.sp, color = theme.TextSecondary)
+            LiveText(stringResource(R.string.iptv_calendar_detail_hint), size = 14.sp, color = theme.TextSecondary)
             return@Row
         }
         val airMs = e.airMs
         val onNow = e.live || (airMs != null && now in airMs until airMs + (e.runtimeMin ?: 30) * 60_000L)
         Box(Modifier.size(width = 96.dp, height = 54.dp).clip(RoundedCornerShape(8.dp)).background(theme.BackgroundCard)) {
             if (e.kind == CalendarKind.GAME && e.teams.size == 2) {
-                GameArt(e, big = false, standalone = false, modifier = Modifier.fillMaxSize())
+                GameArt(e, use24h, big = false, standalone = false, modifier = Modifier.fillMaxSize())
             } else {
                 val art = if (e.spoiler) e.background ?: e.poster else e.episodeImage ?: e.background ?: e.poster
                 if (art != null) coil3.compose.AsyncImage(model = art, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
@@ -1420,25 +1630,25 @@ private fun DetailBar(e: CalendarEntry?, st: CalendarLiveStatus?, use24h: Boolea
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 LiveText(e.title, size = 16.sp, weight = FontWeight.SemiBold, modifier = Modifier.weight(1f, fill = false))
-                if (onNow) LiveTag("LIVE", LIVE_RED, Color.White)
+                if (onNow) LiveTag(stringResource(R.string.home_hero_live), LIVE_RED, Color.White)
                 else e.tags.firstOrNull()?.let { TagChip(it) }
                 if (st != null && st != CalendarLiveStatus()) LiveBadges(st, compact = true)
             }
             LiveText(
-                listOfNotNull(entryLine(e, use24h), e.runtimeMin?.let { "$it min" }).joinToString(" · "),
+                listOfNotNull(entryLine(e, use24h), e.runtimeMin?.let { stringResource(R.string.iptv_calendar_minutes, it) }).joinToString(" · "),
                 size = 13.sp, color = theme.TextSecondary
             )
         }
         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
             LiveText(
                 when {
-                    e.kind == CalendarKind.GAME -> "OK  Open in Sports"
-                    e.guide != null -> "OK  Live TV options"
-                    else -> "OK  Show page"
+                    e.kind == CalendarKind.GAME -> stringResource(R.string.iptv_calendar_ok_open_sports)
+                    e.guide != null -> stringResource(R.string.iptv_calendar_ok_live_options)
+                    else -> stringResource(R.string.iptv_calendar_ok_show_page)
                 },
                 size = 12.sp, color = theme.TextSecondary
             )
-            LiveText("Hold OK  More options", size = 12.sp, color = theme.TextSecondary)
+            LiveText(stringResource(R.string.iptv_calendar_hold_ok_more), size = 12.sp, color = theme.TextSecondary)
         }
     }
 }
@@ -1472,7 +1682,7 @@ private fun MiniCard(
                 .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick, onLongClick = onLongClick)
         ) {
             if (game) {
-                GameArt(e, big = false, modifier = Modifier.fillMaxSize())
+                GameArt(e, use24h, big = false, modifier = Modifier.fillMaxSize())
             } else {
                 val art = if (e.spoiler) e.background ?: e.poster else e.episodeImage ?: e.background ?: e.poster
                 if (art != null) coil3.compose.AsyncImage(model = art, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
@@ -1483,7 +1693,7 @@ private fun MiniCard(
             }
             val airMs = e.airMs
             if (e.live || (airMs != null && now in airMs until airMs + (e.runtimeMin ?: 30) * 60_000L)) {
-                Box(Modifier.align(Alignment.TopEnd).padding(5.dp)) { LiveTag("LIVE", LIVE_RED, Color.White) }
+                Box(Modifier.align(Alignment.TopEnd).padding(5.dp)) { LiveTag(stringResource(R.string.home_hero_live), LIVE_RED, Color.White) }
             }
         }
         LiveText(
@@ -1493,7 +1703,7 @@ private fun MiniCard(
         LiveText(
             when (e.kind) {
                 CalendarKind.GAME -> listOfNotNull(e.league, e.note).joinToString(" · ")
-                CalendarKind.MOVIE -> e.note ?: "Movie"
+                CalendarKind.MOVIE -> e.note ?: stringResource(R.string.type_movie)
                 else -> listOfNotNull(e.episodeCode, e.guide?.channelName ?: e.network).joinToString(" · ")
             },
             size = 11.sp, color = NuvioTheme.colors.TextSecondary
@@ -1503,6 +1713,19 @@ private fun MiniCard(
 
 // -------------------------------------------------------------------- the month
 
+/** Nuvio's month: day cells this wide apart, small posters this size stacked in them. */
+private val CELL_GAP = 6.dp
+private val ART_W = 16.dp
+private val ART_H = 24.dp
+private val ART_STEP = 11.dp
+private val PANEL_W = 340.dp
+
+/**
+ * The month (Nuvio's Calendar layout): the month's days as a grid on the left, each with small
+ * pictures of what's out that day (and dots for what's in your guide, recording or set to remind
+ * you), and the highlighted day's list on the right. OK on a day goes to its list; Left from the
+ * list goes back to the day.
+ */
 @Composable
 private fun MonthView(
     entries: List<CalendarEntry>,
@@ -1517,6 +1740,8 @@ private fun MonthView(
     onOptions: (CalendarEntry) -> Unit
 ) {
     val today = LocalDate.now()
+    val locale = remember { java.util.Locale.getDefault() }
+    val firstDow = remember(locale) { java.time.temporal.WeekFields.of(locale).firstDayOfWeek }
     val restoredDay = remember {
         restore?.let { k ->
             entries.firstOrNull { it.key == k }?.day
@@ -1526,6 +1751,10 @@ private fun MonthView(
     // The month and day you were on stay when you go to a game or a show and come back.
     var shown by rememberSaveable { mutableStateOf(restoredDay?.let { YearMonth.from(it) } ?: YearMonth.now()) }
     var selected by rememberSaveable { mutableStateOf(restoredDay ?: today) }
+    val cellFocus = remember { HashMap<LocalDate, FocusRequester>() }
+    fun cell(day: LocalDate) = cellFocus.getOrPut(day) { FocusRequester() }
+    val panelFocus = remember { FocusRequester() }
+    var pendingFocus by remember { mutableStateOf<LocalDate?>(null) }
     // Back: this month, today.
     LaunchedEffect(reset) {
         if (reset == 0) return@LaunchedEffect
@@ -1534,86 +1763,116 @@ private fun MonthView(
         delay(80)
         runCatching { firstFocus.requestFocus() }
     }
+    LaunchedEffect(pendingFocus, shown) {
+        val d = pendingFocus ?: return@LaunchedEffect
+        delay(60)
+        runCatching { cell(d).requestFocus() }
+        pendingFocus = null
+    }
     val byDay = remember(entries) {
-        // Shows and movies first in each day: a game only stands for a day that has nothing else.
+        // Shows and movies first in each day, then games.
         entries.distinctBy { it.key }.groupBy { it.day }.mapValues { (_, l) -> l.sortedBy { it.kind == CalendarKind.GAME } }
     }
-    val stripFocus = remember { FocusRequester() }
-    val list = byDay[selected].orEmpty()
-    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().padding(end = 32.dp)) {
-    // Five cards always fit across the screen (the fifth used to run off the edge).
-    val stripGap = 10.dp
-    val stripW = (maxWidth - 64.dp - 6.dp - stripGap * 4) / 5
-    Column(Modifier.fillMaxSize()) {
-        // The highlighted day, big: its releases as cards.
-        Row(Modifier.padding(start = 64.dp), verticalAlignment = Alignment.CenterVertically) {
-            LiveText(selected.format(DateTimeFormatter.ofPattern("EEEE, MMM d")), size = 22.sp, weight = FontWeight.ExtraBold)
-            Spacer(Modifier.width(10.dp))
-            LiveText(
-                (if (list.isEmpty()) "Nothing out" else "${list.size} on this day") + " · " + dayWord(selected, today).lowercase(),
-                size = 13.sp, color = NuvioTheme.colors.TextSecondary
-            )
-            Spacer(Modifier.weight(1f))
-            Pill("‹", false) { shown = shown.minusMonths(1) }
-            LiveText(shown.format(DateTimeFormatter.ofPattern("MMMM yyyy")), size = 15.sp, weight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp))
-            Pill("›", false) { shown = shown.plusMonths(1) }
-        }
-        Spacer(Modifier.height(6.dp))
-        Box(Modifier.height(stripW / 2f + 34.dp)) {
-            if (list.isEmpty()) {
-                LiveText("Highlight a day with a picture to see what's out", size = 14.sp, color = NuvioTheme.colors.TextSecondary, modifier = Modifier.padding(start = 64.dp, top = 30.dp))
-            } else {
-                // Coming back to a card in the strip: scrolled across to it.
-                val stripState = remember(selected) {
-                    LazyListState(restore?.let { k -> list.indexOfFirst { it.key == k } }?.takeIf { it > 0 }?.minus(1) ?: 0)
-                }
-                LazyRow(
-                    // Right at the end of the strip stays there (it used to jump up to the month arrows).
-                    modifier = Modifier.keepFocusIn(right = true),
-                    state = stripState,
-                    contentPadding = PaddingValues(start = 64.dp, end = 6.dp, top = 4.dp), horizontalArrangement = Arrangement.spacedBy(stripGap)
-                ) {
-                    itemsIndexed(list, key = { _, e -> e.key }) { i, e ->
-                        WideCard(
-                            e = e, use24h = use24h, now = now, st = status(e), width = stripW, aspect = 2f, gameHeight = 96.dp, compactCaption = true,
-                            modifier = (if (i == 0) Modifier.focusRequester(stripFocus) else Modifier).cardFocus(e.key),
-                            onFocus = {}, onClick = { onOpen(e) }, onLongClick = { onOptions(e) }
-                        )
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth().padding(start = 64.dp)) {
-            listOf("SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT").forEach {
-                LiveText(it, size = 10.sp, weight = FontWeight.Bold, color = NuvioTheme.colors.TextSecondary, modifier = Modifier.weight(1f).padding(start = 4.dp))
-            }
-        }
-        Spacer(Modifier.height(3.dp))
-        val firstDay = shown.atDay(1)
-        val start = firstDay.minusDays((firstDay.dayOfWeek.value % 7).toLong())
-        val weeks = ((ChronoUnit.DAYS.between(start, shown.atEndOfMonth()) / 7) + 1).toInt()
-        Column(Modifier.weight(1f).padding(start = 64.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (w in 0 until weeks) {
-                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (d in 0 until 7) {
-                        val day = start.plusDays((w * 7 + d).toLong())
-                        DayCell(
-                            day = day,
-                            inMonth = day.month == shown.month,
-                            today = day == today,
-                            entries = byDay[day].orEmpty(),
-                            modifier = Modifier.weight(1f).fillMaxHeight()
-                                .then(if (day == today && shown == YearMonth.now()) Modifier.focusRequester(firstFocus).homeMark() else Modifier)
-                                .cardFocus(dayKey(day)),
-                            onFocus = { selected = day },
-                            onClick = { if (byDay[day].orEmpty().isNotEmpty()) runCatching { stripFocus.requestFocus() } }
-                        )
-                    }
-                }
-            }
-        }
+    fun showMonth(m: YearMonth, focus: LocalDate?) {
+        shown = m
+        selected = focus ?: if (m == YearMonth.now()) today else m.atDay(1)
+        pendingFocus = focus
     }
+    val list = byDay[selected].orEmpty()
+    val next = remember(byDay, selected) { byDay.keys.filter { it.isAfter(selected) }.minOrNull() }
+    Row(
+        Modifier.fillMaxSize().padding(start = 56.dp, end = 32.dp, bottom = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(20.dp)
+    ) {
+        Column(Modifier.weight(1f).fillMaxHeight()) {
+            // ‹ December 2026 ›                                  Today
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Pill("‹", false) { showMonth(shown.minusMonths(1), null) }
+                LiveText(
+                    shown.format(DateTimeFormatter.ofPattern("MMMM yyyy", locale)), size = 18.sp, weight = FontWeight.SemiBold,
+                    align = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.widthIn(min = 180.dp).padding(horizontal = 8.dp)
+                )
+                Pill("›", false) { showMonth(shown.plusMonths(1), null) }
+                Spacer(Modifier.weight(1f))
+                Pill(stringResource(R.string.calendar_today), false) { showMonth(YearMonth.now(), today) }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(CELL_GAP)) {
+                for (d in 0 until 7) {
+                    LiveText(
+                        firstDow.plus(d.toLong()).getDisplayName(java.time.format.TextStyle.SHORT, locale).uppercase(locale),
+                        size = 10.sp, weight = FontWeight.SemiBold, color = NuvioTheme.colors.TextSecondary,
+                        modifier = Modifier.weight(1f).padding(start = 4.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            // Always six weeks, like Nuvio's (the grid doesn't jump in size between months).
+            val firstDay = shown.atDay(1)
+            val start = firstDay.minusDays(((firstDay.dayOfWeek.value - firstDow.value + 7) % 7).toLong())
+            // Coming into the days from above (the filters or the month buttons) lands on the day
+            // you were on (or today / the 1st), not whichever day sits under the button: that
+            // could be a faded day from the month before, which would switch the month.
+            Column(
+                Modifier.weight(1f).fillMaxWidth()
+                    .focusProperties {
+                        onEnter = {
+                            if (requestedFocusDirection != FocusDirection.Enter) {
+                                val target = when {
+                                    YearMonth.from(selected) == shown -> selected
+                                    shown == YearMonth.now() -> today
+                                    else -> shown.atDay(1)
+                                }
+                                runCatching { cell(target).requestFocus(FocusDirection.Enter) }
+                            }
+                        }
+                    }
+                    .focusGroup(),
+                verticalArrangement = Arrangement.spacedBy(CELL_GAP)
+            ) {
+                for (w in 0 until 6) {
+                    Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(CELL_GAP)) {
+                        for (d in 0 until 7) {
+                            val day = start.plusDays((w * 7 + d).toLong())
+                            val dayList = byDay[day].orEmpty()
+                            DayCell(
+                                day = day,
+                                inMonth = day.month == shown.month,
+                                today = day == today,
+                                selected = day == selected,
+                                entries = dayList,
+                                statuses = { dayList.map(status) },
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                                    .focusRequester(cell(day))
+                                    .then(if (day == today && shown == YearMonth.now()) Modifier.focusRequester(firstFocus).homeMark() else Modifier)
+                                    .cardFocus(dayKey(day)),
+                                onFocus = {
+                                    selected = day
+                                    // A day from the month before or after: that month comes up.
+                                    if (day.month != shown.month) showMonth(YearMonth.from(day), day)
+                                },
+                                onClick = { if (dayList.isNotEmpty()) runCatching { panelFocus.requestFocus() } }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        DayPanel(
+            day = selected,
+            today = today,
+            entries = list,
+            next = next,
+            use24h = use24h,
+            now = now,
+            firstFocus = panelFocus,
+            status = status,
+            onBackToGrid = { runCatching { cell(selected).requestFocus() } },
+            onJump = { d -> if (YearMonth.from(d) == shown) { selected = d; runCatching { cell(d).requestFocus() } } else showMonth(YearMonth.from(d), d) },
+            onOpen = onOpen,
+            onOptions = onOptions,
+            modifier = Modifier.width(PANEL_W).fillMaxHeight()
+        )
     }
 }
 
@@ -1623,66 +1882,221 @@ private fun DayCell(
     day: LocalDate,
     inMonth: Boolean,
     today: Boolean,
+    selected: Boolean,
     entries: List<CalendarEntry>,
+    statuses: () -> List<CalendarLiveStatus>,
     modifier: Modifier,
     onFocus: () -> Unit,
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(8.dp)
-    val top = entries.firstOrNull()
-    val games = entries.filter { it.kind == CalendarKind.GAME }
-    val art = when {
-        top == null || top.kind == CalendarKind.GAME -> null
-        top.spoiler -> top.background ?: top.poster
-        else -> top.episodeImage ?: top.background ?: top.poster
+    val theme = NuvioTheme.colors
+    val accent = NuvioTheme.focusRing.solidColor
+    val shape = RoundedCornerShape(10.dp)
+    val bg = when {
+        focused -> theme.FocusBackground
+        !inMonth -> Color.Transparent
+        entries.isNotEmpty() -> theme.BackgroundCard
+        else -> theme.BackgroundCard.copy(alpha = 0.45f)
     }
+    val st = statuses()
+    val inGuide = entries.any { it.guide != null }
+    val recording = st.any { it.recording || it.series }
+    val reminder = st.any { it.reminder || it.waitRecord || it.waitRemind }
     Box(
         modifier
-            .graphicsLayer { alpha = if (inMonth) 1f else 0.45f }
+            .graphicsLayer { val s = if (focused) 1.06f else 1f; scaleX = s; scaleY = s }
             .clip(shape)
-            .background(NuvioTheme.colors.BackgroundCard)
-            .border(if (today) 2.dp else 0.dp, if (today) NuvioTheme.colors.Secondary else Color.Transparent, shape)
-            .focusRing(focused, shape)
+            .background(bg)
+            .border(
+                when { focused -> 2.dp; selected -> 1.5.dp; else -> 0.dp },
+                when { focused -> NuvioTheme.colors.FocusRing; selected -> accent.copy(alpha = 0.7f); else -> Color.Transparent },
+                shape
+            )
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocus() }
             .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
+            .padding(5.dp)
     ) {
-        if (art != null) {
-            coil3.compose.AsyncImage(model = art, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.42f)))
-        } else if (top != null && top.teams.size == 2) {
-            // Only games that day: the game, in its teams' colours.
-            GameArt(top, big = false, standalone = true, modifier = Modifier.fillMaxSize().graphicsLayer { alpha = 0.9f })
-        }
-        LiveText(
-            if (day.dayOfMonth == 1) day.format(DateTimeFormatter.ofPattern("MMM d")) else day.dayOfMonth.toString(),
-            size = 12.sp, weight = if (today || focused) FontWeight.ExtraBold else FontWeight.SemiBold, color = Color.White, shadow = true,
-            modifier = Modifier.align(Alignment.TopStart).padding(5.dp)
-        )
-        // Games that day besides a show: your team's logo in the corner.
-        if (games.isNotEmpty() && top?.kind != CalendarKind.GAME) {
-            Row(Modifier.align(Alignment.TopEnd).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                games.take(2).forEach { g ->
-                    Box(Modifier.size(18.dp).clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.6f)).padding(2.dp)) {
-                        g.poster?.let { coil3.compose.AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
-                    }
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (inMonth) 1f else 0.4f }) {
+            // The day; today in a filled circle in the theme's accent.
+            if (today) {
+                Box(Modifier.size(22.dp).clip(RoundedCornerShape(50)).background(accent), contentAlignment = Alignment.Center) {
+                    LiveText(day.dayOfMonth.toString(), size = 11.sp, weight = FontWeight.Bold, color = theme.Background)
                 }
+            } else {
+                LiveText(
+                    day.dayOfMonth.toString(), size = 12.sp,
+                    weight = if (entries.isNotEmpty()) FontWeight.Bold else FontWeight.Medium,
+                    color = if (entries.isNotEmpty()) theme.TextPrimary else theme.TextSecondary,
+                    modifier = Modifier.padding(start = 2.dp)
+                )
             }
-        }
-        when {
-            top == null -> Unit
-            top.kind != CalendarKind.GAME || top.teams.size != 2 -> CellCaption(top.title, entries.size)
-            entries.size > 1 -> Box(Modifier.align(Alignment.BottomEnd).padding(4.dp)) { LiveTag("+${entries.size - 1}", Color.Black.copy(alpha = 0.78f), Color.White) }
-            else -> Unit
+            // In your guide · recording · reminder.
+            Row(Modifier.align(Alignment.TopEnd).padding(top = 3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (inGuide) Box(Modifier.size(6.dp).clip(RoundedCornerShape(50)).background(theme.Secondary))
+                if (recording) Box(Modifier.size(6.dp).clip(RoundedCornerShape(50)).background(LIVE_RED))
+                if (reminder) Box(Modifier.size(6.dp).clip(RoundedCornerShape(50)).border(1.5.dp, Color(0xFFFFD27A), RoundedCornerShape(50)))
+            }
+            if (entries.isNotEmpty()) ArtStack(entries, Modifier.align(Alignment.BottomStart))
         }
     }
 }
 
+/** Up to three small pictures of a day's releases stacked side by side (a game: its two colours), then "+2". */
 @Composable
-private fun BoxScope.CellCaption(title: String, count: Int) {
-    Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 5.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-        LiveText(title, size = 10.sp, weight = FontWeight.Bold, color = Color.White, shadow = true, modifier = Modifier.weight(1f))
-        if (count > 1) LiveTag("+${count - 1}", Color.Black.copy(alpha = 0.78f), Color.White)
+private fun ArtStack(entries: List<CalendarEntry>, modifier: Modifier = Modifier) {
+    val shown = entries.take(3)
+    val more = entries.size - shown.size
+    val shape = RoundedCornerShape(3.dp)
+    val outline = NuvioTheme.colors.Background
+    Row(modifier, verticalAlignment = Alignment.Bottom) {
+        Box(Modifier.width(ART_W + ART_STEP * (shown.size - 1)).height(ART_H)) {
+            shown.forEachIndexed { i, e ->
+                Box(
+                    Modifier.offset(x = ART_STEP * i).size(ART_W, ART_H).clip(shape)
+                        .background(NuvioTheme.colors.BackgroundElevated).border(1.dp, outline, shape)
+                ) {
+                    if (e.kind == CalendarKind.GAME && e.teams.size == 2) {
+                        Column(Modifier.fillMaxSize()) {
+                            e.teams.forEach { t ->
+                                Box(Modifier.weight(1f).fillMaxWidth().background(t.color?.let { Color(it).copy(alpha = 1f) } ?: Color(0xFF3A4150)))
+                            }
+                        }
+                    } else {
+                        val art = if (e.spoiler) e.poster ?: e.background else e.poster ?: e.background ?: e.episodeImage
+                        if (art != null) coil3.compose.AsyncImage(model = art, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    }
+                }
+            }
+        }
+        if (more > 0) LiveText("+$more", size = 10.sp, color = NuvioTheme.colors.TextSecondary, modifier = Modifier.padding(start = 3.dp))
+    }
+}
+
+/**
+ * The highlighted day's list, to the right of the month: the date, how many, and each release as a
+ * row (picture, name, episode, and what it is to Live TV). Left goes back to the day in the grid.
+ */
+@Composable
+private fun DayPanel(
+    day: LocalDate,
+    today: LocalDate,
+    entries: List<CalendarEntry>,
+    next: LocalDate?,
+    use24h: Boolean,
+    now: Long,
+    firstFocus: FocusRequester,
+    status: (CalendarEntry) -> CalendarLiveStatus,
+    onBackToGrid: () -> Unit,
+    onJump: (LocalDate) -> Unit,
+    onOpen: (CalendarEntry) -> Unit,
+    onOptions: (CalendarEntry) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val theme = NuvioTheme.colors
+    val locale = java.util.Locale.getDefault()
+    val listState = remember(day) { LazyListState() }
+    Column(
+        modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(theme.BackgroundCard.copy(alpha = 0.6f))
+            .padding(14.dp)
+            .onPreviewKeyEvent { k ->
+                if (k.nativeKeyEvent.keyCode != android.view.KeyEvent.KEYCODE_DPAD_LEFT) return@onPreviewKeyEvent false
+                if (k.type == KeyEventType.KeyUp) onBackToGrid()
+                true
+            }
+    ) {
+        LiveText(day.format(DateTimeFormatter.ofPattern("EEEE, MMMM d", locale)), size = 17.sp, weight = FontWeight.SemiBold)
+        val count = when (entries.size) { 0 -> stringResource(R.string.iptv_calendar_nothing_on_day); 1 -> stringResource(R.string.iptv_calendar_one_on_calendar); else -> stringResource(R.string.iptv_calendar_count_on_calendar, entries.size) }
+        LiveText(
+            when (ChronoUnit.DAYS.between(today, day)) { 0L -> stringResource(R.string.calendar_today) + " · " + count; 1L -> stringResource(R.string.calendar_tomorrow) + " · " + count; -1L -> stringResource(R.string.calendar_yesterday) + " · " + count; else -> count },
+            size = 12.sp, color = if (day == today) NuvioTheme.focusRing.solidColor else theme.TextSecondary
+        )
+        Spacer(Modifier.height(10.dp))
+        if (entries.isEmpty()) {
+            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                LiveText(stringResource(R.string.calendar_day_empty), size = 14.sp, color = theme.TextSecondary)
+                if (next != null) {
+                    Spacer(Modifier.height(14.dp))
+                    Pill(stringResource(R.string.calendar_next_airing, next.format(DateTimeFormatter.ofPattern(if (next.year == today.year) "EEE MMM d" else "EEE MMM d yyyy", locale))), false,
+                        Modifier.focusRequester(firstFocus)) { onJump(next) }
+                }
+            }
+        } else {
+            LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxSize()) {
+                itemsIndexed(entries, key = { _, e -> e.key }) { i, e ->
+                    PanelRow(
+                        e = e, use24h = use24h, now = now, st = status(e),
+                        modifier = (if (i == 0) Modifier.focusRequester(firstFocus) else Modifier).cardFocus(e.key),
+                        onClick = { onOpen(e) }, onLongClick = { onOptions(e) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** A row in the day's list: picture, name, the episode (or league, or release), then its tags and Live TV marks. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PanelRow(
+    e: CalendarEntry,
+    use24h: Boolean,
+    now: Long,
+    st: CalendarLiveStatus,
+    modifier: Modifier,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    var focused by remember { mutableStateOf(false) }
+    val theme = NuvioTheme.colors
+    val shape = RoundedCornerShape(10.dp)
+    val airMs = e.airMs
+    val onNow = e.live || (airMs != null && now in airMs until airMs + (e.runtimeMin ?: 30) * 60_000L)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (focused) theme.FocusBackground else Color.Transparent)
+            .focusRing(focused, shape)
+            .onFocusChanged { focused = it.isFocused }
+            .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick, onLongClick = onLongClick)
+            .padding(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(Modifier.width(96.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(6.dp)).background(theme.BackgroundElevated)) {
+            if (e.kind == CalendarKind.GAME && e.teams.size == 2) {
+                GameArt(e, use24h, big = false, standalone = false, modifier = Modifier.fillMaxSize())
+            } else {
+                val art = if (e.spoiler) e.background ?: e.poster else e.episodeImage ?: e.background ?: e.poster
+                if (art != null) coil3.compose.AsyncImage(model = art, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            LiveText(
+                if (e.kind == CalendarKind.GAME && e.teams.size == 2) e.teams.joinToString(" vs ") { it.name } else e.title,
+                size = 13.sp, weight = FontWeight.SemiBold, marquee = focused
+            )
+            LiveText(
+                when (e.kind) {
+                    CalendarKind.GAME -> listOfNotNull(e.note ?: e.league, cardTime(e, use24h), e.score).joinToString(" · ")
+                    CalendarKind.MOVIE -> listOfNotNull(cardTime(e, use24h), e.note).joinToString(" · ")
+                    else -> listOfNotNull(
+                        e.episodeCode, seasonDrop(e), if (e.spoiler) null else e.episodeTitle,
+                        cardTime(e, use24h).takeIf { airMs != null || e.streaming }
+                    ).joinToString(" · ")
+                },
+                size = 11.sp, color = theme.TextSecondary, marquee = focused
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (onNow) LiveTag(stringResource(R.string.home_hero_live), LIVE_RED, Color.White)
+                e.tags.firstOrNull { it != CalendarTag.ON_TV }?.let { TagChip(it) }
+                (e.guide?.channelName)?.let { LiveTag(stringResource(R.string.iptv_calendar_on_my_tv_channel, it).uppercase().take(26), theme.Secondary.copy(alpha = 0.22f), theme.TextPrimary) }
+                if (st != CalendarLiveStatus()) LiveBadges(st, compact = true)
+            }
+        }
     }
 }
 
@@ -1723,7 +2137,7 @@ private fun PosterCard(
                 corner?.let { LiveTag(it, Color.Black.copy(alpha = 0.78f), Color.White) }
                 Spacer(Modifier.weight(1f))
                 if (bell) Box(Modifier.size(20.dp).clip(RoundedCornerShape(50)).background(NuvioTheme.colors.Secondary), contentAlignment = Alignment.Center) {
-                    androidx.tv.material3.Icon(Icons.Default.Notifications, contentDescription = "Bell on", tint = NuvioTheme.colors.OnSecondary, modifier = Modifier.size(12.dp))
+                    androidx.tv.material3.Icon(Icons.Default.Notifications, contentDescription = stringResource(R.string.iptv_calendar_bell_on_description), tint = NuvioTheme.colors.OnSecondary, modifier = Modifier.size(12.dp))
                 }
             }
             Column(Modifier.align(Alignment.BottomStart).padding(6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1781,7 +2195,7 @@ private fun PosterGrid(
 
 @Composable
 private fun FollowingGrid(
-    follows: List<CalendarFollow>,
+    following: List<CalendarFollowing>,
     entries: List<CalendarEntry>,
     now: Long,
     use24h: Boolean,
@@ -1791,8 +2205,8 @@ private fun FollowingGrid(
     /** The status of the show's episode up top (recording, reminder…); null when it has none. */
     statusOf: (CalendarFollow) -> CalendarLiveStatus?,
     onFocus: (CalendarFollow) -> Unit,
-    onOpen: (CalendarFollow) -> Unit,
-    onOptions: (CalendarFollow) -> Unit
+    onOpen: (CalendarFollowing) -> Unit,
+    onOptions: (CalendarFollowing) -> Unit
 ) {
     val today = LocalDate.now()
     val gridState = rememberLazyGridState()
@@ -1807,19 +2221,21 @@ private fun FollowingGrid(
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        itemsIndexed(follows, key = { _, f -> f.id }) { i, f ->
+        itemsIndexed(following, key = { _, fw -> fw.follow.id }) { i, fw ->
+            val f = fw.follow
             val next = entries.firstOrNull { (it.contentId == (f.imdbId ?: f.id) || it.contentId == f.id || it.key == f.id) && whenOf(it) > now }
             val caption = when {
-                f.isAiring -> "On ${f.channelName ?: "TV"} · ${dayWord(java.time.Instant.ofEpochMilli(f.startMs).atZone(ZoneId.systemDefault()).toLocalDate(), today)} ${formatClock(f.startMs, use24h)}"
-                next != null -> "Next: ${dayWord(next.day, today)}" + (next.episodeCode?.let { " · $it" } ?: "")
-                f.type == "movie" -> "Waiting to come out"
-                else -> "Nothing announced yet"
+                f.isAiring -> stringResource(R.string.iptv_calendar_on_channel, f.channelName ?: "TV", dayWord(LocalContext.current, java.time.Instant.ofEpochMilli(f.startMs).atZone(ZoneId.systemDefault()).toLocalDate(), today), formatClock(f.startMs, use24h))
+                next != null -> stringResource(R.string.calendar_next_airing, dayWord(LocalContext.current, next.day, today)) + (next.episodeCode?.let { " · $it" } ?: "")
+                f.type == "movie" -> stringResource(R.string.iptv_calendar_waiting_to_come_out)
+                else -> stringResource(R.string.iptv_calendar_nothing_announced_yet)
             }
             PosterCard(
-                poster = f.poster, title = f.name, caption = caption, corner = null, bell = true, tag = null,
+                // A bell, or why it's followed for you ("WATCHING", "LIBRARY", "YOUR LISTS").
+                poster = f.poster, title = f.name, caption = caption, corner = fw.why, bell = fw.bell, tag = null,
                 st = (statusOf(f) ?: CalendarLiveStatus()).let { if (seriesOn(f)) it.copy(series = true) else it }.takeIf { it != CalendarLiveStatus() },
                 modifier = (if (i == 0) Modifier.focusRequester(firstFocus).homeMark() else Modifier).cardFocus("follow|" + f.id),
-                onFocus = { onFocus(f) }, onClick = { onOpen(f) }, onLongClick = { onOptions(f) }
+                onFocus = { onFocus(f) }, onClick = { onOpen(fw) }, onLongClick = { onOptions(fw) }
             )
         }
     }
@@ -1959,7 +2375,7 @@ private fun IconPill(modifier: Modifier = Modifier, onClick: () -> Unit) {
             .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        androidx.tv.material3.Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = colors.text, modifier = Modifier.size(16.dp))
+        androidx.tv.material3.Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.cd_refresh), tint = colors.text, modifier = Modifier.size(16.dp))
     }
 }
 
@@ -1967,7 +2383,9 @@ private fun IconPill(modifier: Modifier = Modifier, onClick: () -> Unit) {
 private fun TagChip(tag: CalendarTag) {
     val (bg, fg) = when (tag) {
         CalendarTag.NEW -> LIVE_RED to Color.White
-        CalendarTag.SERIES_PREMIERE, CalendarTag.SEASON_PREMIERE -> Color(0xFF2B4C8C) to Color(0xFFDCE6FF)
+        // Nuvio's own badge colours (Continue Watching and Nuvio's Calendar).
+        CalendarTag.SERIES_PREMIERE -> com.nuvio.tv.ui.components.CwPremiereBadgeColor to Color.White
+        CalendarTag.SEASON_PREMIERE -> com.nuvio.tv.ui.components.CwNewSeasonBadgeColor to Color.White
         CalendarTag.SEASON_FINALE, CalendarTag.SERIES_FINALE -> Color(0xFF8A4B12) to Color(0xFFFFE2C7)
         CalendarTag.AT_HOME -> Color(0xFF1C6B45) to Color(0xFFD6F5E4)
         CalendarTag.IN_THEATERS, CalendarTag.ON_DISC -> Color(0xFF3A3D48) to Color(0xFFE6E8EE)
@@ -2007,38 +2425,40 @@ private fun EmptyNote(text: String, headline: String? = null, action: String? = 
     }
 }
 
-private fun whenOf(e: CalendarEntry): Long =
+internal fun whenOf(e: CalendarEntry): Long =
     calendarWhenOf(e, ZoneId.systemDefault())
 
+@Composable
 private fun cardTime(e: CalendarEntry, use24h: Boolean): String {
     val airMs = e.airMs
     return when {
         e.kind == CalendarKind.MOVIE && CalendarTag.ON_TV in e.tags && airMs != null -> formatClock(airMs, use24h)
-        e.kind == CalendarKind.MOVIE -> if (CalendarTag.IN_THEATERS in e.tags) "In theaters" else if (CalendarTag.ON_DISC in e.tags) "On disc" else "At home"
+        e.kind == CalendarKind.MOVIE -> if (CalendarTag.IN_THEATERS in e.tags) stringResource(R.string.iptv_calendar_in_theaters) else if (CalendarTag.ON_DISC in e.tags) stringResource(R.string.iptv_calendar_on_disc) else stringResource(R.string.iptv_calendar_at_home)
         airMs != null && !e.streaming -> formatClock(airMs, use24h)
-        e.streaming -> "Streaming"
-        else -> "All day"
+        e.streaming -> stringResource(R.string.collections_editor_emoji_category_streaming)
+        else -> stringResource(R.string.iptv_calendar_all_day)
     }
 }
 
 /** "In 3 h", "Tomorrow", "In 5 days", "2 days ago". */
+@Composable
 private fun soonText(e: CalendarEntry, now: Long, today: LocalDate): String {
     val at = whenOf(e)
     val days = ChronoUnit.DAYS.between(today, e.day)
     return when {
-        at <= now && days == 0L -> "Today"
-        at <= now -> if (days == -1L) "Yesterday" else "${-days} days ago"
-        days == 0L && e.airMs != null -> ((at - now) / 3_600_000L).let { h -> if (h < 1) "In ${((at - now) / 60_000L).coerceAtLeast(1)} min" else "In $h h" }
-        days == 0L -> "Today"
-        days == 1L -> "Tomorrow"
-        else -> "In $days days"
+        at <= now && days == 0L -> stringResource(R.string.calendar_today)
+        at <= now -> if (days == -1L) stringResource(R.string.calendar_yesterday) else stringResource(R.string.iptv_calendar_days_ago, -days)
+        days == 0L && e.airMs != null -> ((at - now) / 3_600_000L).let { h -> if (h < 1) stringResource(R.string.iptv_calendar_in_minutes, ((at - now) / 60_000L).coerceAtLeast(1)) else stringResource(R.string.iptv_calendar_in_hours, h) }
+        days == 0L -> stringResource(R.string.calendar_today)
+        days == 1L -> stringResource(R.string.calendar_tomorrow)
+        else -> stringResource(R.string.iptv_calendar_in_days, days)
     }
 }
 
-private fun dayWord(day: LocalDate, today: LocalDate): String = when (ChronoUnit.DAYS.between(today, day)) {
-    0L -> "Today"
-    1L -> "Tomorrow"
-    -1L -> "Yesterday"
+internal fun dayWord(context: Context, day: LocalDate, today: LocalDate): String = when (ChronoUnit.DAYS.between(today, day)) {
+    0L -> context.getString(R.string.calendar_today)
+    1L -> context.getString(R.string.calendar_tomorrow)
+    -1L -> context.getString(R.string.calendar_yesterday)
     in 2L..6L -> day.format(DateTimeFormatter.ofPattern("EEEE"))
     else -> day.format(DateTimeFormatter.ofPattern("EEE MMM d"))
 }

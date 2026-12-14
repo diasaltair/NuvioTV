@@ -17,7 +17,9 @@ import com.nuvio.tv.livetv.player.LiveTvPlaybackController
 import com.nuvio.tv.livetv.ui.allowedLiveTvChannelsFlow
 import com.nuvio.tv.livetv.ui.buildUi
 import com.nuvio.tv.livetv.ui.sameForLiveTvLists
+import android.content.Context
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -37,6 +39,7 @@ import javax.inject.Inject
  */
 @HiltViewModel
 class MultiviewViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     channelStore: LiveTvChannelStore,
     val playback: LiveTvPlaybackController,
     profileManager: ProfileManager,
@@ -86,7 +89,7 @@ class MultiviewViewModel @Inject constructor(
      * Locked and empty groups are left out.
      */
     val pickerGroups: StateFlow<List<MultiviewGroup>> = pickerInput.filterNotNull().map { input ->
-        val ui = buildUi(input.channels, input.user, input.settings, null, "", true)
+        val ui = buildUi(input.channels, input.user, input.settings, null, "", true, context = context)
         val allowed = allowedKeys(ui.allVisibleChannels)
         val sourceNames = HashMap<String, String>().also { m -> input.channels.forEach { m.putIfAbsent(it.sourceId, it.sourceName) } }
         ui.groups.asSequence()
@@ -94,7 +97,8 @@ class MultiviewViewModel @Inject constructor(
             .map { g ->
                 // Your own groups can hold channels from hidden playlist groups, which Multiview can't play.
                 val count = if (g.id.startsWith(ChannelGroup.CUSTOM_PREFIX)) {
-                    input.user.customGroups.firstOrNull { it.id == g.id }?.channelKeys?.distinct()?.count { it in allowed } ?: 0
+                    input.user.customGroups.firstOrNull { it.id == g.id }?.channelKeys?.distinct()
+                        ?.count { com.nuvio.tv.livetv.model.ChannelPlacement.baseKeyOf(it) in allowed } ?: 0
                 } else g.count
                 MultiviewGroup(g.id, g.title, count, g.sourceId, g.sourceId?.let { sourceNames[it] })
             }
@@ -107,8 +111,10 @@ class MultiviewViewModel @Inject constructor(
         val input = pickerInput.value ?: return@withContext emptyList()
         val ui = buildUi(input.channels, input.user, input.settings, groupId ?: ChannelGroup.ALL, "", true, exactGroup = true)
         val allowed = allowedKeys(ui.allVisibleChannels)
-        ui.channels.asSequence().filter { it.key in allowed }.distinctBy { it.key }
-            .map { MultiviewChannelOption(it.key, it.name, it.number, it.group) }.toList()
+        // Panes play original channels: a copy spot in the list stands for its original here.
+        ui.channels.asSequence().filter { com.nuvio.tv.livetv.model.ChannelPlacement.baseKeyOf(it.key) in allowed }
+            .distinctBy { com.nuvio.tv.livetv.model.ChannelPlacement.baseKeyOf(it.key) }
+            .map { MultiviewChannelOption(com.nuvio.tv.livetv.model.ChannelPlacement.baseKeyOf(it.key), it.name, it.number, it.group) }.toList()
     }
 
     private fun allowedKeys(visible: List<LiveChannel>): Set<String> = visible.mapTo(HashSet(visible.size)) { it.key }
@@ -130,11 +136,10 @@ class MultiviewViewModel @Inject constructor(
      */
     fun backupFor(failed: LiveChannel, tried: Set<String>): LiveChannel? {
         if (!autoBackup.value) return null
-        val index = hooks.backupIndex ?: return null
-        val name = com.nuvio.tv.livetv.ui.backupName(failed.name)
-        if (name.length < 2) return null
+        val candidates = hooks.backupCandidates(failed.name)
+        if (candidates.isEmpty()) return null
         val note = com.nuvio.tv.livetv.ui.stationNote(failed.name)
-        return index[name].orEmpty().asSequence()
+        return candidates.asSequence()
             .filter { it.key != failed.key && it.key !in tried }
             .filter { c -> val b = com.nuvio.tv.livetv.ui.stationNote(c.name); note == null || b == null || note == b }
             .sortedBy { if (it.sourceId != failed.sourceId) 0 else 1 }

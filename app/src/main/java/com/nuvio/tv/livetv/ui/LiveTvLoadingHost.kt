@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -30,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import androidx.navigation.compose.currentBackStackEntryAsState
+import com.nuvio.tv.R
 import com.nuvio.tv.livetv.data.LiveTvRepository
 import com.nuvio.tv.livetv.ondemand.OnDemandRepository
 import com.nuvio.tv.ui.navigation.Screen
@@ -132,8 +134,8 @@ fun LiveTvLoadingHost(navController: NavController) {
         LiveTvFullscreen.active.collect { hold.value = it }
     }
     val message = when {
-        live.loading && !live.quiet && !live.silent -> live.message ?: "Updating Live TV…"
-        vod.loading && !vod.silent -> vod.message ?: "Importing movies and series…"
+        live.loading && !live.quiet && !live.silent -> live.message ?: stringResource(com.nuvio.tv.R.string.iptv_loading_updating_live_tv)
+        vod.loading && !vod.silent -> vod.message ?: stringResource(com.nuvio.tv.R.string.iptv_settings_importing_movies_and_series)
         else -> null
     }
     // How long it's been working, so a long first load reads as busy rather than stuck.
@@ -151,16 +153,59 @@ fun LiveTvLoadingHost(navController: NavController) {
     val notice by com.nuvio.tv.livetv.record.LiveTvNotice.current.collectAsState()
     androidx.compose.runtime.LaunchedEffect(notice) {
         val n = notice ?: return@LaunchedEffect
-        kotlinx.coroutines.delay(if (n.text.length > 60) 6_000 else 4_000)
+        kotlinx.coroutines.delay(if (ModernLook.on && n.retry) 10_000 else if (n.text.length > 60) 6_000 else 4_000)
         com.nuvio.tv.livetv.record.LiveTvNotice.clear(n)
     }
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.BottomEnd) {
         AnimatedVisibility(
             visible = notice != null,
             enter = fadeIn(), exit = fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter)
+            modifier = Modifier.align(if (ModernLook.on && notice?.retry == true) Alignment.TopEnd else Alignment.BottomCenter)
         ) {
-            LiveText(
+            if (ModernLook.on) com.nuvio.tv.livetv.mui.MuiTheme {
+                val n = notice
+                if (n != null && n.retry) {
+                    // Notices board: a failed update gets its own card with a Retry button (top right).
+                    val retryFocus = remember(n.id) { androidx.compose.ui.focus.FocusRequester() }
+                    androidx.compose.runtime.LaunchedEffect(n.id, playing) {
+                        if (!playing) runCatching { retryFocus.requestFocus() }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .padding(top = 28.dp, end = 32.dp)
+                            .width(430.dp)
+                            .background(com.nuvio.tv.livetv.mui.Mui.Raised, RoundedCornerShape(16.dp))
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        com.nuvio.tv.livetv.mui.MuiText(
+                            n.text,
+                            modifier = Modifier.weight(1f),
+                            size = 15,
+                            maxLines = 3
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        com.nuvio.tv.livetv.mui.MuiPill(
+                            text = stringResource(R.string.action_retry),
+                            selected = false,
+                            requester = retryFocus,
+                            height = 36.dp,
+                            onClick = {
+                                com.nuvio.tv.livetv.record.LiveTvNotice.clear(n)
+                                entry.liveTvRepository().refreshAll()
+                            }
+                        )
+                    }
+                } else com.nuvio.tv.livetv.mui.MuiText(
+                    notice?.text.orEmpty(),
+                    modifier = Modifier
+                        .padding(bottom = 64.dp, start = 48.dp, end = 48.dp)
+                        .background(com.nuvio.tv.livetv.mui.Mui.Raised, RoundedCornerShape(50))
+                        .padding(horizontal = 22.dp, vertical = 12.dp),
+                    size = 16,
+                    maxLines = 3
+                )
+            } else LiveText(
                 notice?.text.orEmpty(),
                 modifier = Modifier
                     .padding(bottom = 64.dp, start = 48.dp, end = 48.dp)
@@ -176,8 +221,8 @@ fun LiveTvLoadingHost(navController: NavController) {
             Row(
                 modifier = Modifier
                     .padding(end = 28.dp, bottom = 22.dp)
-                    .background(Color.Black.copy(alpha = 0.78f), RoundedCornerShape(50))
-                    .border(1.dp, NuvioTheme.colors.Border, RoundedCornerShape(50))
+                    .background(if (ModernLook.on) Color(0xFF1B2230) else Color.Black.copy(alpha = 0.78f), RoundedCornerShape(50))
+                    .border(if (ModernLook.on) 0.dp else 1.dp, NuvioTheme.colors.Border, RoundedCornerShape(50))
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {

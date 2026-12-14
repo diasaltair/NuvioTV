@@ -272,6 +272,173 @@ internal class HardwareVideoStartupGate(
     }
 }
 
+/**
+ * The platform video renderer with [hardwareFirstVideoDecoders] applied to its decoder list
+ * and [HardwareVideoStartupGate] keeping new non-tunneled `c2.mtk.*` codec creation on the real
+ * surface.
+ */
+internal class HardwareFirstVideoRenderer(
+    builder: MediaCodecVideoRenderer.Builder,
+    private val startupTrace: MovieStartupTrace.Attempt? = null,
+    private val isInBackgroundProvider: () -> Boolean = { false },
+) : MediaCodecVideoRenderer(builder) {
+    private var firstOutputTrace = startupTrace
+    private val startupGate = HardwareVideoStartupGate(
+        onSurfaceWaitTimeout = { waitedMs ->
+            Log.w(
+                PlayerRuntimeController.TAG,
+                "VIDEO_STARTUP_GATE: no video surface after ${waitedMs}ms in foreground; " +
+                    "falling back to default Media3 surface behavior",
+            )
+        },
+    )
+
+    override fun getDecoderInfos(
+        mediaCodecSelector: MediaCodecSelector,
+        format: Format,
+        requiresSecureDecoder: Boolean,
+    ): List<MediaCodecInfo> =
+        hardwareFirstVideoDecoders(format, super.getDecoderInfos(mediaCodecSelector, format, requiresSecureDecoder))
+
+    override fun onEnabled(joining: Boolean, mayRenderStartOfStream: Boolean) {
+        super.onEnabled(joining, mayRenderStartOfStream)
+        // Check after super.onEnabled(), which releases a retained codec when tunneling changes.
+        startupGate.onEnabled(hasCodec = codec != null, tunneling = configuration.tunneling)
+    }
+
+    override fun onCodecInitialized(
+        name: String,
+        codecConfiguration: MediaCodecAdapter.Configuration,
+        initializedTimestampMs: Long,
+        initializationDurationMs: Long,
+    ) {
+        super.onCodecInitialized(name, codecConfiguration, initializedTimestampMs, initializationDurationMs)
+        startupGate.onCodecInitialized()
+    }
+
+    override fun onReset() {
+        try {
+            super.onReset()
+        } finally {
+            startupGate.onReset()
+        }
+    }
+
+    /**
+     * Create a new `c2.mtk.*` video codec on the real output surface only (unless the foreground
+     * wait timeout elapses). Once a codec exists, Media3 may park that live codec on its
+     * placeholder surface across a surface loss as it does by default. Non-`c2.mtk.*` decoders
+     * keep upstream Media3 behavior untouched.
+     *
+     * Observed on a MediaTek MT5896 TV: a `c2.mtk.*` codec configured on Media3's
+     * `PlaceholderSurface` and moved to the `SurfaceView` later stays off the TV's hardware video
+     * pipeline (no HDR picture mode and ~80 ms A/V offset shift).
+     */
+    override fun shouldUsePlaceholderSurface(codecInfo: MediaCodecInfo): Boolean {
+        if (!requiresRealSurfaceForInitialCodec(codecInfo.name)) {
+            return super.shouldUsePlaceholderSurface(codecInfo)
+        }
+        return startupGate.shouldAllowOffDisplaySurface(
+            hasCodec = codec != null,
+            superAllowed = super.shouldUsePlaceholderSurface(codecInfo),
+            tunneling = configuration.tunneling,
+            nowMs = clock.elapsedRealtime(),
+            isInBackground = isInBackgroundProvider(),
+        )
+    }
+
+    /** Same `c2.mtk.*` real-surface rule for API 35+ detached-surface codecs. */
+    override fun shouldUseDetachedSurface(codecInfo: MediaCodecInfo): Boolean {
+        if (!requiresRealSurfaceForInitialCodec(codecInfo.name)) {
+            return super.shouldUseDetachedSurface(codecInfo)
+        }
+        return startupGate.shouldAllowOffDisplaySurface(
+            hasCodec = codec != null,
+            superAllowed = super.shouldUseDetachedSurface(codecInfo),
+            tunneling = configuration.tunneling,
+            nowMs = clock.elapsedRealtime(),
+            isInBackground = isInBackgroundProvider(),
+        )
+    }
+
+    override fun isReady(): Boolean {
+        if (!startupGate.isAwaitingRealSurface) {
+            return super.isReady()
+        }
+        return startupGate.isReady(
+            superReady = super.isReady(),
+            tunneling = configuration.tunneling,
+            hasCodec = codec != null,
+            nowMs = clock.elapsedRealtime(),
+            isInBackground = isInBackgroundProvider(),
+        )
+    }
+
+    // These calls release the decoded buffer for rendering on the playback thread. The app-thread
+    // first-frame callback may arrive later, including after a UI freeze.
+    override fun renderOutputBuffer(codec: MediaCodecAdapter, index: Int, presentationTimeUs: Long) {
+        traceFirstOutput { super.renderOutputBuffer(codec, index, presentationTimeUs) }
+    }
+
+    override fun renderOutputBufferV21(codec: MediaCodecAdapter, index: Int, presentationTimeUs: Long, releaseTimeNs: Long) {
+        traceFirstOutput { super.renderOutputBufferV21(codec, index, presentationTimeUs, releaseTimeNs) }
+    }
+
+    private inline fun traceFirstOutput(crossinline submit: () -> Unit) {
+        val trace = firstOutputTrace
+        if (trace == null) {
+            submit()
+            return
+        }
+        trace.mark(MovieStartupStep.RENDERER_FRAME_ENTER)
+        trace.duringWorkerOperation(MovieStartupStep.RENDERER_FRAME_ENTER) { submit() }
+        trace.mark(MovieStartupStep.RENDERER_FRAME_SENT)
+        firstOutputTrace = null
+    }
+
+    override fun onCodecError(codecError: Exception) {
+        startupTrace?.codecEvent(MovieStartupStep.CODEC_ERROR, platformError = codecError.platformCodecError())
+        super.onCodecError(codecError)
+    }
+}
+
+internal fun observeStartupVideoCodecFactory(
+    delegate: MediaCodecAdapter.Factory,
+    attempt: MovieStartupTrace.Attempt?
+): MediaCodecAdapter.Factory {
+    if (attempt == null) return delegate
+    // MediaCodecRenderer initializes its candidates serially on the playback thread.
+    var firstDecoderStarted = false
+    return MediaCodecAdapter.Factory { configuration ->
+        if (firstDecoderStarted) return@Factory delegate.createAdapter(configuration)
+        val format = configuration.format
+        val detail = StartupVideoCodec.fromPlatform(configuration.codecInfo.name, format.sampleMimeType,
+            format.colorInfo?.colorTransfer, format.width, format.height)
+        attempt.codecEvent(MovieStartupStep.CODEC_OPEN, detail)
+        try {
+            val adapter = attempt.duringWorkerOperation(MovieStartupStep.CODEC_OPEN) {
+                delegate.createAdapter(configuration)
+            }
+            firstDecoderStarted = true
+            attempt.codecEvent(MovieStartupStep.CODEC_OPENED, detail)
+            adapter
+        } catch (error: Exception) {
+            attempt.codecEvent(MovieStartupStep.CODEC_ERROR, detail, error.platformCodecError())
+            throw error
+        }
+    }
+}
+
+private fun Throwable.platformCodecError(): Int? {
+    var cause: Throwable? = this
+    repeat(8) {
+        val current = cause ?: return null
+        if (current is MediaCodec.CodecException) return current.errorCode
+        cause = current.cause
+    }
+    return null
+}
+
 internal fun isSoftwareDecoder(info: MediaCodecInfo): Boolean =
     info.softwareOnly || hasSoftwareDecoderName(info.name)
 

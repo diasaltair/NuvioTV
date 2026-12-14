@@ -130,7 +130,19 @@ class ProfileDataStoreFactory @Inject constructor(
     /** Set of DataStore file names that were reset due to corruption during this session. */
     val corruptedFileNames: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-    fun get(profileId: Int, featureName: String): DataStore<Preferences> {
+    private val sharingStores = ConcurrentHashMap<String, DataStore<Preferences>>()
+    private val sharingLocks = ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+    fun get(profileId: Int, featureName: String): DataStore<Preferences> = sharingStores.getOrPut("$featureName:$profileId") {
+        com.nuvio.tv.settings.sharing.SharingScopedStore(getRaw(profileId, featureName), { getShared(featureName) },
+            profileId, "profile:$featureName", sharingLocks.getOrPut(featureName) { kotlinx.coroutines.sync.Mutex() })
+    }
+
+    internal fun getShared(featureName:String):DataStore<Preferences> = synchronized(lock) {
+        val fileName="${featureName}_shared"
+        cache[fileName]?.store ?: createAndCache(fileName).store
+    }
+
+    internal fun getRaw(profileId: Int, featureName: String): DataStore<Preferences> {
         val fileName = if (profileId == 1) featureName else "${featureName}_p$profileId"
         synchronized(lock) { cachedStore(profileId, fileName)?.let { return it } }
         // File system work stays outside the lock: slow storage must not hold up lookups of other stores.
@@ -141,9 +153,18 @@ class ProfileDataStoreFactory @Inject constructor(
         }
     }
 
-    private fun cachedStore(profileId: Int, fileName: String): DataStore<Preferences>? {
-        if (profileId in deletedProfileIds || profileId in retiringProfiles) {
-            throw CancellationException("Profile store unavailable during retirement")
+    suspend fun clearProfile(profileId: Int) {
+        if (profileId == 1) return
+        deletedProfileIds.add(profileId)
+        if(com.nuvio.tv.settings.sharing.SharingPolicy.initialized) {
+            val rules=com.nuvio.tv.settings.sharing.SharingPolicy.current
+            val next=rules.withoutProfile(profileId)
+            if(next.encode()!=rules.encode()) com.nuvio.tv.settings.sharing.SharingPolicy.save(next,rules.revision)
+        }
+        sharingStores.keys.removeAll { it.endsWith(":$profileId") }
+        val suffix = "_p$profileId"
+        val keysToRemove = synchronized(lock) {
+            cache.keys.filter { it.endsWith(suffix) }
         }
         cache[fileName]?.let {
             if (resetting && it.store is ProfileStoreLifetime) throw CancellationException("Profile store reset in progress")
@@ -153,7 +174,50 @@ class ProfileDataStoreFactory @Inject constructor(
         return null
     }
 
-    private fun prepareStoreFile(fileName: String): File {
+    suspend fun clearProfileScopedData() = withContext(Dispatchers.IO) {
+        val cachedStores = synchronized(lock) { cache.toMap() }
+        cachedStores.values.forEach { scoped ->
+            runCatching { scoped.store.edit { it.clear() } }
+        }
+        sharingStores.clear()
+        deletedProfileIds.clear()
+        corruptedFileNames.clear()
+
+        val cachedFileNames = cachedStores.keys.mapTo(mutableSetOf()) { "$it.preferences_pb" }
+        val dataStoreDir = File(context.filesDir, "datastore")
+        if (!dataStoreDir.exists()) return@withContext
+        dataStoreDir.listFiles()?.forEach { file ->
+            if (file.name !in cachedFileNames && isProfileScopedDataStoreFile(file.name)) {
+                file.delete()
+            }
+        }
+    }
+
+    fun isProfileDeleted(profileId: Int): Boolean = profileId in deletedProfileIds
+
+    fun markProfileCreated(profileId: Int) {
+        deletedProfileIds.remove(profileId)
+    }
+
+    private fun isProfileScopedDataStoreFile(fileName: String): Boolean {
+        if (!fileName.endsWith(".preferences_pb")) return false
+        val dataStoreName = fileName.removeSuffix(".preferences_pb")
+        return dataStoreName !in retainedStandaloneDataStoreNames
+    }
+
+    private fun isLocalOnlyNonSyncedDataStore(fileName: String): Boolean =
+        localOnlyNonSyncedFeatureNames.any { feature ->
+            fileName == feature || fileName.startsWith("${feature}_p")
+        }
+
+    private fun createAndCache(fileName: String): ScopedDataStore {
+        val job = SupervisorJob()
+        val scope = CoroutineScope(Dispatchers.IO + job)
+        val migrations = if (fileName == "layout_settings" || fileName.startsWith("layout_settings_p")) {
+            listOf(discoverLocationMigration)
+        } else {
+            emptyList()
+        }
         // Ensure the datastore directory exists — prevents ENOENT on first read
         // when a profile-scoped file hasn't been created yet.
         val dataStoreDir = File(context.filesDir, "datastore")

@@ -59,7 +59,7 @@ class MultiviewUiPolicyTest {
     fun `dual is side by side and triple has a full width bottom pane`() {
         assertEquals(MultiviewPaneBounds(0, 0f, 0f, .5f, 1f), multiviewPaneBounds(MultiviewLayout.TWO)[0])
         assertEquals(MultiviewPaneBounds(1, .5f, 0f, 1f, 1f), multiviewPaneBounds(MultiviewLayout.TWO)[1])
-        assertEquals(MultiviewPaneBounds(2, 0f, .5f, 1f, 1f), multiviewPaneBounds(MultiviewLayout.THREE)[2])
+        assertEquals(MultiviewPaneBounds(0, 0f, .5f, 1f, 1f), multiviewPaneBounds(MultiviewLayout.THREE)[0])
     }
 
     @Test
@@ -78,10 +78,10 @@ class MultiviewUiPolicyTest {
         assertEquals(1, multiviewNextPane(MultiviewLayout.TWO, 0, MultiviewDirection.RIGHT))
         assertEquals(0, multiviewNextPane(MultiviewLayout.TWO, 0, MultiviewDirection.LEFT))
         assertEquals(1, multiviewNextPane(MultiviewLayout.TWO, 1, MultiviewDirection.DOWN))
-        assertEquals(2, multiviewNextPane(MultiviewLayout.THREE, 0, MultiviewDirection.DOWN))
-        assertEquals(2, multiviewNextPane(MultiviewLayout.THREE, 1, MultiviewDirection.DOWN))
-        assertEquals(2, multiviewNextPane(MultiviewLayout.THREE, 2, MultiviewDirection.RIGHT))
-        assertEquals(0, multiviewNextPane(MultiviewLayout.THREE, 2, MultiviewDirection.UP))
+        assertEquals(0, multiviewNextPane(MultiviewLayout.THREE, 1, MultiviewDirection.DOWN))
+        assertEquals(0, multiviewNextPane(MultiviewLayout.THREE, 2, MultiviewDirection.DOWN))
+        assertEquals(0, multiviewNextPane(MultiviewLayout.THREE, 0, MultiviewDirection.RIGHT))
+        assertEquals(1, multiviewNextPane(MultiviewLayout.THREE, 0, MultiviewDirection.UP))
         assertEquals(3, multiviewNextPane(MultiviewLayout.FOUR, 1, MultiviewDirection.DOWN))
         assertEquals(2, multiviewNextPane(MultiviewLayout.FOUR, 3, MultiviewDirection.LEFT))
         assertEquals(1, multiviewNextPane(MultiviewLayout.FOUR, 3, MultiviewDirection.UP))
@@ -145,6 +145,53 @@ class MultiviewUiPolicyTest {
         assertEquals(MultiviewBack.CLOSE_PICKER, multiviewBackAction(pickerOpen = true, overlaysShown = true))
         assertEquals(MultiviewBack.HIDE_OVERLAYS, multiviewBackAction(pickerOpen = false, overlaysShown = true))
         assertEquals(MultiviewBack.LEAVE, multiviewBackAction(pickerOpen = false, overlaysShown = false))
+    }
+
+    @Test
+    fun `only an HDR pane taken full screen moves to a video window`() {
+        // Panes already in a video window (Amlogic boxes, protected channels) never change.
+        assertTrue(multiviewPaneUsesVideoWindow(inVideoWindow = true, fullScreen = false, isHdr = false))
+        assertTrue(multiviewPaneUsesVideoWindow(inVideoWindow = true, fullScreen = true, isHdr = false))
+        // Drawn with the screen in the grid, HDR or not: the way that shows a picture everywhere.
+        assertTrue(!multiviewPaneUsesVideoWindow(inVideoWindow = false, fullScreen = false, isHdr = true))
+        assertTrue(!multiviewPaneUsesVideoWindow(inVideoWindow = false, fullScreen = false, isHdr = false))
+        // Full screen: only HDR moves, so people running fine today see no change.
+        assertTrue(multiviewPaneUsesVideoWindow(inVideoWindow = false, fullScreen = true, isHdr = true))
+        assertTrue(!multiviewPaneUsesVideoWindow(inVideoWindow = false, fullScreen = true, isHdr = false))
+        // In the grid, only a pane the session picked (trial or proven box) moves.
+        assertTrue(multiviewPaneUsesVideoWindow(inVideoWindow = false, fullScreen = false, isHdr = true, gridWindow = true))
+        assertTrue(!multiviewPaneUsesVideoWindow(inVideoWindow = false, fullScreen = false, isHdr = true, gridWindow = false))
+    }
+
+    @Test
+    fun `the grid trial runs one pane at a time and a proven box gets at most two`() {
+        // Not tried yet: exactly one trial pane, the first that could, however many are HDR.
+        assertEquals(setOf(1), multiviewHdrGridWindows(listOf(1, 3), proven = false, failed = false))
+        assertEquals(emptySet<Int>(), multiviewHdrGridWindows(emptyList(), proven = false, failed = false))
+        // Passed: up to two side by side; the rest stay drawn with the screen.
+        assertEquals(setOf(0, 2), multiviewHdrGridWindows(listOf(0, 2, 3), proven = true, failed = false))
+        assertEquals(setOf(2), multiviewHdrGridWindows(listOf(2), proven = true, failed = false))
+        // Failed: none, ever — the worst case stays today's picture.
+        assertEquals(emptySet<Int>(), multiviewHdrGridWindows(listOf(0, 1), proven = false, failed = true))
+        assertEquals(emptySet<Int>(), multiviewHdrGridWindows(listOf(0, 1), proven = true, failed = true))
+    }
+
+    @Test
+    fun `the trial fails fast on black and judges smoothness after the full watch`() {
+        // Nothing drawn at all: still loading, or put away — no verdict either way.
+        assertEquals(MultiviewTrialVerdict.KEEP_WATCHING, multiviewTrialVerdict(shown = 0, skipped = 0, playedMs = 30_000, streamRate = 50f))
+        // Frames made but none shown: keep watching briefly, then it is a black picture.
+        assertEquals(MultiviewTrialVerdict.KEEP_WATCHING, multiviewTrialVerdict(shown = 0, skipped = 40, playedMs = 2_000, streamRate = 50f))
+        assertEquals(MultiviewTrialVerdict.FAILED_BLACK, multiviewTrialVerdict(shown = 0, skipped = 40, playedMs = 3_000, streamRate = 50f))
+        // Smooth for the full watch passes (50 frames a second from a 50-frame stream).
+        assertEquals(MultiviewTrialVerdict.KEEP_WATCHING, multiviewTrialVerdict(shown = 250, skipped = 0, playedMs = 5_000, streamRate = 50f))
+        assertEquals(MultiviewTrialVerdict.PASSED, multiviewTrialVerdict(shown = 500, skipped = 0, playedMs = 10_000, streamRate = 50f))
+        // Clearly fewer frames than the stream has is a slide show; so is skipping too many.
+        assertEquals(MultiviewTrialVerdict.FAILED_CHOPPY, multiviewTrialVerdict(shown = 200, skipped = 0, playedMs = 10_000, streamRate = 50f))
+        assertEquals(MultiviewTrialVerdict.FAILED_CHOPPY, multiviewTrialVerdict(shown = 500, skipped = 100, playedMs = 10_000, streamRate = 50f))
+        // With no stream rate known, under 22 frames a second is choppy.
+        assertEquals(MultiviewTrialVerdict.FAILED_CHOPPY, multiviewTrialVerdict(shown = 150, skipped = 0, playedMs = 10_000, streamRate = null))
+        assertEquals(MultiviewTrialVerdict.PASSED, multiviewTrialVerdict(shown = 300, skipped = 0, playedMs = 10_000, streamRate = null))
     }
 
     @Test

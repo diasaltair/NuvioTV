@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,8 +51,7 @@ fun EssentialPlaybackSettingsContent(
         viewModel.setStreamAutoPlayMode(nextStreamSelection(current))
     }
 
-    val listState = rememberLazyListState()
-    SettingsJumpScroll(listState, SettingsCategory.PLAYBACK)
+    val listState = rememberSettingsSearchListState()
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
